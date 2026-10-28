@@ -101,6 +101,50 @@ def _spoil_until_death(alive, start, dead, cids, quantities, ages, x, y, width,
 
 
 @knowledge.njit(cache=True)
+def _spoil_until_death_layered(alive, start, dead, cids, quantities, ages, x, y, width,
+                               rates, exergy, waste_cids, waste_qty, stock, atom_counts,
+                               spoil_mult):
+    heat = 0.0
+    for pos in range(start, len(alive)):
+        i = alive[pos]
+        lost_cids = np.full(INV_SLOTS, -1, dtype=np.int32)
+        lost_qty = np.zeros(INV_SLOTS, dtype=np.float64)
+        used = 0
+        sm = float(spoil_mult[pos])
+        for slot in range(INV_SLOTS):
+            cid, qty = cids[i, slot], float(quantities[i, slot])
+            if cid < 0 or qty <= 0:
+                continue
+            rate = rates[cid] ** sm if sm != 1.0 else rates[cid]
+            remaining = qty * rate
+            quantities[i, slot] = remaining if remaining > 1e-9 else 0.0
+            lost = qty - float(quantities[i, slot])
+            target = -1
+            for k in range(used):
+                if lost_cids[k] == cid:
+                    target = k
+                    break
+            if target < 0:
+                target = used
+                lost_cids[target] = cid
+                used += 1
+            lost_qty[target] += lost
+            if quantities[i, slot] == 0:
+                cids[i, slot], ages[i, slot] = -1, 0
+            else:
+                ages[i, slot] += np.float32(1)
+        cell = int(y[i]) * width + int(x[i])
+        for k in range(used):
+            old, amount = _store_kernel(waste_cids, waste_qty, stock, atom_counts,
+                                         cell, lost_cids[k], lost_qty[k])
+            if old >= 0:
+                heat += exergy[old] * amount
+        if dead[pos]:
+            return pos + 1, heat
+    return len(alive), heat
+
+
+@knowledge.njit(cache=True)
 def _knowledge_chunk(indices, start, offsets, members, alive, ids, x, y, width,
                      genome, energy, actions, players, kinds, subjects, values,
                      confidence, stamps, sources, hops, tick, rng):
@@ -314,7 +358,48 @@ class Sim:
         self.action_counts = np.zeros(N_ACTIONS, dtype=np.int64)
         self.reactions = []
         self.market.recipes = self.reactions
+        self._build_layers()
+        for layer in self.layers:
+            layer.on_init()
         self._snapshot()
+
+    def _build_layers(self):
+        self.layers = []
+        specs = [
+            ("geography", ["thermobox.world_geo", "world_geo", ".world_geo"], "GeographyLayer"),
+            ("modifiers", ["world_mod", "thermobox.world_mod", ".world_mod"], "ModifiersLayer"),
+            ("matter_effects", ["world_matter", "thermobox.world_matter", ".world_matter"], "MatterLayer"),
+            ("sexes", ["world_social", "thermobox.world_social", ".world_social"], "SocialLayer"),
+            ("discovery_metrics", ["world_disc", "thermobox.world_disc", ".world_disc"], "DiscoveryLayer"),
+            ("info_channels", ["world_info", "thermobox.world_info", ".world_info"], "InfoLayer"),
+        ]
+        import importlib
+        for flag, mod_names, cls_name in specs:
+            if getattr(self.cfg, flag, False):
+                cls = None
+                for mod_name in mod_names:
+                    try:
+                        mod = importlib.import_module(mod_name, package=__package__)
+                        cls = getattr(mod, cls_name, None)
+                        if cls is not None:
+                            break
+                    except Exception:
+                        pass
+                if cls is not None:
+                    self.layers.append(cls(self))
+
+    def _trait(self, name: str, base_array, idx):
+        if not getattr(self, "layers", None):
+            return base_array
+        is_scalar = isinstance(idx, (int, np.integer))
+        idx_arr = np.array([idx], dtype=np.int64) if is_scalar else np.asarray(idx, dtype=np.int64)
+        mult = np.ones(len(idx_arr), dtype=np.float32)
+        for layer in self.layers:
+            m = layer.trait_multiplier(name, idx_arr)
+            mult = mult * np.asarray(m, dtype=np.float32)
+        if is_scalar:
+            return base_array * float(mult[0])
+        return base_array * mult
 
     def _cell(self, i):
         return int(self.a["y"][i]) * self.cfg.width + int(self.a["x"][i])
@@ -336,8 +421,11 @@ class Sim:
         cids = self.a["inv_cid"]
         valid = cids >= 0
         masses = np.array([self.chem.mass(c) for c in range(self.chem.n_compounds)])
-        return self.eco.total_mass() + float(np.sum(
+        total = self.eco.total_mass() + float(np.sum(
             self.a["inv_qty"][valid].astype(np.float64) * masses[cids[valid]]))
+        for layer in getattr(self, "layers", []):
+            total += float(layer.mass_total())
+        return total
 
     def _chemical_energy(self):
         """Available chemical exergy, including unharvested biomass."""
@@ -399,21 +487,35 @@ class Sim:
         self.eco._ensure_atom_counts()
         dead = (a['energy'][alive] <= 0) | (a['health'][alive] <= 0) | old_death
         start = 0
-        while start < len(alive):
-            start, heat = _spoil_until_death(alive, start, dead, a['inv_cid'], a['inv_qty'],
-                a['inv_age'], a['x'], a['y'], self.cfg.width, rates, exergy,
-                self.eco.waste_cid, self.eco.waste_qty, self.eco.stock, self.eco._atom_counts)
-            self.energy_heat += heat
-            if dead[start - 1]:
-                i = alive[start - 1]
-                self._die(i, 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age')
+        if not getattr(self, "layers", None):
+            while start < len(alive):
+                start, heat = _spoil_until_death(alive, start, dead, a['inv_cid'], a['inv_qty'],
+                    a['inv_age'], a['x'], a['y'], self.cfg.width, rates, exergy,
+                    self.eco.waste_cid, self.eco.waste_qty, self.eco.stock, self.eco._atom_counts)
+                self.energy_heat += heat
+                if dead[start - 1]:
+                    i = alive[start - 1]
+                    self._die(i, 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age')
+        else:
+            spoil_mult = np.ones(len(alive), dtype=np.float64)
+            for layer in self.layers:
+                spoil_mult *= np.asarray(layer.spoilage_multiplier(alive), dtype=np.float64)
+            while start < len(alive):
+                start, heat = _spoil_until_death_layered(alive, start, dead, a['inv_cid'], a['inv_qty'],
+                    a['inv_age'], a['x'], a['y'], self.cfg.width, rates, exergy,
+                    self.eco.waste_cid, self.eco.waste_qty, self.eco.stock, self.eco._atom_counts,
+                    spoil_mult)
+                self.energy_heat += heat
+                if dead[start - 1]:
+                    i = alive[start - 1]
+                    self._die(i, 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age')
         self.exchange_audit.reconcile(a, rates)
 
     def _observe(self, i):
         a = self.a
         cell = self._cell(i)
         # Attention is spent on the current cell and one sampled visible cell.
-        radius = genetics.trait(a["genome"][i], G_PERCEPT)
+        radius = int(self._trait("percept", genetics.trait(a["genome"][i], G_PERCEPT), i))
         dx = int(self.rng.integers(-radius, radius + 1))
         dy = int(self.rng.integers(-(radius - abs(dx)), radius - abs(dx) + 1))
         x, y = int(a["x"][i]) + dx, int(a["y"][i]) + dy
@@ -455,6 +557,8 @@ class Sim:
             return {}
         started = time.perf_counter()
         genes = a["genome"][idx].astype(np.float32) / 255
+        learn_genes = self._trait("learn", genes[:, G_LEARN], idx)
+        risk_genes = self._trait("risk", genes[:, G_RISK], idx)
         energy = a["energy"][idx]
         hunger = np.clip((80 * self.cfg.base_metab - energy) / (40 * self.cfg.base_metab), 0, 2)
         ids = a["inv_cid"][idx]
@@ -515,7 +619,7 @@ class Sim:
         # Only remembered places within the perception horizon are candidates.
         px, py = subjects % self.cfg.width, subjects // self.cfg.width
         dist = np.abs(px - a["x"][idx, None]) + np.abs(py - a["y"][idx, None])
-        radii = np.floor(1 + 4 * genes[:, G_PERCEPT] + 0.5)
+        radii = np.floor(self._trait("percept", 1 + 4 * genes[:, G_PERCEPT], idx) + 0.5)
         discount = 0.8 + 0.19 * genes[:, G_TIMEPREF]
         future = np.where(places & (dist > 0) & (dist <= radii[:, None]),
                           richness * discount[:, None] ** np.maximum(1, dist), -1)
@@ -532,7 +636,7 @@ class Sim:
                                   * np.minimum(np.minimum(current, room), 8) * plant_yield * discount - 1, -20)
         # With a food reserve, raw materials have experimental option value.
         u[:, A_HARVEST] = np.maximum(u[:, A_HARVEST], np.where(
-            (energy > 75 * self.cfg.base_metab) & (room > 3), 1 + genes[:, G_LEARN], -20))
+            (energy > 75 * self.cfg.base_metab) & (room > 3), 1 + learn_genes, -20))
         recovery = {}
         if getattr(self, '_seen_waste_tick', -1) == self.tick and len(self._seen_waste[0]):
             sensed_indices, sensed_cids, sensed_qty = self._seen_waste
@@ -545,7 +649,7 @@ class Sim:
                 unique_waste = np.unique(np.maximum(0,cids))
                 sizes = np.array([len(self.chem._graphs[int(c)][0]) for c in unique_waste],dtype=np.float64)
                 sizes = sizes[np.searchsorted(unique_waste,np.maximum(0,cids))]
-                scores = np.minimum(amounts,2.) * (1.+genes[eligible,G_LEARN,None].astype(np.float64)*np.sqrt(sizes))
+                scores = np.minimum(amounts,2.) * (1.+learn_genes[eligible,None].astype(np.float64)*np.sqrt(sizes))
                 held = np.sum(np.where(cids[:,:,None]==ids[eligible,None,:],qty[eligible,None,:],0),axis=2)
                 scores /= 1.+held/2.
                 scores[(cids<self.cfg.n_elements)|(amounts<.1)] = -1.
@@ -568,32 +672,32 @@ class Sim:
         u[:, A_OFFER] += 0.3 * (price_interest + trust)
         u[:, A_ACCEPT] += 0.3 * (price_interest + trust)
         u[:, A_TELL] = 0.1 + genes[:, G_SOCIAL]
-        u[:, A_IMITATE] = 0.1 + genes[:, G_LEARN]
+        u[:, A_IMITATE] = 0.1 + learn_genes
         # Paid study has durable value in L2. Its prospective value uses held
         # food, remembered confidence and predicted yield, never property truth.
         u[:, A_INVEST] = np.where((energy > 85 * self.cfg.base_metab) & (food > .1),
             4 * discount * (1 - inventory_confidence[np.arange(n), food_slot])
             * predicted[np.arange(n), food_slot] / (1 + predicted[np.arange(n), food_slot])
-            * (1 + genes[:, G_LEARN]) - 2, -30)
+            * (1 + learn_genes) - 2, -30)
         # Curiosity loses to urgent needs, but can motivate experiments.
         u[:, A_EXPLORE] = np.where((energy > 50 * self.cfg.base_metab) & (qty.sum(axis=1) >= 2),
-                                  0.6 + genes[:, G_LEARN] + genes[:, G_RISK], -20)
+                                  0.6 + learn_genes + risk_genes, -20)
         recipe = kinds == K_RECIPE
         u[:, A_REACT] = np.where((qty.sum(axis=1) >= 2) & (energy > 12),
-                                0.6 + genes[:, G_LEARN], -20)
+                                0.6 + learn_genes, -20)
         for row, (rid, value) in recipe_choices.items():
             if energy[row] > 55 * self.cfg.base_metab:
                 u[row,A_REACT] = 1. + min(5., value)
         danger = np.max(np.where(kinds == K_DANGER, values[:, :, 0] * confidence, 0), axis=1)
         vigilance = genetics.vigilance(a['genome'][idx])
         danger *= 0.5 + vigilance
-        u[:, A_MOVE] += danger * (1 - genes[:, G_RISK])
+        u[:, A_MOVE] += danger * (1 - risk_genes)
         u[:, A_STORE] += danger
         episodes = (kinds == K_EPISODE) & (values[:, :, 0] >= 0) & (values[:, :, 0] < N_ACTIONS)
         learned = np.argmax(np.where(episodes, confidence, -1), axis=1)
         rows = np.flatnonzero(episodes.any(axis=1))
         remembered_acts = values[rows, learned[rows], 0].astype(int)
-        u[rows, remembered_acts] += 0.4 * genes[rows, G_LEARN] * confidence[rows, learned[rows]]
+        u[rows, remembered_acts] += 0.4 * learn_genes[rows] * confidence[rows, learned[rows]]
         # One sampled cell-mate, with a noisy silhouette of cargo quantity.
         # No victim property truth/precise cargo or energy enters valuation.
         # Every temperament can consider force; aggression changes preferences,
@@ -618,7 +722,7 @@ class Sim:
             # A sampled local attack stance is a public cue, not hidden intent.
             threat = vigilance[rows] * (a['last_action'][jj] == A_SEIZE)
             u[rows, A_STORE] += 2 * threat
-            u[rows, A_MOVE] += threat * (1 - genes[rows, G_RISK])
+            u[rows, A_MOVE] += threat * (1 - risk_genes[rows])
             # Four-unit visual bins plus lognormal noise are observations,
             # not a read of hidden compound identities or their true worth.
             silhouette = 4 * np.ceil(a['inv_qty'][jj].sum(axis=1) / 4)
@@ -628,7 +732,7 @@ class Sim:
             own_value = np.maximum(0.5, np.max(predicted[rows], axis=1))
             estimated_value = silhouette * own_value
             loot_reports[rows] = estimated_value
-            strength = 0.5 + 1.5 * genes[rows, G_STRENGTH]
+            strength = self._trait("strength", 0.5 + 1.5 * genes[rows, G_STRENGTH], idx[rows])
             rough_guard = 1.3 * (0.5 + 1.5 * np.round(a['genome'][jj, G_STRENGTH] / 255 * 4) / 4
                                   + .25 * (a['last_action'][jj] == A_STORE))
             # Estimate own gear from L2, which can itself be mistaken.
@@ -637,13 +741,13 @@ class Sim:
             power = strength * (1 + np.max(power_est * (qty[rows] > 0), axis=1))
             probability = 1 / (1 + np.exp((rough_guard - power) / np.maximum(.5, .5 * (rough_guard + power))))
             loot = np.minimum(room[rows], .4 * silhouette) * own_value
-            injury_cost = (1 - probability) * (2 + 4 * (1 - genes[rows, G_RISK]))
+            injury_cost = (1 - probability) * (2 + 4 * (1 - risk_genes[rows]))
             injury_cost += .008 * energy[rows]  # expected loss of own free store on fatal combat
             gain = 2 * (.3 + hunger[rows]) * probability * loot * discount[rows] - .7 - injury_cost
             gain -= (1 - a['health'][idx[rows]]) * 8 + danger[rows] + threat
             u[rows, A_SEIZE] = np.where(room[rows] > .1, gain + genes[rows, G_AGGR], -30)
         # Gumbel-max samples softmax without exponentiating large hunger values.
-        noise = self.rng.gumbel(size=u.shape) * (0.35 + 0.4 * genes[:, G_RISK, None])
+        noise = self.rng.gumbel(size=u.shape) * (0.35 + 0.4 * risk_genes[:, None])
         acts = np.argmax(u + noise, axis=1)
         actions = {}
         for row, i in enumerate(idx):
@@ -866,7 +970,7 @@ class Sim:
         self._consumed_by_good[cid] = self._consumed_by_good.get(cid, 0.) + q
         available = self.chem.exergy_value(cid) * q
         # Saturation caps assimilation at unity; the rest is waste heat.
-        efficiency = min(0.95, 0.8 * genetics.trait(self.a["genome"][i], G_ASSIM))
+        efficiency = min(0.95, 0.8 * self._trait("assim", genetics.trait(self.a["genome"][i], G_ASSIM), i))
         before = float(self.a["energy"][i])
         self.a["energy"][i] += available * efficiency
         gain = float(self.a["energy"][i]) - before
@@ -901,43 +1005,50 @@ class Sim:
         if cause == "violence":
             self.violent_deaths += 1
             self._window_violent += 1
+        for layer in getattr(self, "layers", []):
+            layer.on_death(np.array([i], dtype=np.int64))
         self._event("death", i, dict(cause=cause), cause=cause)
 
     def _knowledge(self, idx, occupants):
         a = self.a
-        # Keep the same cell/member order, filtering deaths with one array read.
-        occupied = sorted(occupants)
-        groups = [occupants[cell] for cell in occupied]
-        members = np.asarray([j for group in groups for j in group], dtype=np.int64)
-        live = a['alive'][members]
-        cells = np.repeat(np.asarray(occupied, dtype=np.int64), [len(g) for g in groups])[live]
-        members = members[live]
-        offsets = np.r_[0, np.cumsum(np.bincount(cells, minlength=self.eco.n_cells))]
-        start = 0
-        while start < len(idx):
-            start, i, repository, compress, sender, count = _knowledge_chunk(idx, start,
-                offsets, members, a['alive'], a['id'], a['x'], a['y'], self.cfg.width,
-                a['genome'], a['energy'], a['last_action'], a['is_player'], a['m_kind'],
-                a['m_subj'], a['m_val'], a['m_conf'], a['m_stamp'], a['m_src'], a['m_hops'],
-                self.tick, self.rng)
-            if i < 0:
-                break
-            if count:
-                self.messages.append(dict(tick=self.tick, sender=int(sender), count=int(count)))
-                self.messages = self.messages[-50:]
-            if repository:
-                block = (int(a["y"][i]) // 8) * ((self.cfg.width + 7) // 8) + int(a["x"][i]) // 8
-                repo = self.repos[block]
-                slot = knowledge.publication_slot(a['m_kind'], a['m_conf'], i)
-                if slot >= 0:
-                    kind, subj = int(a["m_kind"][i, slot]), int(a["m_subj"][i, slot])
-                    found, val, conf = repo.query(kind, subj, self.tick)
-                    if found:
-                        knowledge.mem_write(a, i, kind, subj, val, conf * 0.9, self.tick)
-                    repo.publish(kind, subj, a["m_val"][i, slot], float(a["m_conf"][i, slot]),
-                                 self.tick, int(a["id"][i]))
-            if compress:
-                knowledge.compress(a, i, self.tick)
+        handled = False
+        for layer in getattr(self, "layers", []):
+            if layer.exchange_phase():
+                handled = True
+        if not handled:
+            # Keep the same cell/member order, filtering deaths with one array read.
+            occupied = sorted(occupants)
+            groups = [occupants[cell] for cell in occupied]
+            members = np.asarray([j for group in groups for j in group], dtype=np.int64)
+            live = a['alive'][members]
+            cells = np.repeat(np.asarray(occupied, dtype=np.int64), [len(g) for g in groups])[live]
+            members = members[live]
+            offsets = np.r_[0, np.cumsum(np.bincount(cells, minlength=self.eco.n_cells))]
+            start = 0
+            while start < len(idx):
+                start, i, repository, compress, sender, count = _knowledge_chunk(idx, start,
+                    offsets, members, a['alive'], a['id'], a['x'], a['y'], self.cfg.width,
+                    a['genome'], a['energy'], a['last_action'], a['is_player'], a['m_kind'],
+                    a['m_subj'], a['m_val'], a['m_conf'], a['m_stamp'], a['m_src'], a['m_hops'],
+                    self.tick, self.rng)
+                if i < 0:
+                    break
+                if count:
+                    self.messages.append(dict(tick=self.tick, sender=int(sender), count=int(count)))
+                    self.messages = self.messages[-50:]
+                if repository:
+                    block = (int(a["y"][i]) // 8) * ((self.cfg.width + 7) // 8) + int(a["x"][i]) // 8
+                    repo = self.repos[block]
+                    slot = knowledge.publication_slot(a['m_kind'], a['m_conf'], i)
+                    if slot >= 0:
+                        kind, subj = int(a["m_kind"][i, slot]), int(a["m_subj"][i, slot])
+                        found, val, conf = repo.query(kind, subj, self.tick)
+                        if found:
+                            knowledge.mem_write(a, i, kind, subj, val, conf * 0.9, self.tick)
+                        repo.publish(kind, subj, a["m_val"][i, slot], float(a["m_conf"][i, slot]),
+                                     self.tick, int(a["id"][i]))
+                if compress:
+                    knowledge.compress(a, i, self.tick)
         # Upkeep belongs to contributors, even between their decision turns.
         present = np.flatnonzero(a['alive'])
         id_index = dict(zip(a['id'][present].tolist(), present.tolist()))

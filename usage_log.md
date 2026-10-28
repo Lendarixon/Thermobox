@@ -31,3 +31,6 @@
 10:41 | gemini x7 pure modules OK (87 tests); channels task failed API 400 (retry)
 11:00 | opencode mimo-v2.6-flash x2: terrain_preview ok (213s, ~0.004 USD, no shell -> lead verified; it created stub contracts/__init__ = scope violation, rejected); channels fix timed out 600s. Go snapshot refreshed: month 34 USD, week 16 USD
 11:05 | codex gaps accepted (456 pass at its end; 2 channels tests failing pending fix); config flags added to WorldConfig
+11:30 | integration: layers wired in sim.py (integrator patch applied), 6 layers applied; flag runs started (seed1,2000t)
+11:50 | agy direct (not via emode, circuit breaker bypass per owner) gemini-3.8-flash-high x3: tune_mod, layers_tests, ui_layers | started
+11:55 | agy direct flash-high x2: tune_info, tune_matter started
