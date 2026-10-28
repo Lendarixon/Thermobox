@@ -157,3 +157,20 @@ def test_succession_visible_and_clears_old_observations(tmp_path, monkeypatch):
     assert calls and game.generation == 2
     assert (999, 999) not in game.known_cells
     assert 'Player died' in game.log[-1]
+
+
+def test_slow_atomic_tick_defers_remaining_work_and_pause_clears_it(tmp_path, monkeypatch):
+    game = make_game(tmp_path, agents=0)
+    game.speed = 5
+    now = [100.0]
+    monkeypatch.setattr('ui.game.time.perf_counter', lambda: now[0])
+    def slow_step():
+        game.sim.tick += 1
+        now[0] += .08
+    monkeypatch.setattr(game.sim, 'step', slow_step)
+    assert game.update(force=True) == 1
+    assert game._pending_ticks == 15
+    # The controller returns after one tick, allowing input/rendering to run.
+    game.key('space')
+    assert game.update(force=True) == 0
+    assert game._pending_ticks == 0

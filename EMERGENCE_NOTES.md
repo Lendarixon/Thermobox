@@ -177,3 +177,31 @@ after_seed5/seed5.json. Intermediate/cancelled variants remain labeled.
 Assembly growth is measured material, not unmade interned candidates.
 A sustained, stable monetary good is not established by a high share
 alone: use the reported resold quantity and active-bin stability.
+
+## Polish verification and metric interpretation (2026-10-28)
+
+Independent seeds 7/8, 1000 initial / 5000 ticks reproduce alive 1854/1539,
+violence 6.503471%/3.782636%, and assembly 6/6. Corrected historical spatial
+price CV is 0.627811948/0.448033831 over 68/49 comparable pairs. The old
+24-tick trade list was too sparse to compare pairs across cells. The extended
+metric now accumulates volume-weighted realized prices per pair/cell, preserves
+price_cv_cells_recent and reports coverage. It is historical dispersion with
+time effects, not a claim about simultaneous arbitrage opportunities.
+
+Seed 7's resale leader is staple food cid 27, directly consumed. Seed 8's
+leader is raw element cid 2, zero exergy, never consumed directly. Its 94.59%
+historical share (100% recent) covers only 9.285803 total resold units and
+3/10 active leadership bins. This is a candidate resale intermediary, not
+demonstrated stable Menger-style money; seed 7 instead shows staple-food
+circulation. report.md now names the good, role, exergy and actual consumed
+units. Absolute ledger residuals remain exposed, with relative drift separate.
+
+Sim has no MAX_ATOMS ceiling. Seed 8's largest observed 8-atom graph has
+assembly 3, while some 7-atom graphs have assembly 6. A synthetic endpoint
+contact probe finds 134 larger-product candidates, 124 within 4 energy/unit,
+all within 55. All 12 largest sampled observed compounds have free sites.
+A global size/valence/energy cutoff is not the explanation for this sample.
+Local availability, sparse encounters, fragmentation, learned utility and
+survival tradeoffs remain plausible bottlenecks; profitability and causality
+were not measured. No clean isolated chemistry fix was found; flows/rules
+were preserved. See POLISH_NOTES.md and reports/polish_seed7, polish_seed8.

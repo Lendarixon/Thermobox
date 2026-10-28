@@ -1,0 +1,15 @@
+[
+  {
+    "agents": 1539,
+    "start_tick": 5000,
+    "frames": 120,
+    "unpaced_fps": 24.3407663476179,
+    "frame_ms_p50": 39.569199998368276,
+    "frame_ms_p95": 41.55678499810164,
+    "frame_ms_max": 77.5857000007818,
+    "frame_fraction_below_100ms": 1.0,
+    "ticks_per_frame_mean": 1.0,
+    "ticks": 5128,
+    "alive": 1568
+  }
+]

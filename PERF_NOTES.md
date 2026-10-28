@@ -184,3 +184,32 @@ Focused equivalence/provenance tests pass, and the complete suite is now
 189 passed (22.47 s); nine focused tests also pass with JIT disabled.
 Evidence: reports/emergence_continuation/perf20k_final/metrics.csv and
 report.md, perf20k_final.log, tests_final.log and tests_nojit.log.
+
+## Polish verification (2026-10-28)
+
+Background headless.py --ticks 2000 --agents 20000 --seed 1 completed in
+78.095190 s: 25.609772 ticks/s, alive 1649, births 4230, deaths 22581,
+violent 421 (1.864399%), chemistry_plateau=false. NUMBA_NUM_THREADS=6,
+normal metrics, 48x48, 40000 slots, auto-budget off, cached Python fallback.
+This long-run average benefits from severe early population decline: tick
+100 had only 200 alive (5.590 cumulative ticks/s), tick 200 had 70 alive.
+It does not supersede the isolated 20k/64 dense-population throughput probe
+as a measure of performance with 20000 living agents. Absolute mass residual
+is -2.378838174 (relative -2.52924745e-7); energy residual +0.002060256.
+Evidence: reports/long_20k/report.md and metrics.csv; long_20k_stdout.log.
+
+SDL dummy UI stress (real Sim update + drawing, speed 5, 8 warmup + 120
+measured unpaced frames) at 300/1000/1500/3000/5000/20000 initial measured
+37.65/29.64/27.25/22.96/18.65/7.87 FPS. At 1500, p95=45.44 ms,
+max=63.48 ms; all measured frames below 100 ms. Mature tick-5000 seed-8
+world (1539 living, 311 observed classes) measured 24.34 FPS, p95=41.56 ms,
+max=77.59 ms. Keep default --agents 1500 for this PC; 1000/300 offer more
+headroom. Atomic ticks can exceed the controller's 12 ms budget; the budget
+limits additional ticks per frame. 20k UI fails the >=10 FPS stress target.
+Tests verify deferral after a slow atomic tick and immediate pause handling.
+Evidence: reports/polish_ui_speed.json, polish_ui_mature_speed.json.
+These are CPU/render-capacity checks with dummy SDL, not display benchmarks.
+
+Current full suite: 193 passed in 21.53 s (polish_tests_final.log).
+Default SDL smoke: 300 frames/300 ticks. TUI smoke: 12 frames/12 ticks.
+No simulation flow/rule or conservation tolerance changes in this phase.

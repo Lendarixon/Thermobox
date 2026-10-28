@@ -20,3 +20,26 @@ source fingerprints, full trajectories and actual conservation residuals.
 Runs 1..3 predate only receipt-index/payment-batching optimizations; 4..5
 and final tests/performance use the current source. Original baselines are
 frozen under reports/emergence_continuation/baseline. No commits or network.
+
+## 2026-10-28 polish verification completed
+
+Read POLISH_NOTES.md for current evidence. 193 tests pass. Seeds 7/8 reproduce
+1854/1539 alive, violence 6.5035%/3.7826%, assembly 6/6. Spatial price CV
+now retains cumulative volume-weighted pair/cell prices with coverage and
+separate recent CV: 0.627812/0.448034, 68/49 comparable pairs. Both complete
+210-row trajectories preserve all original fields except repaired price CV.
+Reports identify leader and actual consumption: seed 7 staple food cid 27;
+seed 8 raw element cid 2, zero exergy, not directly consumed. Stable money
+remains unproven. Larger products are physically/energetically feasible,
+but >=7-atom material is scarce and absent from agent cargo at endpoints.
+No flows, chemistry rules, conservation tolerances or public APIs changed.
+
+Current game layer passes 300-frame SDL dummy and 12-frame TUI smokes plus
+end-to-end player-story tests. Recommended --agents default remains 1500:
+27.25 unpaced FPS in stress, mature 1539-agent world 24.34 FPS. 20k UI is
+only 7.87 FPS. 20000-initial/2000-tick background headless run completed:
+25.6098 ticks/s, alive 1649, violence 1.8644%, plateau=false. Population
+collapsed early, so this average is not sustained 20k-agent performance.
+Outputs: reports/long_20k, polish_seed7, polish_seed8, polish_validation.json,
+polish_ui_speed.json, polish_ui_mature_speed.json. All own jobs finished.
+No installs/network/git. See README_PLAY.md for fallback runner/environment.

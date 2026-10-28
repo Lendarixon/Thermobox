@@ -1,0 +1,22 @@
+seed=8 tick=500 alive=726 tps=37.135
+seed=8 tick=1000 alive=1112 tps=35.018
+seed=8 tick=1500 alive=1326 tps=33.354
+seed=8 tick=2000 alive=1418 tps=32.035
+seed=8 tick=2500 alive=1526 tps=30.941
+seed=8 tick=3000 alive=1529 tps=30.078
+seed=8 tick=3500 alive=1521 tps=29.486
+seed=8 tick=4000 alive=1518 tps=28.989
+seed=8 tick=4500 alive=1573 tps=28.547
+seed=8 tick=5000 alive=1539 tps=28.297
+seed=8 COMPLETE alive=1539 violence=0.037826 cv=0.448034 leader=element cid=2 atoms=(2,) bonds=()
+seed=7 tick=500 alive=1225 tps=28.621
+seed=7 tick=1000 alive=1579 tps=26.641
+seed=7 tick=1500 alive=1724 tps=25.561
+seed=7 tick=2000 alive=1829 tps=24.883
+seed=7 tick=2500 alive=1787 tps=24.475
+seed=7 tick=3000 alive=1825 tps=24.097
+seed=7 tick=3500 alive=1826 tps=23.795
+seed=7 tick=4000 alive=1859 tps=23.534
+seed=7 tick=4500 alive=1780 tps=23.321
+seed=7 tick=5000 alive=1854 tps=23.144
+seed=7 COMPLETE alive=1854 violence=0.065035 cv=0.627812 leader=staple food cid=27 atoms=(7, 7) bonds=((0, 1, 3),)

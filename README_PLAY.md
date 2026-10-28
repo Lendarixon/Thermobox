@@ -8,6 +8,10 @@ If this machine's venv launcher reports a missing Python installation, use:
 
 ```powershell
 $env:PYTHONPATH = 'C:\Users\ninja\Desktop\Thermobox\venv\Lib\site-packages'
+$env:NUMBA_CACHE_DIR = 'C:\Users\ninja\Desktop\Thermobox\.numba_cache'
+$env:NUMBA_NUM_THREADS = '6'
+$env:OMP_NUM_THREADS = '6'
+$env:OPENBLAS_NUM_THREADS = '1'
 & 'C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe' play.py
 ```
 
@@ -45,6 +49,37 @@ Rendering targets 30 FPS. Simulation batches start every half-second; a frame
 starts no further ticks after its 12 ms simulation budget. Sim.step is atomic
 and cannot be interrupted, so a slow individual tick can exceed that budget.
 There is no unbounded catch-up. Speed 1 leaves time to choose actions.
+
+Use `python play.py --agents N` to choose the initial population, for example
+`python play.py --agents 1000` or `python play.py --agents 1500 --seed 7`.
+The recommended default for this PC remains **1500 agents**. The update loop
+adapts ticks per frame to its 12 ms budget; speeds 1-5 request 1/2/4/8/16
+ticks per batch, not a guaranteed number per frame. Slow ticks reduce the
+number that fit. An individual tick cannot be split across rendered frames.
+
+Measured here with SDL dummy video/audio, seed 1, 48x48, normal metrics,
+20000 allocated slots, speed 5, 8 warmup frames and 120 measured frames:
+
+| Initial agents | Unpaced FPS | Frame p95 (ms) | Worst frame (ms) |
+| ---: | ---: | ---: | ---: |
+| 300 | 37.65 | 30.88 | 52.97 |
+| 1000 | 29.64 | 37.64 | 59.15 |
+| 1500 | 27.25 | 45.44 | 63.48 |
+| 3000 | 22.96 | 48.50 | 80.88 |
+| 5000 | 18.65 | 66.58 | 125.01 |
+| 20000 | 7.87 | 221.71 | 451.61 |
+
+These are unpaced rendering plus simulation costs under concurrent seed-run
+CPU load, not monitor/display measurements. All measured 1500-agent frames
+were below 100 ms (>=10 FPS capacity), with one simulation tick per stressed
+frame. Normal play is paced to 30 FPS and starts batches every 0.5 seconds.
+JIT/cache startup is excluded; allow the initial warmup to finish. Later world
+complexity can change costs. Use 1000 or 300 for more headroom. Use headless.py
+for 20000-agent experiments. Evidence: reports/polish_ui_speed.json; reproduce
+with `python scripts/polish_ui_bench.py` using the fallback environment above.
+An additional tick-5000 checkpoint with 1539 living agents and 311 observed
+chemical classes measured 24.34 unpaced FPS, p95 41.56 ms and maximum 77.59 ms;
+all 120 measured frames remained below 100 ms. This checks a mature world too.
 
 The map uses only `player_view()`: black cells are unknown, green shows perceived
 biomass, blue shows mineral richness, dim cells are last observations, dots are

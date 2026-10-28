@@ -1,0 +1,63 @@
+{
+  "7": {
+    "behavior_rows_equal_except_price_cv": true,
+    "samples": 210,
+    "positive_cv_samples": 188,
+    "live_agents": 1854,
+    "endpoint_material_at_least_atoms": {
+      "3": {
+        "agents_holding": 3,
+        "inventory_units": 0.423617459833622,
+        "waste_cells": 1459,
+        "waste_units": 182.5524380542338
+      },
+      "7": {
+        "agents_holding": 0,
+        "inventory_units": 0.0,
+        "waste_cells": 1,
+        "waste_units": 0.07909008860588074
+      }
+    },
+    "growth_feasibility": {
+      "larger_candidates": 122,
+      "within_4_sunlight_full_unit": 114,
+      "within_55_agent_energy_full_unit": 122
+    }
+  },
+  "8": {
+    "behavior_rows_equal_except_price_cv": true,
+    "samples": 210,
+    "positive_cv_samples": 136,
+    "live_agents": 1539,
+    "endpoint_material_at_least_atoms": {
+      "3": {
+        "agents_holding": 1,
+        "inventory_units": 0.3165352940559387,
+        "waste_cells": 1526,
+        "waste_units": 175.6956345550716
+      },
+      "7": {
+        "agents_holding": 0,
+        "inventory_units": 0.0,
+        "waste_cells": 0,
+        "waste_units": 0.0
+      }
+    },
+    "growth_feasibility": {
+      "larger_candidates": 134,
+      "within_4_sunlight_full_unit": 124,
+      "within_55_agent_energy_full_unit": 134
+    }
+  },
+  "source_sha256": {
+    "thermobox/metrics.py": "18a3452200c2d39ec32e5a5d90f88eb498a1f174d528bc2441dd27ffe57673be",
+    "thermobox/sim.py": "84326f3a269f5ad6f7d8a283ff2f61f578200e90559d4cc388215b39cfaabe66",
+    "tests/test_polish_metrics.py": "8a9c4c05b3b79af0dda28a034bfe6cfbd838a2b7675c831b7b61d68fe13a7a12",
+    "tests/test_player_story.py": "58e985cd69078e30d6e824d646aac80432027ba8eb3eb3691b03dc4e836e993a",
+    "tests/test_ui.py": "dee77a7f4fef4f1e0047326efc4859b28ed01ed98560d20e9b83b001e89ede8a",
+    "README_PLAY.md": "f2d5f17d3288fda0ece5c853178c8f86ce747315cf1b6f9a6b8d46043dc9fe5c",
+    "scripts/polish_check.py": "acfc98ebf250e6b44002aba832a450556511c687331500ceb26a01d5553a012d",
+    "scripts/polish_ui_bench.py": "dbc6dedeff9512bd1210d7fbcfac1272784fec8810bfe82ca171f5c7656b7b33",
+    "scripts/polish_finalize.py": "968214007fd160797923be3ffb801000e397582831ec5245832d84d3121d096c"
+  }
+}

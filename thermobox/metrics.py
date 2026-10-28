@@ -426,6 +426,39 @@ class ExchangeAudit:
 
 class EmergenceMetrics(Metrics):
     """Sim's extended audit; standalone legacy Metrics contract is preserved."""
+    def snapshot(self, tick, a, eco, chem, trades, events):
+        trades = list(() if trades is None else trades)
+        row = super().snapshot(tick, a, eco, chem, trades, events)
+        # Sparse barter cannot support spatial comparisons in a 24-tick slice.
+        # Retain volume-weighted realized prices by pair/cell across snapshots.
+        # This is historical dispersion, not simultaneous arbitrage evidence.
+        if not hasattr(self, '_cell_prices'):
+            self._cell_prices = {}
+        for trade in trades:
+            if isinstance(trade, dict):
+                cell = trade['cell']
+                c, q, d, r = (trade[k] for k in ('a_cid', 'a_qty', 'b_cid', 'b_qty'))
+            else:
+                _, cell, _, _, c, q, d, r = trade
+            if c == d or min(q, r) <= 0 or not np.isfinite(q + r):
+                continue
+            if c > d:
+                c, q, d, r = d, r, c, q
+            totals = self._cell_prices.setdefault((int(c), int(d)), {}).setdefault(int(cell), [0., 0.])
+            totals[0] += float(q)
+            totals[1] += float(r)
+        comparable = [cells for cells in self._cell_prices.values() if len(cells) > 1]
+        cvs = []
+        for cells in comparable:
+            prices = np.array([high / low for low, high in cells.values()])
+            cvs.append(float(prices.std() / prices.mean()))
+        row['price_cv_cells_recent'] = row['price_cv_cells']
+        row['price_cv_cells'] = float(np.mean(cvs)) if cvs else 0.
+        row['price_cv_pairs'] = len(comparable)
+        row['price_observed_pair_cells'] = sum(len(c) for c in self._cell_prices.values())
+        self.history[-1].update(row)
+        return row
+
     def _assembly_max(self, chem):
         return max((chem.assembly_index(c) for c in self._created), default=0)
 
@@ -441,4 +474,13 @@ class EmergenceMetrics(Metrics):
                  '| Metric | Latest value |', '| --- | ---: |']
         if self.history:
             lines += ['| %s | %s |' % item for item in self.history[-1].items()]
+        lines += ['', 'price_cv_cells: cumulative volume-weighted realized prices per pair/cell;',
+                  'mean CV over pairs observed in >=2 cells. price_cv_pairs is the denominator.',
+                  'Zero with no comparable pairs means insufficient spatial observations.',
+                  'price_cv_cells_recent uses only the latest snapshot interval.',
+                  'Historical cell prices include time effects; this is not a simultaneous quote spread.',
+                  'most_traded_share measures received-then-resold units, not all barter volume.',
+                  'A high share alone does not demonstrate stable Menger-style money.',
+                  'mass_drift in the table is absolute; conservation.mass_drift in the run ledger is relative.',
+                  'conservation.mass_drift_absolute exposes the absolute ledger residual.']
         Path(path).write_text('\n'.join(lines) + '\n', encoding='ascii')

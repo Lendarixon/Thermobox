@@ -1,0 +1,21 @@
+tick=100 alive=200 tps=5.590 births=0 deaths=19800 compounds=696 gini=0.428
+tick=200 alive=70 tps=9.920 births=17 deaths=19947 compounds=717 gini=0.205
+tick=300 alive=101 tps=13.488 births=49 deaths=19948 compounds=740 gini=0.154
+tick=400 alive=143 tps=16.328 births=97 deaths=19954 compounds=824 gini=0.201
+tick=500 alive=182 tps=18.536 births=155 deaths=19973 compounds=936 gini=0.207
+tick=600 alive=234 tps=20.365 births=236 deaths=20002 compounds=1066 gini=0.207
+tick=700 alive=315 tps=21.845 births=346 deaths=20031 compounds=1144 gini=0.211
+tick=800 alive=408 tps=23.065 births=476 deaths=20068 compounds=1206 gini=0.208
+tick=900 alive=558 tps=23.972 births=674 deaths=20116 compounds=1302 gini=0.225
+tick=1000 alive=706 tps=24.582 births=883 deaths=20177 compounds=1437 gini=0.225
+tick=1100 alive=920 tps=25.052 births=1168 deaths=20248 compounds=1569 gini=0.241
+tick=1200 alive=1132 tps=25.301 births=1489 deaths=20357 compounds=1631 gini=0.255
+tick=1300 alive=1355 tps=25.445 births=1859 deaths=20504 compounds=1682 gini=0.270
+tick=1400 alive=1470 tps=25.558 births=2189 deaths=20719 compounds=1730 gini=0.275
+tick=1500 alive=1538 tps=25.623 births=2530 deaths=20992 compounds=1763 gini=0.275
+tick=1600 alive=1608 tps=25.678 births=2878 deaths=21270 compounds=1798 gini=0.280
+tick=1700 alive=1594 tps=25.680 births=3178 deaths=21584 compounds=1823 gini=0.280
+tick=1800 alive=1651 tps=25.612 births=3540 deaths=21889 compounds=1844 gini=0.276
+tick=1900 alive=1672 tps=25.598 births=3896 deaths=22224 compounds=1897 gini=0.278
+tick=2000 alive=1649 tps=25.610 births=4230 deaths=22581 compounds=1939 gini=0.276
+{"alive": 1649, "births": 4230, "chemistry_plateau": false, "conservation": {"energy_balance_err": 0.002060256025288254, "energy_heat": 19687392.084990915, "energy_in": 18432000.0, "energy_stored": 206353.34993281675, "mass_drift": -2.5292474498187627e-07, "mass_drift_absolute": -2.378838174045086, "mass_influx": 3069427.662797526, "mass_initial": 6335892.38295579, "mass_total": 9405317.666915141}, "deaths": 22581, "decisions_per_second": 170552.3084726379, "elapsed_seconds": 78.09519039999941, "ticks": 2000, "ticks_per_second": 25.609771738260786, "trades": 2964, "violent_deaths": 421, "violent_deaths_share": 0.018643992737256986}

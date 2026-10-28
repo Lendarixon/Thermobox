@@ -683,6 +683,9 @@ class Sim:
         if q <= 0:
             return
         self.exchange_audit.discard(int(self.a['id'][i]), cid, q)
+        if not hasattr(self, '_consumed_by_good'):
+            self._consumed_by_good = {}
+        self._consumed_by_good[cid] = self._consumed_by_good.get(cid, 0.) + q
         available = self.chem.exergy_value(cid) * q
         # Saturation caps assimilation at unity; the rest is waste heat.
         efficiency = min(0.95, 0.8 * genetics.trait(self.a["genome"][i], G_ASSIM))
@@ -1029,6 +1032,15 @@ class Sim:
         row['trade_volume_share'] = row['most_traded_share']
         row.update(property_belief_metrics(self.a, np.flatnonzero(self.a['alive']), self.chem, self.tick))
         row.update(self.exchange_audit.snapshot(self.tick))
+        leader = row['marketable_good_cid']
+        atoms, bonds = self.chem.graph(leader) if leader >= 0 else ((), ())
+        role = ('none' if leader < 0 else 'staple food' if leader == self.food_cid
+                else 'element' if leader < self.cfg.n_elements else 'compound')
+        row['most_traded_good'] = '%s cid=%d atoms=%s bonds=%s' % (role, leader, atoms, bonds)
+        row['most_traded_good_role'] = role
+        row['most_traded_good_exergy'] = self.chem.exergy_value(leader) if leader >= 0 else 0.
+        row['most_traded_good_consumed_units'] = getattr(self, '_consumed_by_good', {}).get(leader, 0.)
+        row['most_traded_good_consumed_directly'] = row['most_traded_good_consumed_units'] > 0
         row['deaths_cumulative'] = self.deaths
         row['deaths_violence_cumulative_frac'] = self.violent_deaths / max(1, self.deaths)
         self.metrics.history[-1].update(row)
