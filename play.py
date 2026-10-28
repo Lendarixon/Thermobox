@@ -1,0 +1,45 @@
+"""Thermobox realtime player. No pygame dependency is needed for --tui."""
+from __future__ import annotations
+
+import argparse
+import os
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--agents', type=int, default=1500)
+    parser.add_argument('--width', type=int, default=48)
+    parser.add_argument('--height', type=int, default=48)
+    parser.add_argument('--tui', action='store_true')
+    parser.add_argument('--headless-test', type=int, metavar='N')
+    args = parser.parse_args(argv)
+    if args.agents < 0 or min(args.width, args.height) < 1:
+        parser.error('agents must be nonnegative; dimensions must be positive')
+    if args.headless_test is not None and args.headless_test < 1:
+        parser.error('--headless-test must be positive')
+    if args.headless_test is not None:
+        os.environ['SDL_VIDEODRIVER'] = 'dummy'
+        os.environ['SDL_AUDIODRIVER'] = 'dummy'
+    os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
+    from thermobox.contracts import WorldConfig
+    from thermobox.sim import Sim
+    from ui.game import Game
+    cfg = WorldConfig(seed=args.seed, n_agents=args.agents,
+                      width=args.width, height=args.height,
+                      max_agents=max(20000, args.agents + 1))
+    game = Game(Sim(cfg))
+    if args.tui:
+        from ui.tui import run
+        run(game, max_frames=args.headless_test)
+    else:
+        from ui.window import run
+        run(game, max_frames=args.headless_test,
+            realtime=args.headless_test is None)
+    if args.headless_test is not None:
+        print('Headless UI: %d frames, tick %d' % (args.headless_test, game.sim.tick))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

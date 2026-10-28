@@ -8,3 +8,4 @@
 01:36 | emode xkiro/kiro x5 | ecology,genetics,market,violence,metrics | ALL FAILED (timeouts/token budget). Codex chem+knowledge OK (44 tests pass). Switching rest to codex.
 01:38 | codex x4 | ecology genetics market violence+metrics | started
 01:47 | codex | sim.py+headless | started; wave1b 4 modules OK (135 tests)
+02:25 | codex | balance + ui | started; sim done (147 tests; extinct in smoke, 13 tps)

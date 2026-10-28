@@ -34,6 +34,30 @@ class _Properties:
         return getattr(object.__getattribute__(self, "chem"), name)
 
 
+class _SimMetrics(Metrics):
+    """Same adoption definition as Metrics, with batched population scans."""
+    def _novelty(self, tick, a, alive):
+        agent_ids = a['id'][alive]
+        ids = set(int(x) for x in agent_ids)
+        threshold = (len(ids) + 1) // 2
+        cargo, quantities = a['inv_cid'][alive], a['inv_qty'][alive]
+        kinds, subjects = a['m_kind'][alive], a['m_subj'][alive]
+        valid = (np.isin(kinds, (K_PROP, K_CLASS, K_RECIPE))
+                 & (a['m_conf'][alive] > 0) & (a['m_stamp'][alive] <= tick))
+        for cid, created in self._created.items():
+            if created > tick:
+                continue
+            adopted = np.any((cargo == cid) & (quantities > 0), axis=1)
+            adopted |= np.any(valid & (subjects == cid), axis=1)
+            for agent_id in agent_ids[adopted]:
+                self.note_adoption(cid, agent_id, tick)
+            times = sorted(max(created, t) for agent_id, t in self._adoptions.get(cid, {}).items()
+                           if agent_id in ids and t <= tick)
+            if cid not in self._spread and threshold and len(times) >= threshold:
+                self._spread[cid] = times[threshold - 1] - created
+        return float(np.mean(list(self._spread.values()))) if self._spread else 0.0
+
+
 class Sim:
     def __init__(self, cfg: WorldConfig):
         if not 0 <= cfg.n_agents <= cfg.max_agents or cfg.max_agents < 1:
@@ -61,6 +85,13 @@ class Sim:
         self.eco.food_element = self.chem.graph(food)[0][0]
         self.eco.bio_cids[:] = food
         self.eco.bio_mass[:] = self.chem.mass(food)
+        # Start with an established edible community, rather than the old
+        # abundance-selected seed population of a different element.
+        self.eco.bio[:, 0] = 0.2 * self.eco.cap[:, self.eco.food_element]
+        self.eco.bio[:, 1] = 0.02 * self.eco.cap[:, self.eco.food_element]
+        # Ambient contact is slower than digestion: stagger illuminated cells
+        # without accumulating or reusing the unspent sunlight from past ticks.
+        self.eco.reaction_stride = 64
         self.a = alloc_agents(cfg.max_agents)
         n = cfg.n_agents
         self.a["alive"][:n] = True
@@ -75,7 +106,7 @@ class Sim:
         self.a["l2_b"][:n, P_ENERGY_YIELD] = 1
         self.a["l2_b"][:n, P_NUTRITION] = 0.5
         self.market = Market(self.chem, knowledge, self.rng, cfg.width)
-        self.metrics = Metrics(cfg)
+        self.metrics = _SimMetrics(cfg)
         self.repos = [knowledge.Repo(64, 0.001)
                       for _ in range(((cfg.width + 7) // 8) * ((cfg.height + 7) // 8))]
         self.tick = 0
@@ -211,7 +242,7 @@ class Sim:
         started = time.perf_counter()
         genes = a["genome"][idx].astype(np.float32) / 255
         energy = a["energy"][idx]
-        hunger = np.clip((45 * self.cfg.base_metab - energy) / (30 * self.cfg.base_metab), 0, 2)
+        hunger = np.clip((80 * self.cfg.base_metab - energy) / (40 * self.cfg.base_metab), 0, 2)
         ids = a["inv_cid"][idx]
         qty = a["inv_qty"][idx]
         # Predict inventory exergy from L2 and strongest remembered K_PROP.
@@ -254,9 +285,13 @@ class Sim:
         u = np.full((n, N_ACTIONS), -30.0)
         u[:, A_REST] = 0.1 + (1 - a["health"][idx])
         u[:, A_STORE] = 0.05 + 0.3 * (1 - genes[:, G_TIMEPREF])
-        u[:, A_CONSUME] = np.where(food > 0.01, (1 + 3 * hunger) * np.minimum(food, 12), -30)
+        u[:, A_CONSUME] = np.where(food > 0.01, 2 * hunger * np.minimum(food, 24) - 0.5, -30)
         # Two-step harvest then consume, valued through an energy-yield prior.
-        u[:, A_HARVEST] = np.where(room > 0.1, (1 + 3 * hunger) * np.minimum(current, room) * discount, -20)
+        u[:, A_HARVEST] = np.where(room > 0.1, (0.15 + 2 * hunger)
+                                  * np.minimum(np.minimum(current, room), 8) * discount - 1, -20)
+        # With a food reserve, raw materials have experimental option value.
+        u[:, A_HARVEST] = np.maximum(u[:, A_HARVEST], np.where(
+            (energy > 75 * self.cfg.base_metab) & (room > 3), 1 + genes[:, G_LEARN], -20))
         # Moving sacrifices a harvest here. Value only the improvement, with
         # two-step discount (move, then harvest/consume), to avoid endless tours
         # of attractive but stale remembered patches.
@@ -272,11 +307,12 @@ class Sim:
         u[:, A_TELL] = 0.1 + genes[:, G_SOCIAL]
         u[:, A_IMITATE] = 0.1 + genes[:, G_LEARN]
         # Curiosity loses to urgent needs, but can motivate experiments.
-        u[:, A_EXPLORE] = np.where(energy > 30, -1.8 + genes[:, G_LEARN] + genes[:, G_RISK], -20)
+        u[:, A_EXPLORE] = np.where((energy > 50 * self.cfg.base_metab) & (qty.sum(axis=1) >= 2),
+                                  0.6 + genes[:, G_LEARN] + genes[:, G_RISK], -20)
         recipe = kinds == K_RECIPE
         expected_dg = np.min(np.where(recipe, values[:, :, 1], 0), axis=1)
         u[:, A_REACT] = np.where((qty.sum(axis=1) >= 2) & (energy > 12),
-                                -1.5 - 0.3 * expected_dg, -20)
+                                0.6 + genes[:, G_LEARN] - 0.3 * expected_dg, -20)
         danger = np.max(np.where(kinds == K_DANGER, values[:, :, 0] * confidence, 0), axis=1)
         u[:, A_MOVE] += danger * (1 - genes[:, G_RISK])
         u[:, A_STORE] += danger
@@ -321,7 +357,7 @@ class Sim:
             elif act == A_HARVEST:
                 # Opportunistic mineral collection when believed plants are scarce.
                 d["target"] = (("elem", int(self.rng.integers(self.cfg.n_elements)))
-                               if hunger[row] < 0.2 and self.rng.random() < 0.25 else ("bio", int(harvest_kind[row])))
+                               if hunger[row] < 0.2 and self.rng.random() < 0.6 else ("bio", int(harvest_kind[row])))
                 if d["target"][0] == "bio":
                     # Leave some reproducing biomass: a discounted second
                     # harvest has value, whereas an emptied patch cannot regrow.
@@ -602,6 +638,10 @@ class Sim:
             if not np.isfinite(amount):
                 continue
             if kind == "elem" and 0 <= target < self.cfg.n_elements:
+                # Preserve food carrying room; minerals cannot be eaten.
+                raw = float(a["inv_qty"][i, (a["inv_cid"][i] >= 0)
+                            & (a["inv_cid"][i] < self.cfg.n_elements)].sum())
+                amount = min(amount, max(0, 0.35 * genetics.trait(a["genome"][i], G_CARRY) - raw))
                 cid, q = int(target), self.eco.harvest(self._cell(i), int(target), amount)
             elif kind == "bio" and target in (0, 1):
                 cid, q = int(self.eco.bio_cids[target]), self.eco.harvest_bio(self._cell(i), int(target), amount)
@@ -683,7 +723,7 @@ class Sim:
         alive = np.flatnonzero(a["alive"])
         free = iter(np.flatnonzero(~a["alive"] & ~a["is_player"]))
         room = max(0, self.active_limit - len(alive))
-        fertile = alive[(a["energy"][alive] > 60 * self.cfg.base_metab)
+        fertile = alive[(a["energy"][alive] > 75 * self.cfg.base_metab)
                          & (a["age_ticks"][alive] >= self.decide_period)]
         for i in fertile:
             if room <= 0:

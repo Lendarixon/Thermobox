@@ -1,0 +1,161 @@
+{
+  "windows": [
+    {
+      "tick": 1000,
+      "alive": 2000,
+      "minimum_alive": 1000,
+      "births": 2606,
+      "deaths": 1606,
+      "trades": 2236,
+      "trades_window": 2236,
+      "causes": {
+        "violence": 2,
+        "starve": 1371,
+        "age": 233
+      },
+      "flow": {
+        "environment_capture_net": 2727910.9232965065,
+        "environment_heat": 6488089.076703496,
+        "explicit_payments_heat": 30018.786694332957,
+        "reaction_store_debit": 8604.6220703125,
+        "reaction_heat": 7416.484320542626,
+        "food_assimilated": 2045736.336575439,
+        "food_units_consumed": 789935.5590220913,
+        "assimilation_heat": 426247.94091847894,
+        "death_store_heat": 13785.515600204468,
+        "birth_heat": 5212.0,
+        "total_heat": 8914241.84919641,
+        "metabolism_combat_overflow_heat": 1957257.5605595591
+      },
+      "food_world": 20502.955078125,
+      "food_occupied_mean": 8.266402244567871,
+      "occupied_food_lt_one": 0.099,
+      "inventory_mean": 2.811469316482544,
+      "carry_mean": 11.707482352941177,
+      "energy_quantiles": [
+        1.694683313369751,
+        46.675597190856934,
+        61.79224967956543,
+        71.91220092773438,
+        95.71902465820312
+      ],
+      "pollution": 24.736261943787827,
+      "compounds": 879,
+      "violent_deaths": 2,
+      "discovered": 114,
+      "chemistry_plateau": false,
+      "max_generation": 5,
+      "ledger": {
+        "mass_total": 9588936.858405527,
+        "mass_initial": 6335892.38295579,
+        "mass_influx": 3253045.4956590715,
+        "mass_drift": -1.0639440443826065e-07,
+        "mass_drift_absolute": -1.0202093347907066,
+        "energy_in": 9216000.0,
+        "energy_heat": 8914241.84919641,
+        "energy_stored": 433164.3668218409,
+        "energy_balance_err": 0.05335938511416316
+      }
+    }
+  ],
+  "samples": [
+    {
+      "tick": 100,
+      "alive": 1305,
+      "births": 335,
+      "trades": 4,
+      "discovered": 54,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 200,
+      "alive": 1499,
+      "births": 614,
+      "trades": 40,
+      "discovered": 67,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 300,
+      "alive": 1786,
+      "births": 996,
+      "trades": 78,
+      "discovered": 81,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 400,
+      "alive": 2000,
+      "births": 1326,
+      "trades": 209,
+      "discovered": 89,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 500,
+      "alive": 2000,
+      "births": 1429,
+      "trades": 498,
+      "discovered": 100,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 600,
+      "alive": 2000,
+      "births": 1562,
+      "trades": 1074,
+      "discovered": 107,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 700,
+      "alive": 1999,
+      "births": 1753,
+      "trades": 1513,
+      "discovered": 110,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 800,
+      "alive": 2000,
+      "births": 2006,
+      "trades": 1810,
+      "discovered": 110,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 900,
+      "alive": 2000,
+      "births": 2292,
+      "trades": 2016,
+      "discovered": 112,
+      "chemistry_plateau": false
+    },
+    {
+      "tick": 1000,
+      "alive": 2000,
+      "births": 2606,
+      "trades": 2236,
+      "discovered": 114,
+      "chemistry_plateau": false
+    }
+  ],
+  "action_counts": [
+    0,
+    153041,
+    137437,
+    5522,
+    11747,
+    10080,
+    2178,
+    115230,
+    0,
+    7700,
+    34,
+    4335,
+    1938,
+    0,
+    4389
+  ],
+  "elapsed_seconds": 501.9374710000002
+}

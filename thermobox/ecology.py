@@ -32,6 +32,7 @@ class Ecology:
         self.seed_rate = 1e-6
         self.diffusion_rate = 0.12
         self.sunlight = 4.0  # energy per cell per step, including unused sunlight
+        self.reaction_stride = 1
         # Each element requires both cyclic successors; neither is consumed.
         e = np.arange(self.n_elements)
         self.limiting_elements = np.column_stack(((e + 1) % self.n_elements,
@@ -98,13 +99,19 @@ class Ecology:
         if qty == 0:
             return
         row = self.waste_cid[cell]
-        hit = np.flatnonzero(row == cid)
-        if hit.size:
-            slot = int(hit[0])
-        else:
-            free = np.flatnonzero((row < 0) | (self.waste_qty[cell] == 0))
-            if free.size:
-                slot = int(free[0])
+        amounts = self.waste_qty[cell]
+        # Four slots: scalar scans avoid allocating two numpy search arrays
+        # for every incoming diffusion fragment, preserving the same order.
+        slot, free = -1, -1
+        for index in range(CELL_WASTE_SLOTS):
+            if row[index] == cid:
+                slot = index
+                break
+            if free < 0 and (row[index] < 0 or amounts[index] == 0):
+                free = index
+        if slot < 0:
+            if free >= 0:
+                slot = free
             else:
                 slot = min(range(CELL_WASTE_SLOTS), key=lambda s: (
                     int(row[s] >= self.n_elements), float(self.waste_qty[cell, s]), s))
@@ -136,14 +143,20 @@ class Ecology:
     def _biology(self):
         """Bounded Euler Lotka-Volterra fluxes, with nutrient recycling.
 
-        dp = .08*p*(1-p/K) - .02*p*g; dg = .6*.02*p*g - .025*g.
+        dp = .16*p*(1-p/K) + .002*K - .02*p*g;
+        dg = .6*.02*p*g - .025*g, K=.8*mineral capacity.
         Plants require two food-element atoms per food molecule. Predation's
         unassimilated 40 percent and grazer mortality return those atoms.
         """
         p, g = self.bio[:, 0].astype(np.float64), self.bio[:, 1].astype(np.float64)
         nutrient = self.stock[:, self.food_element].astype(np.float64)
-        capacity = np.maximum(0.1, 0.2 * self.cap[:, self.food_element])
-        growth = 0.08 * p * (1 - p / capacity)
+        capacity = np.maximum(0.1, 0.8 * self.cap[:, self.food_element])
+        growth = 0.16 * p * (1 - p / capacity) + 0.002 * capacity
+        # Photosynthesis has a real local sunlight budget. Dormant seeds can
+        # recolonize a stripped patch using mineral matter, never free food.
+        exergy = self.chem.exergy_value(int(self.bio_cids[0]))
+        if exergy > 0:
+            growth = np.minimum(growth, self.sunlight / exergy)
         growth = np.maximum(-p, np.minimum(growth, nutrient / 2))
         p += growth
         nutrient -= 2 * growth
@@ -174,36 +187,57 @@ class Ecology:
             for cid, qty in sorted(compounds.items()):
                 self._store(cell, cid, qty)
 
-    def _react_waste(self):
-        for cell in range(self.n_cells):
+    def _react_waste(self, cells=None):
+        for cell in range(self.n_cells) if cells is None else cells:
             contents = {int(c): float(q) for c, q in zip(
-                self.waste_cid[cell], self.waste_qty[cell]) if c >= 0 and q >= 1}
+                self.waste_cid[cell], self.waste_qty[cell]) if c >= 0 and q >= 0.05}
             if not contents:
                 continue
             candidates = self.chem.candidate_reactions(sorted(contents), self.rng)
             for idx in self.rng.permutation(len(candidates)):
                 rxn = candidates[int(idx)]
-                if any(contents.get(c, 0) < q for c, q in rxn.consumes.items()):
+                extent = min(1.0, min(contents.get(c, 0) / q for c, q in rxn.consumes.items()))
+                if extent <= 0:
                     continue
-                result = self.chem.react(contents, rxn, energy_in=self.sunlight, catalyst=None)
+                budget = float(self._reaction_budget[cell]) if hasattr(self, '_reaction_budget') else self.sunlight
+                delta = (sum(self.chem.exergy_value(c) * q for c, q in rxn.produces.items())
+                         - sum(self.chem.exergy_value(c) * q for c, q in rxn.consumes.items()))
+                required = max(rxn.barrier, rxn.dG, delta, 0)
+                if required > 0:
+                    extent = min(extent, budget / required)
+                if extent <= 1e-6:
+                    continue
+                result = self.chem.react({c: q / extent for c, q in contents.items()}, rxn,
+                                         energy_in=budget / extent, catalyst=None)
                 if not result.ok:
                     continue
                 for cid, qty in result.consumed.items():
                     slot = int(np.flatnonzero(self.waste_cid[cell] == cid)[0])
-                    self.waste_qty[cell, slot] -= qty
-                    if self.waste_qty[cell, slot] == 0:
+                    self.waste_qty[cell, slot] = max(0, float(self.waste_qty[cell, slot]) - qty * extent)
+                    if self.waste_qty[cell, slot] <= 0:
                         self.waste_cid[cell, slot] = -1
                 for cid, qty in result.produced.items():
-                    self._store(cell, cid, qty)
+                    self._store(cell, cid, qty * extent)
                 break  # at most one batch uses this cell's sunlight budget
 
     def step(self, tick):
         """Advance one tick; tick is a caller label, not a random seed."""
         self._regrow()
+        # Mineral waste is available to roots again after weathering. Without
+        # this transfer, food atoms accumulate in an inaccessible waste pool.
+        for elem in range(self.n_elements):
+            mask = self.waste_cid == elem
+            recycled = np.where(mask, self.waste_qty * 0.02, 0)
+            self.waste_qty -= recycled
+            self.stock[:, elem] += recycled.sum(axis=1)
+        before = self.bio.astype(np.float64).copy()
         self._biology()
+        bio_energy = np.maximum(0, (self.bio.astype(np.float64) - before) @ np.array(
+            [self.chem.exergy_value(int(c)) for c in self.bio_cids]))
+        self._reaction_budget = np.maximum(0, self.sunlight - bio_energy)
         self._diffuse()
         self.energy_in_total += self.n_cells * self.sunlight
-        self._react_waste()
+        self._react_waste(range(tick % self.reaction_stride, self.n_cells, self.reaction_stride))
 
     def toxicity(self, cell):
         """Quantity-weighted mean toxicity; an empty cell has toxicity zero."""

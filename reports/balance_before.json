@@ -1,0 +1,142 @@
+{
+  "windows": [
+    {
+      "tick": 1000,
+      "alive": 0,
+      "minimum_alive": 0,
+      "births": 100,
+      "deaths": 1100,
+      "trades": 15,
+      "trades_window": 15,
+      "causes": {
+        "starve": 1100
+      },
+      "flow": {
+        "environment_capture_net": 76491.057037046,
+        "environment_heat": 9139508.942962961,
+        "explicit_payments_heat": 1035.0311304604547,
+        "reaction_store_debit": 20.574825286865234,
+        "reaction_heat": 9.109962451868341,
+        "food_assimilated": 42471.214925221866,
+        "food_units_consumed": 16494.849871573504,
+        "assimilation_heat": 9140.088439314153,
+        "death_store_heat": 0.0,
+        "birth_heat": 200.0,
+        "total_heat": 9261285.348134128,
+        "metabolism_combat_overflow_heat": 111392.17563894062
+      },
+      "food_world": 8199.740234375,
+      "food_occupied_mean": 0,
+      "occupied_food_lt_one": 0,
+      "inventory_mean": 0,
+      "carry_mean": 0,
+      "energy_quantiles": [],
+      "pollution": 0.6215781796992766,
+      "compounds": 36,
+      "discovered": 20,
+      "chemistry_plateau": true,
+      "max_generation": 1,
+      "ledger": {
+        "mass_total": 9001993.279364595,
+        "mass_initial": 6265644.697306052,
+        "mass_influx": 2736348.8117276216,
+        "mass_drift": -2.5513135184046702e-08,
+        "mass_drift_absolute": -0.22966907732188702,
+        "energy_in": 9216000.0,
+        "energy_heat": 9261285.348134128,
+        "energy_stored": 31160.308906024256,
+        "energy_balance_err": -2.7361602406017482e-06
+      }
+    }
+  ],
+  "samples": [
+    {
+      "tick": 100,
+      "alive": 288,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 200,
+      "alive": 71,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 300,
+      "alive": 34,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 400,
+      "alive": 6,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 500,
+      "alive": 1,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 600,
+      "alive": 0,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 700,
+      "alive": 0,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 800,
+      "alive": 0,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 900,
+      "alive": 0,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    },
+    {
+      "tick": 1000,
+      "alive": 0,
+      "births": 100,
+      "trades": 15,
+      "discovered": 20
+    }
+  ],
+  "action_counts": [
+    0,
+    9077,
+    6776,
+    4,
+    572,
+    447,
+    606,
+    5610,
+    0,
+    101,
+    10,
+    1247,
+    487,
+    0,
+    1226
+  ],
+  "elapsed_seconds": 82.51297720000002
+}
