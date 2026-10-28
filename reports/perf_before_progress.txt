@@ -1,0 +1,10 @@
+START scale_2000
+DONE scale_2000 4.878 tps alive=2346
+START scale_20000
+DONE scale_20000 0.806 tps alive=12325
+START scale_50000
+DONE scale_50000 0.321 tps alive=25795
+START seed1_3000
+DONE seed1_3000 3.075 tps alive=2000
+START seed2_3000
+DONE seed2_3000 2.975 tps alive=1997

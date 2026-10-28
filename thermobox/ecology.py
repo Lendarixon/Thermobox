@@ -13,6 +13,94 @@ This conservative coarse graining preserves atoms instead of relabeling them.
 """
 from .contracts import *
 from . import inventory as inv
+from .knowledge import njit
+
+
+@njit(cache=True)
+def _store_kernel(cids, quantities, stock, counts, cell, cid, qty):
+    if qty == 0:
+        return -1, 0.0
+    slot, free = -1, -1
+    old, old_qty = -1, 0.0
+    for index in range(CELL_WASTE_SLOTS):
+        if cids[cell, index] == cid:
+            slot = index
+            break
+        if free < 0 and (cids[cell, index] < 0 or quantities[cell, index] == 0):
+            free = index
+    if slot < 0:
+        slot = free
+        if slot < 0:
+            slot = 0
+            for s in range(1, CELL_WASTE_SLOTS):
+                first = cids[cell, s] >= stock.shape[1]
+                second = cids[cell, slot] >= stock.shape[1]
+                if first < second or (first == second and quantities[cell, s] < quantities[cell, slot]):
+                    slot = s
+            old, old_qty = cids[cell, slot], float(quantities[cell, slot])
+            for elem in range(stock.shape[1]):
+                stock[cell, elem] = float(stock[cell, elem]) + counts[old, elem] * old_qty
+        quantities[cell, slot] = 0
+        cids[cell, slot] = cid
+    # numpy 2 scalar += rounds the Python quantity to float32 before adding.
+    quantities[cell, slot] = quantities[cell, slot] + np.float32(qty)
+    return old, old_qty
+
+
+@njit(cache=True)
+def _diffuse_kernel(cids, quantities, stock, counts, neighbors, degrees, rate):
+    cells = cids.shape[0]
+    # A cell receives at most four slots from itself and its four neighbors.
+    keys = np.full((cells, 20), -1, dtype=np.int32)
+    amounts = np.zeros((cells, 20), dtype=np.float64)
+    lengths = np.zeros(cells, dtype=np.int32)
+    for cell in range(cells):
+        degree = degrees[cell]
+        local_rate = rate if degree else 0.0
+        for slot in range(CELL_WASTE_SLOTS):
+            cid, qty = cids[cell, slot], float(quantities[cell, slot])
+            if cid < 0 or qty <= 0:
+                continue
+            for edge in range(degree + 1):
+                other = cell if edge == 0 else neighbors[cell, edge - 1]
+                amount = qty * (1 - local_rate) if edge == 0 else qty * local_rate / degree
+                found = -1
+                for k in range(lengths[other]):
+                    if keys[other, k] == cid:
+                        found = k
+                        break
+                if found < 0:
+                    found = lengths[other]
+                    lengths[other] += 1
+                    keys[other, found] = cid
+                amounts[other, found] += amount
+    cids[:] = -1
+    quantities[:] = 0
+    for cell in range(cells):
+        order = np.argsort(keys[cell, :lengths[cell]])
+        for k in order:
+            cid, qty = keys[cell, k], amounts[cell, k]
+            if qty == 0:
+                continue
+            slot = -1
+            for s in range(CELL_WASTE_SLOTS):
+                if cids[cell, s] < 0 or quantities[cell, s] == 0:
+                    slot = s
+                    break
+            if slot < 0:
+                slot = 0
+                for s in range(1, CELL_WASTE_SLOTS):
+                    old_element = cids[cell, slot] >= stock.shape[1]
+                    new_element = cids[cell, s] >= stock.shape[1]
+                    if (new_element < old_element or (new_element == old_element
+                            and quantities[cell, s] < quantities[cell, slot])):
+                        slot = s
+                old = cids[cell, slot]
+                for elem in range(stock.shape[1]):
+                    stock[cell, elem] = (float(stock[cell, elem])
+                        + counts[old, elem] * float(quantities[cell, slot]))
+            cids[cell, slot] = cid
+            quantities[cell, slot] = qty
 
 
 class Ecology:
@@ -96,29 +184,22 @@ class Ecology:
         self.stock[cell] += counts * qty
 
     def _store(self, cell, cid, qty):
-        if qty == 0:
-            return
-        row = self.waste_cid[cell]
-        amounts = self.waste_qty[cell]
-        # Four slots: scalar scans avoid allocating two numpy search arrays
-        # for every incoming diffusion fragment, preserving the same order.
-        slot, free = -1, -1
-        for index in range(CELL_WASTE_SLOTS):
-            if row[index] == cid:
-                slot = index
-                break
-            if free < 0 and (row[index] < 0 or amounts[index] == 0):
-                free = index
-        if slot < 0:
-            if free >= 0:
-                slot = free
-            else:
-                slot = min(range(CELL_WASTE_SLOTS), key=lambda s: (
-                    int(row[s] >= self.n_elements), float(self.waste_qty[cell, s]), s))
-                self._mineralize(cell, int(row[slot]), float(self.waste_qty[cell, slot]))
-            self.waste_qty[cell, slot] = 0
-            row[slot] = cid
-        self.waste_qty[cell, slot] += qty
+        self._ensure_atom_counts()
+        return _store_kernel(self.waste_cid, self.waste_qty, self.stock, self._atom_counts,
+                             int(cell), int(cid), float(qty))
+
+    def _ensure_atom_counts(self):
+        count = self.chem.n_compounds
+        if not hasattr(self, '_atom_counts_used'):
+            self._atom_counts_used = 0
+            self._atom_counts = np.zeros((max(64, count * 2), self.n_elements), dtype=np.int64)
+        if len(self._atom_counts) < count:
+            grown = np.zeros((count * 2, self.n_elements), dtype=np.int64)
+            grown[:self._atom_counts_used] = self._atom_counts[:self._atom_counts_used]
+            self._atom_counts = grown
+        for c in range(self._atom_counts_used, count):
+            self._atom_counts[c] = np.bincount(self.chem.graph(c)[0], minlength=self.n_elements)
+        self._atom_counts_used = count
 
     def emit(self, cell, cid, qty):
         cell = self._index(cell, self.n_cells, "cell")
@@ -170,22 +251,14 @@ class Ecology:
 
     def _diffuse(self):
         # Snapshot all transfers before writing, so no material moves twice.
-        incoming = [{} for _ in range(self.n_cells)]
-        for cell in range(self.n_cells):
-            neighbors = self.neighbors[cell]
-            rate = self.diffusion_rate if neighbors else 0.0
-            for cid, qty in zip(self.waste_cid[cell], self.waste_qty[cell]):
-                if cid < 0 or qty <= 0:
-                    continue
-                cid, qty = int(cid), float(qty)
-                incoming[cell][cid] = incoming[cell].get(cid, 0.0) + qty * (1 - rate)
-                for other in neighbors:
-                    incoming[other][cid] = incoming[other].get(cid, 0.0) + qty * rate / len(neighbors)
-        self.waste_cid.fill(-1)
-        self.waste_qty.fill(0)
-        for cell, compounds in enumerate(incoming):
-            for cid, qty in sorted(compounds.items()):
-                self._store(cell, cid, qty)
+        if not hasattr(self, '_neighbor_array'):
+            self._neighbor_array = np.full((self.n_cells, 4), -1, dtype=np.int32)
+            self._degrees = np.array([len(n) for n in self.neighbors], dtype=np.int32)
+            for cell, neighbors in enumerate(self.neighbors):
+                self._neighbor_array[cell, :len(neighbors)] = neighbors
+        self._ensure_atom_counts()
+        _diffuse_kernel(self.waste_cid, self.waste_qty, self.stock, self._atom_counts,
+                        self._neighbor_array, self._degrees, float(self.diffusion_rate))
 
     def _react_waste(self, cells=None):
         for cell in range(self.n_cells) if cells is None else cells:
@@ -251,8 +324,13 @@ class Ecology:
 
     def pollution_index(self):
         """Mean toxic waste load per cell (quantity times toxicity)."""
-        return sum(self.toxicity(c) * float(self.waste_qty[c].sum(dtype=np.float64))
-                   for c in range(self.n_cells)) / self.n_cells
+        toxicity = np.zeros(self.chem.n_compounds, dtype=np.float64)
+        for cid in np.unique(self.waste_cid):
+            if cid >= 0:
+                toxicity[cid] = self.chem.properties(int(cid))[P_TOXICITY]
+        valid = (self.waste_cid >= 0) & (self.waste_qty > 0)
+        return float(np.sum(toxicity[self.waste_cid[valid]]
+                            * self.waste_qty[valid].astype(np.float64))) / self.n_cells
 
     def total_mass(self):
         mass = float(np.sum(self.stock.astype(np.float64) * self.chem.elem_mass))

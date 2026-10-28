@@ -135,17 +135,19 @@ class Metrics:
         # Count inventory in dead rows too until their owner transfers it out.
         mass = float(eco.total_mass())
         energy = float(np.sum(a["energy"], dtype=np.float64))
-        for row in range(len(a["alive"])):
-            for cid, qty in inv.contents(a, row).items():
-                mass += chem.mass(cid) * qty
-                energy += chem.formation_energy(cid) * qty
+        cids, quantities = a['inv_cid'], a['inv_qty']
+        valid = (cids >= 0) & (quantities > 0)
+        masses = np.array([chem.mass(c) for c in range(chem.n_compounds)])
+        formation = np.array([chem.formation_energy(c) for c in range(chem.n_compounds)])
+        mass += float(np.sum(masses[cids[valid]] * quantities[valid].astype(np.float64)))
+        energy += float(np.sum(formation[cids[valid]] * quantities[valid].astype(np.float64)))
         for cid, qty in pending.items():
             mass += chem.mass(cid) * qty
             energy += chem.formation_energy(cid) * qty
         if hasattr(eco, "waste_cid") and hasattr(eco, "waste_qty"):
-            for cid, qty in zip(np.ravel(eco.waste_cid), np.ravel(eco.waste_qty)):
-                if cid >= 0 and qty > 0:
-                    energy += chem.formation_energy(int(cid)) * float(qty)
+            valid = (eco.waste_cid >= 0) & (eco.waste_qty > 0)
+            energy += float(np.sum(formation[eco.waste_cid[valid]]
+                                   * eco.waste_qty[valid].astype(np.float64)))
         mi = counters.get("mass_influx_total", float(getattr(eco, "influx_total", 0.0)))
         mo = counters.get("mass_efflux_total", float(getattr(eco, "efflux_total", 0.0)))
         ei = counters.get("energy_in_total", float(getattr(eco, "energy_in_total", 0.0)))

@@ -1,0 +1,24 @@
+{
+  "alive": 25795,
+  "births": 556,
+  "chemistry_plateau": false,
+  "conservation": {
+    "energy_balance_err": -3.763881977647543e-05,
+    "energy_heat": 3898805.0582530037,
+    "energy_in": 589824.0,
+    "energy_stored": 253817.0405461205,
+    "mass_drift": -2.4491014773134574e-10,
+    "mass_drift_absolute": -0.0019584251567721367,
+    "mass_influx": 1660612.3552653138,
+    "mass_initial": 6335892.38295579,
+    "mass_total": 7996504.736262678
+  },
+  "deaths": 24761,
+  "decisions_per_second": 169706.34661247255,
+  "elapsed_seconds": 28.236684999999852,
+  "ticks": 64,
+  "ticks_per_second": 2.266555015222231,
+  "trades": 12077,
+  "violent_deaths": 13,
+  "violent_deaths_share": 0.0005250191833932393
+}

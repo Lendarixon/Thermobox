@@ -1,0 +1,5 @@
+tick=16 alive=100997 tps=1.251 births=1006 deaths=9 compounds=209 gini=0.072
+tick=32 alive=100166 tps=1.049 births=1020 deaths=854 compounds=413 gini=0.126
+tick=48 alive=95823 tps=1.022 births=1020 deaths=5197 compounds=493 gini=0.299
+tick=64 alive=48874 tps=1.054 births=1020 deaths=52146 compounds=512 gini=0.299
+{"alive": 48874, "births": 1020, "chemistry_plateau": false, "conservation": {"energy_balance_err": -7.047172402963042e-05, "energy_heat": 7198154.473358244, "energy_in": 589824.0, "energy_stored": 453725.9434592486, "mass_drift": 1.815674828130312e-10, "mass_drift_absolute": 0.0014407867565751076, "mass_influx": 1599376.2799840127, "mass_initial": 6335892.38295579, "mass_total": 7935268.664380589}, "deaths": 52146, "decisions_per_second": 165684.56699526226, "elapsed_seconds": 60.74248729999999, "ticks": 64, "ticks_per_second": 1.0536282402120205, "trades": 26359, "violent_deaths": 20, "violent_deaths_share": 0.0003835385264449814}

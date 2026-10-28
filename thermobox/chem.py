@@ -29,6 +29,7 @@ class Chem(ChemAPI):
         }
         self._graphs, self._masses, self._energies, self._features = [], [], [], []
         self._interned = {}
+        self._input_cache = {}
         self._assembly = {}
         for e in range(n_elements):
             self.intern((e,), ())
@@ -137,10 +138,27 @@ class Chem(ChemAPI):
         return digest, search(initial)
 
     def intern(self, atoms: tuple, bonds: tuple) -> int:
+        # Cache exact validated inputs, not just canonical graphs. Include the
+        # public valence table, and restrict hits to integer tuples so invalid
+        # float ids cannot alias a previously validated integer graph.
+        atoms, bonds = tuple(atoms), tuple(tuple(b) for b in bonds)
+        cacheable = (all(isinstance(e, Integral) for e in atoms)
+                     and all(len(b) == 3 and all(isinstance(v, Integral) for v in b) for b in bonds))
+        cache_key = (atoms, bonds, self.elem_valence.tobytes())
+        cache = getattr(self, '_input_cache', None)
+        if cache is None:
+            cache = self._input_cache = {}
+        if cacheable and cache_key in cache:
+            return cache[cache_key]
         atoms, adj = self._validate(atoms, bonds)
         key = self._canonical(atoms, adj)
         if key in self._interned:
-            return self._interned[key]
+            cid = self._interned[key]
+            if cacheable:
+                if len(cache) >= 65536:
+                    cache.clear()
+                cache[cache_key] = cid
+            return cid
         atoms, bonds = key[1]
         cid = self.n_compounds
         self._interned[key] = cid
@@ -148,6 +166,10 @@ class Chem(ChemAPI):
         self._masses.append(float(sum(float(self.elem_mass[e]) for e in atoms)))
         self._energies.append(self._energy(atoms, bonds))
         self._features.append(self._make_features(atoms, bonds))
+        if cacheable:
+            if len(cache) >= 65536:
+                cache.clear()
+            cache[cache_key] = cid
         return cid
 
     def graph(self, cid: int) -> tuple:
@@ -273,6 +295,25 @@ class Chem(ChemAPI):
         pool = sorted(set(known).union(e for c in known for e in self.graph(c)[0]))
         selected = [pool[int(k)] for k in rng.permutation(len(pool))[:8]]
         catalysts = (pool[int(rng.integers(len(pool)))],)
+        valence_key = self.elem_valence.tobytes()
+        if getattr(self, '_candidate_valence', None) != valence_key:
+            self._candidate_valence = valence_key
+            self._free_cache, self._join_cache, self._split_cache, self._rewrite_cache = {}, {}, {}, {}
+        # Reuse deterministic graph work only. Every random draw and candidate
+        # ordering below remains owned by the caller's Generator.
+        for cache in (self._join_cache, self._split_cache, self._rewrite_cache):
+            if len(cache) >= 65536:
+                cache.clear()
+
+        def free_sites(cid, atoms, bonds):
+            if cid not in self._free_cache:
+                used = np.zeros(len(atoms), int)
+                for i, j, order in bonds:
+                    used[i] += order
+                    used[j] += order
+                self._free_cache[cid] = np.flatnonzero(used < self.elem_valence[list(atoms)])
+            return self._free_cache[cid]
+
         reactions = []
         for _ in range(8):
             a, b = (pool[int(rng.integers(len(pool)))] for _ in range(2))
@@ -280,19 +321,14 @@ class Chem(ChemAPI):
             ba, bb = self.graph(b)
             if len(aa) + len(ba) > MAX_ATOMS:
                 continue
-            used_a, used_b = np.zeros(len(aa), int), np.zeros(len(ba), int)
-            for i, j, order in ab:
-                used_a[i] += order
-                used_a[j] += order
-            for i, j, order in bb:
-                used_b[i] += order
-                used_b[j] += order
-            free_a = np.flatnonzero(used_a < self.elem_valence[list(aa)])
-            free_b = np.flatnonzero(used_b < self.elem_valence[list(ba)])
+            free_a, free_b = free_sites(a, aa, ab), free_sites(b, ba, bb)
             if free_a.size and free_b.size:
                 i, j = int(rng.choice(free_a)), int(rng.choice(free_b))
-                bonds = ab + tuple((u + len(aa), v + len(aa), o) for u, v, o in bb)
-                product = self.intern(aa + ba, bonds + ((i, j + len(aa), 1),))
+                key = (a, b, i, j)
+                if key not in self._join_cache:
+                    bonds = ab + tuple((u + len(aa), v + len(aa), o) for u, v, o in bb)
+                    self._join_cache[key] = self.intern(aa + ba, bonds + ((i, j + len(aa), 1),))
+                product = self._join_cache[key]
                 reactions.append(self._reaction(dict(Counter((a, b))), [product], catalysts))
         for cid in selected:
             atoms, bonds = self.graph(cid)
@@ -301,23 +337,33 @@ class Chem(ChemAPI):
             index = int(rng.integers(len(bonds)))
             i, j, order = bonds[index]
             remaining = bonds[:index] + bonds[index + 1:]
-            adj = np.zeros((len(atoms), len(atoms)), dtype=np.int8)
-            for u, v, o in remaining:
-                adj[u, v] = adj[v, u] = o
-            products = []
-            for part in self._components(adj):
-                remap = {old: new for new, old in enumerate(part)}
-                products.append(self.intern(tuple(atoms[u] for u in part),
-                                tuple((remap[u], remap[v], o) for u, v, o in remaining
-                                      if u in remap and v in remap)))
+            key = (cid, index)
+            if key not in self._split_cache:
+                adj = np.zeros((len(atoms), len(atoms)), dtype=np.int8)
+                for u, v, o in remaining:
+                    adj[u, v] = adj[v, u] = o
+                products = []
+                for part in self._components(adj):
+                    remap = {old: new for new, old in enumerate(part)}
+                    products.append(self.intern(tuple(atoms[u] for u in part),
+                                    tuple((remap[u], remap[v], o) for u, v, o in remaining
+                                          if u in remap and v in remap)))
+                self._split_cache[key] = products
+            products = self._split_cache[key]
             reactions.append(self._reaction({cid: 1}, products, catalysts))
             # Bond-order rewrites conserve every element, including on rings.
             for new_order in (order - 1, order + 1):
                 if not 1 <= new_order <= 3:
                     continue
-                try:
-                    product = self.intern(atoms, remaining + ((i, j, new_order),))
-                except ValueError:
+                key = (cid, index, new_order)
+                if key not in self._rewrite_cache:
+                    try:
+                        product = self.intern(atoms, remaining + ((i, j, new_order),))
+                    except ValueError:
+                        product = -1
+                    self._rewrite_cache[key] = product
+                product = self._rewrite_cache[key]
+                if product < 0:
                     continue
                 reactions.append(self._reaction({cid: 1}, [product], catalysts))
         unique = {}

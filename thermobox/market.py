@@ -123,10 +123,23 @@ class Market:
         goods = sorted(set(left) | set(right))
         bases_i = {c: self._base_value(a, i, c, chem, know, tick) for c in goods}
         bases_j = {c: self._base_value(a, j, c, chem, know, tick) for c in goods}
-        bids_i = {c: self.bid(a, i, c, rng=rng) for c in goods}
-        asks_i = {c: self.ask(a, i, c, rng=rng) for c in goods}
-        bids_j = {c: self.bid(a, j, c, rng=rng) for c in goods}
-        asks_j = {c: self.ask(a, j, c, rng=rng) for c in goods}
+
+        def quotes(index, cargo, bases, selling):
+            discount = 0.80 + 0.19 * float(a['genome'][index, G_TIMEPREF]) / 255.0
+            spread = 0.05 + 0.20 * (1.0 - float(a['genome'][index, G_RISK]) / 255.0)
+            generator = self.rng if rng is None else rng
+            result = {}
+            for c in goods:
+                marginal = bases[c] / (1.0 + cargo.get(c, 0.0) / self.saturation_scale)
+                noise = 0.0 if generator is None else float(generator.uniform(-0.02, 0.02))
+                result[c] = (marginal / discount * (1.0 + spread + noise) if selling
+                             else marginal * discount * (1.0 - spread + noise))
+            return result
+
+        bids_i = quotes(i, left, bases_i, False)
+        asks_i = quotes(i, left, bases_i, True)
+        bids_j = quotes(j, right, bases_j, False)
+        asks_j = quotes(j, right, bases_j, True)
         candidates = [(c1, c2) for c1 in sorted(left) for c2 in sorted(right)
                       if c1 != c2 and left[c1] > 0 and right[c2] > 0]
         for position in rng.permutation(len(candidates)):

@@ -1,0 +1,9 @@
+{
+  "cache_files_at_start": 0,
+  "ticks": 64,
+  "first_tick_seconds": 9.342158400000699,
+  "max_tick_seconds": 9.342158400000699,
+  "jit_compile_seconds": 9.156271700001525,
+  "total_seconds": 20.04947490000086,
+  "threads": "6"
+}
