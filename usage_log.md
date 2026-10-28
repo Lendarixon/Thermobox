@@ -1,0 +1,9 @@
+# usage_log (time | backend | task | outcome)
+01:13 | codex | chem | started
+01:13 | codex | knowledge | started
+01:35 | xkiro qwen3-coder-plus:free | ecology task 7a18... | started
+01:35 | xkiro qwen3.8-max:free | genetics task edd4... | started
+01:35 | kiro qwen3-coder-next | market task 942d... | started
+01:37 | kiro | violence started; xkiro flash | metrics started
+01:36 | emode xkiro/kiro x5 | ecology,genetics,market,violence,metrics | ALL FAILED (timeouts/token budget). Codex chem+knowledge OK (44 tests pass). Switching rest to codex.
+01:38 | codex x4 | ecology genetics market violence+metrics | started

@@ -1,0 +1,7 @@
+{"kind":"code","dir":"C:/Users/ninja/Desktop/Thermobox","rw":true,"backend":"kiro:qwen3-coder-next",
+"goal":"Implement thermobox/violence.py exactly per the 'violence' section of MODULES.md, plus tests/test_violence.py. Read MODULES.md and thermobox/contracts.py and thermobox/inventory.py first. Other modules (chem.py, knowledge.py, ecology.py ...) are written in parallel by others: code against the contract signatures, and in your tests use small fake stand-ins defined inside your test file. ASCII-only output, no installs, no network.",
+"done":"tests/test_violence.py passes with the venv python and the module matches the MODULES.md API",
+"read_files":["MODULES.md","thermobox/contracts.py","thermobox/inventory.py"],
+"write_files":["thermobox/violence.py","tests/test_violence.py"],
+"check_argv":["C:/Users/ninja/Desktop/Thermobox/venv/Scripts/python.exe","-m","pytest","-q","tests/test_violence.py"],
+"objective_id":"thermobox-violence","sample_kind":"production","timeout":600,"total_timeout":2400,"max_rounds":3}
