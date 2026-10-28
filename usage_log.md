@@ -40,3 +40,5 @@
 12:37 | agy direct flash-high: liar wiring started; tune_mod/tune_info finished (lead verifying)
 12:45 | lead verified: modifiers alive 1866/1925 (seeds 1,2); info probe success .25->.29 agreement .48->.71; 40 layer tests pass; matter probe verification running
 12:53 | agy direct: stories11 started. FINDING: all layers together -> pop 700->73 by t250, recovers to 240 at t2500 (each alone viable) -> all-on not viable; ship flags OFF default
+13:02 | gates: baseline seeds 1-3 alive 1958/2000/1862 (flags off); pair geography+matter collapses (121 alive), all flags together collapse (73 at t250, 240 at t2500) -> all layer flags default OFF; liar wiring done by agy; stories done
+13:10 | MORNING_REPORT written; final commit
