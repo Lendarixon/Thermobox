@@ -66,7 +66,7 @@ class PoolLayer(Layer):
     def __init__(self, sim, K=8, ignition_T=1.6, tolerable_T=2.0,
                  heat_cap=6.0, cooling_rate=0.05, diffusion_rate=0.10,
                  exploration=0.03, heat_cost=3.0, burn_cap=2.0,
-                 ox_per_tick=3.0):
+                 ox_per_tick=3.0, exchange_fire=False):
         super().__init__(sim)
         if int(K) < 2:
             raise ValueError("K must be >= 2")
@@ -87,6 +87,7 @@ class PoolLayer(Layer):
         self.heat_cost = float(heat_cost)
         self.burn_cap = float(burn_cap)
         self.ox_per_tick = float(ox_per_tick)
+        self.exchange_fire = bool(exchange_fire)
         self.C = int(sim.cfg.width * sim.cfg.height)
         self.pool_cid = np.full((self.C, self.K), -1, dtype=np.int32)
         self.pool_qty = np.zeros((self.C, self.K), dtype=np.float32)
@@ -179,6 +180,25 @@ class PoolLayer(Layer):
                 self.pool_qty[cell, s] = np.float32(qty)
                 return
 
+    def _keep_fire_rxn(self, rxn):
+        """Keep a reaction as a fire route only if it consumes ox + a non-ox
+        compound, dH<0 and dG<-0.05. Stores the single most negative route
+        per fuel cid (default behaviour preserved)."""
+        chem = self.sim.chem
+        if self.ox_cid not in rxn.consumes or rxn.dG >= -0.05:
+            return
+        dh = (sum(chem.formation_energy(c) * q for c, q in rxn.produces.items())
+              - sum(chem.formation_energy(c) * q for c, q in rxn.consumes.items()))
+        if not dh < 0:
+            return
+        fuels = [c for c in rxn.consumes if c != self.ox_cid
+                 and c >= chem.n_elements]
+        if not fuels:
+            return
+        for f in fuels:
+            if f not in self.fire_rxns or rxn.dG < self.fire_rxns[f].dG:
+                self.fire_rxns[f] = rxn
+
     def _find_fire_reactions(self, trials=1200):
         """Discover exothermic fuel+oxidiser reactions among seeded lumps.
 
@@ -210,6 +230,15 @@ class PoolLayer(Layer):
                         self.fire_rxns[f] = rxn
             if len(self.fire_rxns) >= 16:
                 break
+        if self.exchange_fire:
+            for f in sorted(c for c in cids
+                            if c >= chem.n_elements and c != int(self.ox_cid)):
+                try:
+                    xcands = chem.exchange_reactions(f, int(self.ox_cid))
+                except Exception:
+                    continue
+                for rxn in xcands:
+                    self._keep_fire_rxn(rxn)
         self._searched |= set(cids)
 
     def _probe_fire_cid(self, cid, trials=24):
@@ -235,6 +264,15 @@ class PoolLayer(Layer):
                 if cid not in self.fire_rxns or \
                         rxn.dG < self.fire_rxns[cid].dG:
                     self.fire_rxns[cid] = rxn
+        if self.exchange_fire:
+            try:
+                xcands = chem.exchange_reactions(cid, int(self.ox_cid))
+            except Exception:
+                xcands = []
+            for rxn in xcands:
+                if cid not in rxn.consumes:
+                    continue
+                self._keep_fire_rxn(rxn)
 
     def _refresh_fire_search(self, budget=6):
         """Probe unseen compounds sitting in currently hot cells, bounded per
@@ -930,7 +968,8 @@ class PoolLayer(Layer):
                     diffusion_rate=self.diffusion_rate,
                     exploration=self.exploration,
                     heat_cost=self.heat_cost, burn_cap=self.burn_cap,
-                    ox_per_tick=self.ox_per_tick)
+                    ox_per_tick=self.ox_per_tick,
+                    exchange_fire=bool(self.exchange_fire))
 
     def load_state_dict(self, d):
         self.pool_cid = np.array(d["pool_cid"], dtype=np.int32).copy()
@@ -954,6 +993,7 @@ class PoolLayer(Layer):
         self._ignited = set(int(c) for c in d.get("ignited", []))
         self._seeded = bool(d.get("seeded", True))
         self.C = int(self.pool_cid.shape[0])
+        self.exchange_fire = bool(d.get("exchange_fire", getattr(self, "exchange_fire", False)))
         for k in ("K", "ignition_T", "tolerable_T", "heat_cap",
                   "cooling_rate", "diffusion_rate", "exploration",
                   "heat_cost", "burn_cap", "ox_per_tick"):

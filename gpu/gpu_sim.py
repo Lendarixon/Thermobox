@@ -134,6 +134,14 @@ class GpuSim:
         self.metrics = Metrics(cfg)
         self.bridge = ChemistryBridge(self, per_tick=int(getattr(cfg, 'gpu_reactions_per_tick', 64)),
                                       capacity=int(getattr(cfg, 'gpu_queue_capacity', 4096)))
+        # Opt-in pool phase (default OFF): lump table + T_cell kernels.
+        # Host chemistry sync (new-compound upload) happens in snapshot().
+        self.pool = None
+        if bool(getattr(cfg, 'pool_enable', False)):
+            from gpu import k_pool
+            self.pool = k_pool.build(self.st, cfg, chem=self.chem,
+                                     seed=int(cfg.seed))
+            self.kernel_counts['pool'] = self.pool.kernel_launches_per_tick
         self._build_kernels()
         self._build_birth_kernels()
         self.kernel_counts = dict(type(self).kernel_counts)
@@ -415,6 +423,9 @@ class GpuSim:
         self._ecology_before(self.tick)
         self.ecology._step()
         self._ecology_after()
+        # Opt-in pool phase (default OFF): weathering/absorb/fire/diffuse.
+        if self.pool is not None:
+            self.pool.step_device(self.tick)
         # Ecology leaves agents unchanged: reuse final bins from the previous
         # tick (or construction) instead of counting/scattering a third time.
         self.decide.step_device(self.tick)
@@ -457,6 +468,13 @@ class GpuSim:
             chemical += float(np.sum(qty[valid].astype(np.float64) * ex[ids[valid]]))
         agent_energy = float(arrays['energy'].sum(dtype=np.float64))
         stored = agent_energy + chemical
+        pool_metrics = None
+        if getattr(self, 'pool', None) is not None:
+            # Opt-in only: pool lumps + atmospheric gas join ledger mass.
+            # Pool tables start empty, so the baseline is unaffected.
+            pool_metrics = self.pool.metrics()
+            total_mass += pool_metrics['pool_mass']
+            self._last_pool_metrics = pool_metrics
         influx = float(scalars[2]) - self._initial_influx
         absolute = total_mass - self._initial_mass - influx
         return dict(mass_total=total_mass, mass_initial=self._initial_mass, mass_influx=influx,
@@ -471,6 +489,9 @@ class GpuSim:
         """Synchronize chemistry and scalar metrics; repeated calls are idempotent."""
         if process_bridge:
             self.bridge.sync()
+        if self.pool is not None:
+            # One host sync path for new compounds (tables + fire rows).
+            self.pool.sync_new_compounds(self.chem, seed=self.tick)
         reduction = self.metrics_device.snapshot(tick=self.tick)
         # Ledger downloads only physical arrays; full memories/L2 are exported
         # exclusively by to_cpu_arrays(), never by periodic metrics.
@@ -495,6 +516,9 @@ class GpuSim:
                    interned_compounds=self.chem.n_compounds, chemistry_applied=self.bridge.applied,
                    pollution_index=pollution,
                    chemistry_dropped=int(self.bridge.dropped[None]), **ledger)
+        if getattr(self, '_last_pool_metrics', None) is not None:
+            row.update(self._last_pool_metrics)
+            self._last_pool_metrics = None
         # CPU metric rows use an absolute residual; ledger() uses relative drift.
         row['mass_drift_relative'] = ledger['mass_drift']
         row['mass_drift'] = ledger['mass_drift_absolute']

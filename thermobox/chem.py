@@ -428,7 +428,64 @@ class Chem(ChemAPI):
                 self._folded[cid] = Obj(((cid, 1),), ((cid, 1),), props, 0.0,
                     props[P_STABILITY], 'primitive:%d' % cid, cid)
 
-    def candidate_reactions(self, cids: list, rng, *, join_trials=8, expand_folded=False) -> list:
+    def exchange_reactions(self, a, b) -> list:
+        """General bond-exchange reactions for compounds a and b.
+
+        Enumerates every bond pair (one bond from each side, first 32 in
+        canonical tuple order for larger compounds) and both cross
+        reconnections with single bonds, using disjoint vertex indices even
+        when a == b (consumes then has coefficient 2). Components are
+        validated via intern; no-ops rejected; deduplicated by sorted
+        stoichiometric maps. No energy filtering. Deterministic.
+        Bounded cache (<=4096 entries, deterministic clear-on-limit).
+        """
+        from collections import Counter as _Counter
+        from .chem_contact import iter_exchange_products
+        a = self._cid(a)
+        b = self._cid(b)
+        key = (min(a, b), max(a, b), self.elem_valence.tobytes(),
+               getattr(self, "max_atoms", MAX_ATOMS))
+        cache = getattr(self, "_exchange_cache", None)
+        if cache is None:
+            cache = self._exchange_cache = {}
+        if key in cache:
+            return [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
+                                 float(r.barrier), tuple(r.catalysts))
+                    for r in cache[key]]
+        atoms_a, bonds_a = self._graphs[a]
+        atoms_b, bonds_b = self._graphs[b]
+        consumes = dict(_Counter((a, b)))
+        consumes_key = tuple(sorted(consumes.items()))
+        seen = set()
+        results = []
+        if bonds_a and bonds_b:
+            for group in iter_exchange_products(
+                    atoms_a, bonds_a, atoms_b, bonds_b,
+                    self.elem_valence, getattr(self, "max_atoms", MAX_ATOMS)):
+                try:
+                    p_cids = [self.intern(pa, pb) for pa, pb in group]
+                except ValueError:
+                    continue
+                produces = dict(_Counter(p_cids))
+                prod_key = tuple(sorted(produces.items()))
+                if prod_key == consumes_key:
+                    continue
+                if (consumes_key, prod_key) in seen:
+                    continue
+                seen.add((consumes_key, prod_key))
+                results.append(self._reaction(dict(consumes), list(p_cids), ()))
+        results.sort(key=lambda r: (tuple(sorted(r.consumes.items())),
+                                    tuple(sorted(r.produces.items()))))
+        if len(cache) >= 4096:
+            cache.clear()
+        cache[key] = [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
+                               float(r.barrier), tuple(r.catalysts))
+                      for r in results]
+        return [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
+                         float(r.barrier), tuple(r.catalysts))
+                for r in results]
+
+    def candidate_reactions(self, cids: list, rng, *, join_trials=8, expand_folded=False, exchange=False) -> list:
         known = sorted({self._cid(c.cid if isinstance(c, Obj) else c) for c in cids})
         if not known:
             return []
@@ -538,6 +595,14 @@ class Chem(ChemAPI):
                 if product < 0:
                     continue
                 reactions.append(self._reaction({cid: 1}, [product], catalysts))
+        if exchange and known:
+            for _ in range(4):
+                ea = known[int(rng.integers(len(known)))]
+                eb = known[int(rng.integers(len(known)))]
+                try:
+                    reactions.extend(self.exchange_reactions(ea, eb))
+                except Exception:
+                    continue
         unique = {}
         for rxn in reactions:
             key = (tuple(sorted(rxn.consumes.items())), tuple(sorted(rxn.produces.items())))

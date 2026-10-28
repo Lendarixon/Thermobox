@@ -168,3 +168,38 @@ CPU only; no Vulkan/taichi anywhere. Default Sim and WorldConfig unchanged.
   800 ticks; benefit steering is real (ign/heat up to 0.30) but slow.
 - `pool_fire_no_oxidiser` is structurally ~0 (infinite atmospheric reservoir);
   it counts missing non-ox co-reactants, which never occurred.
+
+## Round 3 stage A (2026-10-28): general bond-exchange operator, opt-in fire
+
+### Changed
+- New `thermobox/chem_contact.py`: pure graph helpers for partner exchange
+  `(a--b)+(c--d) -> (a--c)+(b--d)` / `(a--d)+(b--c)` with disjoint indices
+  (consumes coefficient 2 when a==b), 32-pair cap in canonical tuple order,
+  valence-checked, components via intern, no-ops rejected, dedup by sorted
+  stoichiometric maps, deterministic, no special-casing.
+- `Chem.exchange_reactions(a, b)` (`thermobox/chem.py`): builds with
+  `_reaction(consumes, products, ())`, no energy filtering; bounded cache
+  (<=4096 entries, clear-on-limit, rebuildable). `candidate_reactions` gains
+  keyword-only `exchange=False` (default off: legacy path byte-identical;
+  `True` adds up to 4 RNG-sampled pairs via `exchange_reactions`).
+- `PoolLayer`/`enable_pool` gain opt-in `exchange_fire=False` (default off).
+  When on, `_find_fire_reactions`/`_probe_fire_cid` also use
+  `exchange_reactions(fuel, ox)` and keep routes only if they consume ox + a
+  non-ox compound with dH<0 and dG<-0.05. Ignition floor 1.6, dG cutoff,
+  barriers and all constants unchanged. Kept the single most negative route
+  per fuel cid (LIST storage would change default `fire_rxns` shape/behaviour,
+  so the single-route form is retained).
+
+### Measured
+- Codex snippet reproduced exactly (legacy, seed 2, 32x32, no agents):
+  `5 1 0 35 822` (ox element 5, valence 1, 0 legacy fuels, 35 dimer cids,
+  822/1024 cells). Matches POOL_OPTIONS.md item 3.
+- Initialization-only counts, 32x32, n_agents=0 (fuel cids in `fire_rxns` /
+  cells holding one): seed 1 off 16/389, on 93/959; seed 2 off 0/0, on
+  70/901 (35 dimers matching the snippet + 35 trimers via the 32-pair cap);
+  seed 3 off 16/473, on 56/859. Dimer-only seed-2 exchange count is 35 cids /
+  822 cells, identical to the snippet; the extra 35 cids / 79 cells are larger
+  (trimer) compounds, which the snippet deliberately excludes.
+- Tests: 127 passed + 1 xfailed (world_pool 16 incl. new seed-2 exchange
+  witness: >=1 burn within 64 real Arrhenius attempts, 0 in fuel-free
+  control; chem_contact 9; all pre-existing suites unchanged, CPU only).

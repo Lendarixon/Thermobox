@@ -342,3 +342,56 @@ def test_pool_K_independent_of_config():
         assert m["pool_lumps_per_cell"] <= K + 1e-9
         results[K] = (m["pool_lumps_per_cell"], layer.evictions)
     assert results[8][0] > 0 and results[16][0] > 0
+
+
+def test_exchange_fire_witness_seed2():
+    """Seed-2 fire physics via the generic exchange operator.
+
+    Heat a fuel-containing cell with recorded external heat to
+    max(1.6, barrier)+0.2, run isolated burn attempts with the real
+    Arrhenius draw (>=1 burn within 64 attempts); a fuel-free control cell
+    at the same temperature has zero events over the same attempts.
+    """
+    sim = Sim(WorldConfig(seed=2, width=32, height=32, n_agents=0,
+                          max_agents=1))
+    layer = enable_pool(sim, exchange_fire=True)
+    assert len(layer.fire_rxns) > 0
+    present = {int(c) for c in np.unique(layer.pool_cid) if c >= 0}
+    fuels = sorted(f for f in layer.fire_rxns if f in present)
+    assert fuels
+    fuel = min(fuels, key=lambda f: float(layer.fire_rxns[f].barrier))
+    rxn = layer.fire_rxns[fuel]
+    cell = fuel_cell(layer, fuel)
+    assert cell is not None
+    target = max(1.6, float(rxn.barrier)) + 0.2
+    external_heat = (target - float(layer.T_cell[cell])) * layer.heat_cap
+    assert external_heat > 0
+    layer.heat_sink(np.array([cell]), np.array([external_heat]))
+    assert float(layer.T_cell[cell]) == pytest.approx(target)
+    n0 = layer.fire_events
+    burned = False
+    for _ in range(64):
+        layer.T_cell[cell] = max(float(layer.T_cell[cell]), target)
+        before = layer.fire_events
+        layer._burn_cell(int(cell))
+        if layer.fire_events > before:
+            burned = True
+            break
+    assert burned  # >=1 burn event within 64 attempts
+    assert layer.fire_events > n0
+    # fuel-free control at the same temperature: zero events
+    ctrl = None
+    for c in range(layer.C):
+        if not np.any(layer.pool_cid[c] >= 0):
+            ctrl = c
+            break
+    if ctrl is None:
+        ctrl = 0
+        layer.pool_cid[ctrl] = -1
+        layer.pool_qty[ctrl] = 0.0
+    layer.T_cell[ctrl] = target
+    c0 = layer.fire_events
+    for _ in range(64):
+        layer.T_cell[ctrl] = max(float(layer.T_cell[ctrl]), target)
+        layer._burn_cell(int(ctrl))
+    assert layer.fire_events == c0
