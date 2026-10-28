@@ -5,6 +5,8 @@ import os
 import sys
 import time
 
+from .game import HELP_LINES
+
 
 class Keyboard:
     def __enter__(self):
@@ -30,7 +32,7 @@ class Keyboard:
             if c in ('\x00', '\xe0'):
                 code = msvcrt.getwch()
                 return {'H': 'up', 'P': 'down', 'K': 'left', 'M': 'right',
-                        '?': 'f5', 'C': 'f9', 'I': 'pageup', 'Q': 'pagedown'}.get(code, '')
+                        ';': 'f1', '?': 'f5', 'C': 'f9', 'I': 'pageup', 'Q': 'pagedown'}.get(code, '')
             return c
         import select
         if not select.select([sys.stdin], [], [], 0)[0]:
@@ -40,7 +42,7 @@ class Keyboard:
         if c == '\x1b' and select.select([sys.stdin], [], [], .001)[0]:
             seq = os.read(sys.stdin.fileno(), 16).decode('ascii', 'ignore')
             return {'[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left',
-                    '[15~': 'f5', '[20~': 'f9', '[5~': 'pageup', '[6~': 'pagedown'}.get(seq, '')
+                    'OP': 'f1', '[11~': 'f1', '[15~': 'f5', '[20~': 'f9', '[5~': 'pageup', '[6~': 'pagedown'}.get(seq, '')
         return c
 
 
@@ -70,6 +72,9 @@ def frame(game):
         lines.append(row)
     lines.append('TRAITS ' + ' '.join('%s=%.2g' % item for item in v.get('traits', {}).items()))
     lines.append('INVENTORY ' + (', '.join('%s:%.2f' % item for item in v.get('inv', {}).items()) or '(empty)'))
+    lines.append('AUTOPILOT [P] %s | X: %d editable rules' %
+                 ('ON' if game.autopilot else 'OFF', len(game.sim.player_rules)))
+    lines.append(game.hint())
     lines.append('KNOWLEDGE (confidence sorted; [ / ] scroll)')
     lines.extend(game.memory_lines()[game.knowledge_scroll:game.knowledge_scroll + 8])
     lines.append('EVENTS')
@@ -84,8 +89,10 @@ def frame(game):
             lines.append('(nothing available; Esc closes)')
     if game.input_prompt:
         lines.append(game.input_prompt + ': ' + game.input_text + '_')
+    if game.help_visible:
+        lines.extend(['HELP / PAUSED / Press Space to start'] + list(HELP_LINES))
     lines += ['WASD/arrows move, H harvest, B harvest menu, C consume, R react, T trade, F seize, E experiment',
-              'Z rest, S store, X rules, Space pause, 1-5/+/- speed, F5/F9 save/load, Q quit',
+              'Z rest, S store, X rules, P autopilot, F1 help, Space pause, 1-5/+/- speed, F5/F9 save/load, Q quit',
               'Menus: Up/Down or W/S + Enter; Esc cancels. Numbers: Backspace edits default.']
     return '\n'.join(lines).encode('ascii', 'replace').decode('ascii')
 

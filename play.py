@@ -29,6 +29,8 @@ def main(argv=None):
                       width=args.width, height=args.height,
                       max_agents=max(20000, args.agents + 1))
     game = Game(Sim(cfg))
+    if args.headless_test is None:
+        game.welcome()
     if args.tui:
         from ui.tui import run
         run(game, max_frames=args.headless_test)

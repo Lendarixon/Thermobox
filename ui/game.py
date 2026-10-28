@@ -14,6 +14,21 @@ ACTION_NAMES = {A_MOVE: 'move', A_HARVEST: 'harvest', A_CONSUME: 'consume',
                 A_REACT: 'react', A_OFFER: 'trade', A_SEIZE: 'seize',
                 A_EXPLORE: 'experiment', A_REST: 'rest', A_STORE: 'store'}
 
+HELP_LINES = (
+    'A life in a chemical world',
+    'Space starts / pauses time. Begin paused and choose your pace with 1-5.',
+    'MAP: black fog is unknown. You see only what your agent knows.',
+    'Dim tiles are old observations, not live reports. Dots are seen agents;',
+    'larger dots mean greater strength. The white ring marks you.',
+    'YOUR AGENT: energy pays for life; harvest plants (H), then consume (C).',
+    'KNOWLEDGE: observations and stories, sorted by confidence. PgUp/PgDn scroll.',
+    'Confidence fades with time. Source and hops help you judge a report.',
+    'X RULES: starter rules eat when hungry, seek plants, and rest when hurt.',
+    'Select a rule to edit or remove it. First match wins; manual actions go first.',
+    'P AUTOPILOT: let the same decision logic as an NPC take your turns.',
+    'Death continues through a nearby child or a newborn with NPC birth energy.',
+    'F1 closes / reopens help. Space closes help and starts time.')
+
 
 def compact(value):
     if isinstance(value, (list, tuple)):
@@ -32,6 +47,9 @@ class Game:
         self.sim.add_player()
         self.save_dir = Path(save_dir or Path(__file__).resolve().parents[1] / 'saves')
         self.paused = False
+        # The controller also serves headless callers. Interactive entry points
+        # call welcome() before their first frame.
+        self.help_visible = False
         self.speed = 1
         self.running = True
         self.generation = 1
@@ -49,7 +67,33 @@ class Game:
         self._message_keys = deque(maxlen=100)
         self.view = {}
         self.refresh()
-        self.note('Welcome. H harvests plants, C chooses food; Space pauses.')
+        self.note('Starter rules active: eat / seek plants / rest. X edits; P autopilot; F1 help.')
+
+    def welcome(self):
+        self.paused = True
+        self.help_visible = True
+
+    @property
+    def autopilot(self):
+        return getattr(self.sim, 'player_autopilot', False)
+
+    def hint(self):
+        if self.paused:
+            return 'Press Space to start / resume. F1: help. X: edit starter rules.'
+        if self.autopilot:
+            return 'AUTOPILOT is choosing like an NPC. Press P to take control.'
+        food = self.sim.food_cid
+        if self.view.get('energy', 0) < 80 * self.sim.cfg.base_metab:
+            if self.view.get('inv', {}).get(food, 0) > .01:
+                return 'You are hungry: press C to eat carried food. Starter rules also eat for you.'
+            cell = next((c for c in self.view.get('cells', [])
+                         if (c['x'], c['y']) == (self.view['x'], self.view['y'])), {})
+            if cell.get('bio', [0])[0] >= 4:
+                return 'Press H to harvest plants here, then C to eat. Starter rules also gather food.'
+            return 'Plants are scarce here: move toward greener visible cells. Rules will seek food.'
+        if self.view.get('health', 1) < .9:
+            return 'You are hurt: press Z to rest. X: review your rules.'
+        return 'Food reserve is comfortable. Explore with arrows, inspect knowledge, or press P to watch.'
 
     def note(self, message):
         self.log.append('[%d] %s' % (self.sim.tick, message))
@@ -103,9 +147,14 @@ class Game:
                 ok = v.get('energy', 0) < float(value)
             elif key == 'health_lt':
                 ok = v.get('health', 0) < float(value)
-            elif key == 'inv_has':
+            elif key in ('inv_has', 'inv_missing'):
                 cid = int(value)
-                ok = v.get('inv', {}).get(cid, 0) > 0
+                present = v.get('inv', {}).get(cid, 0) > .01
+                ok = present if key == 'inv_has' else not present
+            elif key == 'energy_gt':
+                ok = v.get('energy', 0) > float(value)
+            elif key == 'age_gt':
+                ok = v.get('age', 0) > float(value)
             elif key == 'hungry':
                 ok = (v.get('energy', 0) < 30 * self.sim.cfg.base_metab) == bool(value)
             else:
@@ -132,7 +181,7 @@ class Game:
             if turn:
                 if self._manual:
                     self.sim.set_player_action(self._manual.popleft())
-                else:
+                elif not self.autopilot:
                     action = next((a for c, a in self.sim.player_rules if self.matches(c)), None)
                     # Explicit rest prevents unsupported core conditions firing differently.
                     self.sim.set_player_action(dict(action or {'act': A_REST}))
@@ -235,19 +284,44 @@ class Game:
 
     def rules_menu(self):
         choices = [('Add if-then rule', self.condition_menu)]
-        choices += [('Remove %d: if %s -> %s' % (i + 1, c, ACTION_NAMES.get(a['act'], a['act'])),
-                     lambda i=i: self.remove_rule(i))
+        choices += [('%d: %s' % (i + 1, self.rule_label(c, a)),
+                     lambda i=i: self.edit_rule(i))
                     for i, (c, a) in enumerate(self.sim.player_rules)]
         self.choose('Delegation rules (first matching rule wins)', choices)
+
+    @staticmethod
+    def rule_label(condition, action):
+        names = {'energy_lt': 'energy below', 'health_lt': 'health below',
+                 'inv_has': 'carrying compound', 'inv_missing': 'no compound',
+                 'hungry': 'hungry', 'energy_gt': 'energy above', 'age_gt': 'age above'}
+        label = 'if ' + ', '.join('%s %s' % (names.get(k, k), v) for k, v in condition.items())
+        label += ' -> ' + ACTION_NAMES.get(action['act'], str(action['act']))
+        if action.get('seek_food'):
+            label += ' plants (walk to visible food if depleted)'
+        return label
+
+    def edit_rule(self, index):
+        def change():
+            def replace(condition, action):
+                self.sim.player_rules[index] = (condition, dict(action))
+                self.note('Rule %d edited.' % (index + 1))
+                self.rules_menu()
+            self.condition_menu(replace)
+        self.choose('Rule %d: edit or remove' % (index + 1), [
+            ('Edit condition and action', change),
+            ('Remove rule', lambda: self.remove_rule(index))])
 
     def remove_rule(self, index):
         del self.sim.player_rules[index]
         self.note('Rule removed.')
         self.rules_menu()
 
-    def condition_menu(self):
+    def condition_menu(self, replace=None):
         def actions(condition):
             def added(action):
+                if replace is not None:
+                    replace(condition, action)
+                    return
                 self.sim.player_rules.append((condition, dict(action)))
                 self.note('Rule added: %s -> %s.' % (condition, ACTION_NAMES[action['act']]))
                 self.rules_menu()
@@ -257,6 +331,7 @@ class Game:
             ('Energy below...', lambda: self.number('Energy threshold', 30, lambda v: actions({'energy_lt': v}))),
             ('Health below...', lambda: self.number('Health threshold (0 to 1)', 0.5, lambda v: actions({'health_lt': v}))),
             ('Inventory has compound...', lambda: self.number('Compound id', 0, lambda v: actions({'inv_has': v}), integer=True)),
+            ('Inventory lacks compound...', lambda: self.number('Compound id', 0, lambda v: actions({'inv_missing': v}), integer=True)),
             ('Hungry (energy below 30 x base metabolism)', lambda: actions({'hungry': True}))])
 
     def save(self):
@@ -264,7 +339,7 @@ class Game:
             self.save_dir.mkdir(parents=True, exist_ok=True)
             self.sim.save(self.save_dir / 'quicksave.npz')
             state = dict(generation=self.generation, speed=self.speed,
-                         known_cells=list(self.known_cells.values()))
+                         known_cells=list(self.known_cells.values()), paused=self.paused)
             (self.save_dir / 'quicksave.ui.json').write_text(json.dumps(state), encoding='ascii')
             self.note('Saved to saves/quicksave.npz.')
         except (OSError, ValueError) as exc:
@@ -283,6 +358,8 @@ class Game:
             self.known_cells = {(c['x'], c['y']): c for c in state.get('known_cells', [])}
             self.generation = int(state.get('generation', 1))
             self.speed = max(1, min(5, int(state.get('speed', 1))))
+            self.paused = bool(state.get('paused', True))
+            self.help_visible = False
             self._manual.clear()
             self._pending_ticks = 0
             self._elapsed = 0
@@ -294,6 +371,25 @@ class Game:
             self.note('Load failed: %s' % exc)
 
     def key(self, key, text=''):
+        if key == 'f1':
+            self.help_visible = not self.help_visible
+            if self.help_visible:
+                self.paused = True
+            return
+        if self.help_visible:
+            if key in ('escape', 'space'):
+                self.help_visible = False
+                if key == 'space':
+                    self.paused = False
+            return
+        if key == 'p':
+            self.sim.player_autopilot = not self.autopilot
+            self.note('AUTOPILOT %s. Manual actions still go first.' % ('ON' if self.autopilot else 'OFF'))
+            return
+        if key == 'space':
+            self.paused = not self.paused
+            self.note('Paused.' if self.paused else 'Running.')
+            return
         if self.input_prompt:
             if key == 'escape':
                 self.input_prompt = None
@@ -307,10 +403,6 @@ class Game:
                     self.input_prompt = prompt
             elif text and all(c in '0123456789.-' for c in text):
                 self.input_text += text
-            return
-        if key == 'space':
-            self.paused = not self.paused
-            self.note('Paused.' if self.paused else 'Running.')
             return
         if key in ('f5', 'f9'):
             (self.save if key == 'f5' else self.load)()

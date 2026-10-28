@@ -852,7 +852,11 @@ class Sim:
             d = self._player_action
             self._player_action = None
             if d is None:
-                d = next((action for condition, action in self.player_rules if self._condition(i, condition)), dict(act=A_REST))
+                if getattr(self, 'player_autopilot', False):
+                    d = self._choose(np.array([i]))[int(i)]
+                else:
+                    d = next((action for condition, action in self.player_rules if self._condition(i, condition)), dict(act=A_REST))
+            d = self._resolve_player_rule(i, d)
             actions[int(i)] = dict(d)
         # Moves resolve first; all interactions use the new cell.
         for i, d in actions.items():
@@ -1079,14 +1083,25 @@ class Sim:
         self.a["id"][i] = new_id
         self.a["born"][i] = self.tick
         self.a["health"][i] = 1
-        self.a["energy"][i] = 40 * self.cfg.base_metab
+        # Match the initial NPC cohort; successors below use NPC birth energy.
+        self.a["energy"][i] = self.rng.uniform(55, 85) * self.cfg.base_metab
         self._energy_boundary += float(self.a["energy"][i])
         self.a["genome"][i] = self.rng.triangular(16, 128, 240, N_GENES).astype(np.uint8)
         self.a["x"][i] = self.rng.integers(self.cfg.width)
         self.a["y"][i] = self.rng.integers(self.cfg.height)
         self.a["l2_b"][i, P_ENERGY_YIELD] = 1
+        self.a["l2_b"][i, P_NUTRITION] = 0.5
         self.a["wealth_peak"][i] = self.a["energy"][i]
         self.player = i
+        if not getattr(self, '_player_rules_initialized', False):
+            self.player_autopilot = False
+            self.player_rules = [
+                ({'energy_lt': 80 * self.cfg.base_metab, 'inv_has': self.food_cid},
+                 {'act': A_CONSUME, 'cid': self.food_cid, 'qty': 8}),
+                ({'energy_lt': 80 * self.cfg.base_metab, 'inv_missing': self.food_cid},
+                 {'act': A_HARVEST, 'target': ('bio', 0), 'seek_food': True}),
+                ({'health_lt': .9}, {'act': A_REST})]
+            self._player_rules_initialized = True
         self._event("player_join", i)
         return i
 
@@ -1108,11 +1123,54 @@ class Sim:
                 match = self.a["health"][i] < value
             elif key == "age_gt":
                 match = self.a["age_ticks"][i] > value
+            elif key in ('inv_has', 'inv_missing'):
+                present = inv.total_qty(self.a, i, int(value)) > 0.01
+                match = present if key == 'inv_has' else not present
+            elif key == 'hungry':
+                match = (self.a['energy'][i] < 30 * self.cfg.base_metab) == bool(value)
             else:
                 return False
             if not match:
                 return False
         return True
+
+    def _resolve_player_rule(self, i, action):
+        """Starter harvest can walk to food, using only the player's view.
+
+        Explicit user harvests retain their literal target. No terrain, hidden
+        stock, NPC cargo or chemical property truth enters this helper.
+        """
+        if not action.get('seek_food') or action.get('act') != A_HARVEST:
+            return action
+        view = self.player_view()
+        x, y = view['x'], view['y']
+        if getattr(self, '_player_seek_id', None) != view['id']:
+            self._player_seek_id = view['id']
+            self._player_food_visits = {}
+        self._player_food_visits[(x, y)] = self.tick
+        here = next(c for c in view['cells'] if (c['x'], c['y']) == (x, y))
+        # A sub-unit harvest followed by a consume spends two decision periods
+        # for less than their metabolic cost. Seek a meaningful meal instead.
+        if here['bio'][0] >= 4:
+            return dict(action)
+        places = [c for c in view['cells'] if c['bio'][0] >= 4]
+        if places:
+            cell = max(places, key=lambda c: c['bio'][0] /
+                       (1 + abs(c['x'] - x) + abs(c['y'] - y)))
+            dx, dy = cell['x'] - x, cell['y'] - y
+            return {'act': A_MOVE, 'dir': (int(np.sign(dx)), 0) if dx else (0, int(np.sign(dy)))}
+        # Explore the least recently visited legal neighbor if this observed
+        # patch is depleted. Random walks can bounce between barren cells until
+        # a newborn starves; these visits are personal history, not world truth.
+        directions = [(dx, dy) for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1))
+                      if 0 <= x + dx < self.cfg.width and 0 <= y + dy < self.cfg.height]
+        if not directions:
+            return {'act': A_REST}
+        local = {(c['x'], c['y']): c for c in view['cells']}
+        direction = min(directions, key=lambda d: (
+            self._player_food_visits.get((x + d[0], y + d[1]), -1),
+            -local.get((x + d[0], y + d[1]), {}).get('bio', [0])[0]))
+        return {'act': A_MOVE, 'dir': direction}
 
     def succeed_player(self):
         if self.player is None:
@@ -1120,6 +1178,9 @@ class Sim:
         if self.a["alive"][self.player] and self.a["is_player"][self.player]:
             return self.player
         old = self.player
+        self._player_action = None
+        # Preserve even an intentionally empty/edited ruleset across fallback.
+        self._player_rules_initialized = True
         lineage = self._player_dead or (int(self.a["id"][old]), int(self.a["x"][old]),
                                        int(self.a["y"][old]), genetics.trait(self.a["genome"][old], G_PERCEPT))
         parent, x, y, radius = lineage
@@ -1135,8 +1196,10 @@ class Sim:
         else:
             self.player = None
             i = self.add_player()
+            joined_energy = float(self.a['energy'][i])
             self.a["energy"][i] = genetics.CHILD_ENDOWMENT * self.cfg.base_metab
-            self._energy_boundary -= (40 - genetics.CHILD_ENDOWMENT) * self.cfg.base_metab
+            self._energy_boundary += float(self.a['energy'][i]) - joined_energy
+            self.a['wealth_peak'][i] = self.a['energy'][i]
             self.a["parent"][i] = parent
             self.a["x"][i], self.a["y"][i] = x, y
             self.births += 1

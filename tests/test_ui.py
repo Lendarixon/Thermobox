@@ -24,8 +24,10 @@ def key(code, unicode='', mod=0):
 
 def test_dummy_200_frames_with_keyboard(tmp_path):
     game = make_game(tmp_path)
+    starter_rules = list(game.sim.player_rules)
     records = {}
     schedule = {
+        0: [key(pygame.K_SPACE, ' ')],
         1: [key(pygame.K_RIGHT)], 4: [key(pygame.K_h, 'h')],
         10: [key(pygame.K_SPACE, ' ')], 30: [key(pygame.K_SPACE, ' ')],
         40: [key(pygame.K_x, 'x')], 41: [key(pygame.K_RETURN)],
@@ -45,7 +47,7 @@ def test_dummy_200_frames_with_keyboard(tmp_path):
         return schedule.get(n, [])
     assert run(game, max_frames=200, realtime=False, event_source=events) == 200
     assert records[11] == records[30]
-    assert game.sim.player_rules == [({'energy_lt': 30.0}, {'act': A_REST})]
+    assert game.sim.player_rules == starter_rules + [({'energy_lt': 30.0}, {'act': A_REST})]
     assert game.sim.tick >= 170
     assert any('Queued move' in s for s in records['commands'])
     assert any('Queued harvest' in s for s in records['commands'])
@@ -115,6 +117,7 @@ def test_save_load_rules_and_ui_state(tmp_path):
 
 def test_menus_knowledge_fog_and_ascii(tmp_path):
     game = make_game(tmp_path, agents=0)
+    game.sim.player_rules.clear()
     exposed = {(c['x'], c['y']) for c in game.view['cells']}
     assert set(game.known_cells) == exposed
     assert '?' in frame(game)
@@ -142,6 +145,8 @@ def test_menus_knowledge_fog_and_ascii(tmp_path):
     game.sim.player_rules.append(({'health_lt': .5}, {'act': A_REST}))
     game.rules_menu()
     game.key('down')
+    game.key('enter')
+    game.key('down')  # Rule detail: remove rather than edit.
     game.key('enter')
     assert game.sim.player_rules == []
 

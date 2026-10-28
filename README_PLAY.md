@@ -15,7 +15,25 @@ $env:OPENBLAS_NUM_THREADS = '1'
 & 'C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe' play.py
 ```
 
-Start by harvesting plants with H, then use C to choose a carried compound and
+Play opens paused with a first-run help overlay. Press Space to start, or F1 to
+close/reopen help while staying paused. The line below the map suggests the next
+useful action. Default speed is one tick every half-second, with the tick counter
+and a progress strip showing time passage. Space pauses even inside a menu.
+
+Three starter rules are already active: below 80 energy (scaled by metabolism),
+eat carried biomass food; otherwise seek and harvest plants when hungry without
+food; rest below 90% health. Seeking walks toward a useful visible plant patch
+if this cell is depleted, and explores using personal visit history if no useful
+patch is visible. It does not read hidden resources. These rules also work in
+the headless Sim without the UI. X lets you edit, remove, or add rules. Manual
+commands override delegation for one decision turn.
+
+P toggles AUTOPILOT, which uses the exact same decision function as NPCs instead
+of your rules. It can explore, trade and take risks too; it is not a survival
+guarantee. Its ON/OFF state is shown above the map and in your agent panel.
+Manual commands still go first. Turn it off with P to return to your rules.
+
+To act manually, harvest plants with H, then use C to choose a carried compound and
 quantity to consume. Energy falls over time. Experimenting can discover recipes;
 R lists only recipes exposed in your memories. Trade and seizure resolve locally:
 another agent must be in your cell. Offers are barter, with no guaranteed buyer.
@@ -31,6 +49,9 @@ another agent must be in your cell. Offers are barter, with no guaranteed buyer.
 | E / Z | Experiment / rest |
 | Shift+S | Store (lowercase s moves south) |
 | X | Open/close rules; Add or A starts a new rule |
+| P | Toggle NPC decision logic for your turns (AUTOPILOT) |
+| F1 | Open/close help; opening help pauses time |
+| M | Toggle readable local map / fitted whole-world map (window) |
 | Space | Pause/resume, including while a menu is open |
 | 1-5 / +/- | Speed: 1, 2, 4, 8, 16 ticks per simulation batch |
 | PgUp/PgDn / wheel | Scroll every exposed knowledge slot |
@@ -41,8 +62,10 @@ Menus use Up/Down and Enter. Numeric fields start with an editable default;
 Backspace removes digits, Enter confirms, Esc cancels. Menus keep the world
 running; press Space to plan safely. Manual actions queue until decision turns,
 then rules apply in order. Rules support energy_lt, health_lt, inv_has (compound
-id with positive quantity), and hungry (energy below 30 times base metabolism),
-with every action above. Remove rules in X. The UI evaluates conditions from
+id with more than 0.01 units), inv_missing, and hungry (energy below 30 times base metabolism),
+with every action above. In X, select a rule, then Edit or Remove. Editing replaces
+that rule's condition and action; the remaining ordered rules stay in place.
+The UI evaluates conditions from
 the player's view so inv_has/hungry work with older Sim implementations too.
 
 Rendering targets 30 FPS. Simulation batches start every half-second; a frame
@@ -81,19 +104,28 @@ An additional tick-5000 checkpoint with 1539 living agents and 311 observed
 chemical classes measured 24.34 unpaced FPS, p95 41.56 ms and maximum 77.59 ms;
 all 120 measured frames remained below 100 ms. This checks a mature world too.
 
-The map uses only `player_view()`: black cells are unknown, green shows perceived
+The default map fits a player-centered viewport (up to 21x15 cells) to the panel,
+so tiles and agents are readable. M switches to the fitted whole world. Zooming
+does not reveal anything outside your knowledge. The map uses only
+`player_view()`: black cells are unknown, green shows perceived
 biomass, blue shows mineral richness, dim cells are last observations, dots are
-currently seen agents, and a white ring marks you. Terrain types are displayed
+currently seen agents (larger means stronger), and a white ring marks you. Terrain types are displayed
 only if exposed by the Sim API; the current API exposes stocks and biomass.
 No global ecology/agent arrays or global event log are consulted. On succession,
 old cached map observations and queued actions are cleared. Generation counts
-player successions. Knowledge is sorted by the API's lazy-decayed confidence;
+player successions. Initial players receive the same 55-85 energy range and
+weak property priors as initial NPCs. A nearby child retains its own energy,
+cargo and knowledge on succession. Without a nearby child, a new successor gets
+the same 24-energy endowment as an NPC newborn, accounted as boundary energy.
+It receives no free inventory or metabolic exemption. Edited or empty rulesets
+and the autopilot setting persist across succession.
+Knowledge is sorted by the API's lazy-decayed confidence;
 each exposed slot shows kind, subject, value, confidence, age, source and hops.
 Unused/private slots have placeholders; the UI cannot recover memories withheld
 by `player_view()`. The event log contains local commands, view messages and deaths.
 
-F5 saves Sim state (including rules) plus `quicksave.ui.json` for generation,
-speed and remembered map. F9 replaces the current world. Load only your own local
+F5 saves Sim state (including rules and autopilot) plus `quicksave.ui.json` for generation,
+speed, pause state and remembered map. F9 replaces the current world. Load only your own local
 checkpoints: Sim uses pickle. Saves are relative to this project, not shell cwd.
 
 Use `python play.py --tui` for the curses-free ASCII fallback, with the same
@@ -107,3 +139,12 @@ Run `python -m pytest tests/test_ui.py -q` for a 200-frame synthetic keyboard
 scenario and focused checks for fog, pause, menus, rule evaluation and save/load.
 In a restricted workspace, add `-p no:cacheprovider --basetemp=ui/.test-tmp`
 to keep pytest's temporary save files inside the project.
+
+Player acceptance is in `tests/test_player_experience.py`: five fixed seeds,
+1,500 NPCs on the default 48x48 map, no human actions, 600-tick observation horizon. It checks
+an idle-human median of at least 150 ticks, at least four players reaching 400
+ticks, and a median no lower than the same worlds' initial NPC cohort medians.
+Survivors at 600 are censored, not claimed to have died there. Removing all rules
+means manual play: idle rest still spends normal metabolic energy. The tests
+also check successor endowments/ledgers, NPC autopilot/manual priority,
+save/load, help, editable rules, map fog and dummy-driver layout.

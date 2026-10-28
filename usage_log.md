@@ -15,3 +15,5 @@
 06:22 | codex | emerge2 | started
 06:55 | codex emerge2 accepted pending independent seeds 7,8 (189 tests)
 07:10 | codex | polish | started; seeds 7,8 viable (verified independently)
+07:50 | codex | player-experience | started (idle player dies every 25 ticks)
+07:55 | gemini-3.8-flash-medium | research note OK (104s, docs/LITERATURE.md); ARCHITECTURE.md task failed 'no tool evidence' but produced file in workspace

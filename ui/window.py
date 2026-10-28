@@ -6,7 +6,7 @@ import os
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-from .game import compact
+from .game import compact, HELP_LINES
 
 BG = (14, 20, 27)
 PANEL = (23, 32, 42)
@@ -18,6 +18,10 @@ ACCENT = (103, 224, 183)
 class Window:
     def __init__(self, game):
         self.game = game
+        if game.sim.tick == 0 and not game.help_visible:
+            game.welcome()
+        self.full_map = False
+        self.text_bounds = []
         pygame.display.init()
         pygame.font.init()
         self.screen = pygame.display.set_mode((1280, 720))
@@ -33,6 +37,8 @@ class Window:
         if width:
             while text and font.size(text)[0] > width:
                 text = text[:-1]
+        # Record un-clipped glyph bounds so layout checks catch screen overflow.
+        self.text_bounds.append((text, pygame.Rect(x, y, *font.size(text))))
         self.screen.blit(font.render(text, True, color), (x, y))
 
     def panel(self, rect, title):
@@ -48,6 +54,9 @@ class Window:
                                                        self.game.knowledge_scroll - event.y * 3))
             elif event.type == pygame.KEYDOWN:
                 key = pygame.key.name(event.key)
+                if key == 'm' and not (self.game.menu or self.game.input_prompt or self.game.help_visible):
+                    self.full_map = not self.full_map
+                    continue
                 key = {'return': 'enter', '[+]': '+', 'keypad +': '+', 'keypad -': '-'}.get(key, key)
                 if event.key == pygame.K_s and (getattr(event, 'mod', 0) & pygame.KMOD_SHIFT):
                     key = 'S'
@@ -58,16 +67,20 @@ class Window:
     def draw_map(self):
         g, v = self.game, self.game.view
         rect = pygame.Rect(12, 58, 626, 476)
-        self.panel(rect, 'WORLD   @ you / dots seen agents / dim cells remembered')
+        self.panel(rect, 'MAP   white ring: you | dot size: strength | M: zoom / world')
         area = pygame.Rect(24, 92, 602, 402)
         w, h = g.sim.cfg.width, g.sim.cfg.height
-        size = min(area.width / w, area.height / h)
-        ox = area.x + (area.width - size * w) / 2
-        oy = area.y + (area.height - size * h) / 2
-        pygame.draw.rect(self.screen, (7, 11, 17), (ox, oy, w * size, h * size))
+        cols, rows = (w, h) if self.full_map else (min(w, 21), min(h, 15))
+        x0 = max(0, min(v['x'] - cols // 2, w - cols))
+        y0 = max(0, min(v['y'] - rows // 2, h - rows))
+        size = min(area.width / cols, area.height / rows)
+        ox = area.x + (area.width - size * cols) / 2
+        oy = area.y + (area.height - size * rows) / 2
+        self.map_geometry = (ox, oy, size, x0, y0, cols, rows)
+        pygame.draw.rect(self.screen, (7, 11, 17), (ox, oy, cols * size, rows * size))
         visible = {(c['x'], c['y']): c for c in v.get('cells', [])}
         for (x, y), cell in g.known_cells.items():
-            if not (0 <= x < w and 0 <= y < h):
+            if not (x0 <= x < x0 + cols and y0 <= y < y0 + rows):
                 continue
             live = (x, y) in visible
             bio = sum(cell.get('bio', []))
@@ -76,19 +89,24 @@ class Window:
             color = (40, int(55 + 130 * bio / (bio + 10)), int(55 + 110 * stock / (stock + 25)))
             if not live:
                 color = tuple(int(c * 0.4) for c in color)
-            tile = pygame.Rect(round(ox + x * size), round(oy + y * size), max(1, int(size)), max(1, int(size)))
+            left, top = round(ox + (x - x0) * size), round(oy + (y - y0) * size)
+            tile = pygame.Rect(left, top, max(1, round(ox + (x - x0 + 1) * size) - left),
+                               max(1, round(oy + (y - y0 + 1) * size) - top))
             pygame.draw.rect(self.screen, color, tile)
             if 'terrain' in cell and size >= 10:
                 # Never infer terrain from hidden Ecology arrays.
                 self.text(str(cell['terrain']), tile.x + 1, tile.y, MUTED, self.small, int(size))
             if live:
-                for n, agent in enumerate(visible[(x, y)].get('agents', [])[:5]):
+                agents = visible[(x, y)].get('agents', [])
+                for n, agent in enumerate(agents):
+                    columns = max(1, int(len(agents) ** .5 + .99))
+                    radius = max(1, min(int(size * .23), round(size * .1 * agent.get('strength', 1))))
                     pygame.draw.circle(self.screen, (250, 193, 106),
-                        (int(tile.centerx + (n % 3 - 1) * max(1, size / 5)),
-                         int(tile.centery + (n // 3) * max(1, size / 5))), max(1, int(size / 7)))
-        px, py = int(ox + (v['x'] + .5) * size), int(oy + (v['y'] + .5) * size)
+                        (int(tile.x + (n % columns + .5) * tile.width / columns),
+                         int(tile.y + (n // columns + .5) * tile.height / columns)), radius)
+        px, py = int(ox + (v['x'] - x0 + .5) * size), int(oy + (v['y'] - y0 + .5) * size)
         pygame.draw.circle(self.screen, (255, 255, 255), (px, py), max(3, int(size * .48)), 2)
-        self.text('Position %d,%d | black = unknown | green = biomass | blue = minerals' %
+        self.text('Position %d,%d | black: unknown | dim: memory | green: plants | blue: minerals' %
                   (v['x'], v['y']), 24, 505, MUTED, self.small, 600)
 
     def draw_status(self):
@@ -105,7 +123,12 @@ class Window:
         if not v.get('inv'):
             lines.append('(empty - press H to harvest)')
         for n, line in enumerate(lines):
-            self.text(line, 662, 94 + n * 18, FG, self.small, 250)
+            self.text(line, 662, 94 + n * 16, FG, self.small, 250)
+        self.text('AUTOPILOT [P]: %s' % ('ON' if g.autopilot else 'OFF'), 662, 478, ACCENT, self.small)
+        self.text('X: %d editable rules (first match wins)' % len(g.sim.player_rules),
+                  662, 494, FG, self.small, 250)
+        self.text('Manual turns override delegation' if len(g.sim.player_rules) else 'No rules: manual control / P autopilot',
+                  662, 510, MUTED, self.small, 250)
 
     def draw_knowledge(self):
         g = self.game
@@ -148,28 +171,47 @@ class Window:
 
     def draw(self):
         g = self.game
+        self.text_bounds.clear()
         self.screen.fill(BG)
         self.text('THERMOBOX', 18, 16, ACCENT, self.title)
-        self.text('%s  | tick %d | speed %d (%d ticks/batch) | %d queued actions' %
+        self.text('%s  | tick %d | speed %d (%d ticks/batch) | %d queued | AUTOPILOT %s' %
                   ('PAUSED' if g.paused else 'RUNNING', g.sim.tick, g.speed,
-                   g.ticks_by_speed[g.speed - 1], len(g._manual)), 225, 21, FG)
+                   g.ticks_by_speed[g.speed - 1], len(g._manual), 'ON' if g.autopilot else 'OFF'), 225, 21, FG, width=1035)
+        pygame.draw.rect(self.screen, PANEL, (225, 43, 1030, 3))
+        phase = 0 if g.paused else min(1, g._elapsed / g.batch_interval)
+        pygame.draw.rect(self.screen, ACCENT, (225, 43, max(2, int(1030 * phase)), 3))
         self.draw_map()
         self.draw_status()
         self.draw_knowledge()
-        self.panel((12, 546, 1256, 118), 'EVENT LOG')
-        for n, line in enumerate(list(g.log)[-4:]):
-            self.text(line, 24, 575 + n * 20, FG, self.small, 1230)
+        self.text(g.hint(), 24, 544, ACCENT, width=1230)
+        self.panel((12, 570, 1256, 94), 'EVENT LOG')
+        for n, line in enumerate(list(g.log)[-3:]):
+            self.text(line, 24, 599 + n * 19, FG, self.small, 1230)
         self.text('Arrows/WASD move | H harvest | B harvest menu | C consume | R react | T trade | F seize | E experiment',
                   18, 676, FG, self.small)
-        self.text('Z rest | Shift+S store | X rules | Space pause | 1-5 / +/- speed | F5 save | F9 load | Esc quit',
+        self.text('Z rest | Shift+S store | X rules | P autopilot | Space start/pause | F1 help | M map | 1-5 speed | F5/F9 save/load | Esc quit',
                   18, 696, MUTED, self.small)
         self.draw_menu()
+        if g.help_visible:
+            self.draw_help()
         pygame.display.flip()
+
+    def draw_help(self):
+        rect = pygame.Rect(100, 112, 1080, 462)
+        pygame.draw.rect(self.screen, (30, 47, 61), rect, border_radius=10)
+        pygame.draw.rect(self.screen, ACCENT, rect, 2, border_radius=10)
+        self.text('WELCOME | PAUSED | Press Space to start', 124, 132, ACCENT, self.title)
+        for n, line in enumerate(HELP_LINES):
+            self.text(line, 124, 180 + n * 27, FG, width=1030)
 
 
 def run(game, max_frames=None, realtime=True, event_source=None):
     """event_source(frame) can return synthetic pygame events for CI."""
     window = Window(game)
+    if not realtime and event_source is None:
+        # The CLI's finite smoke run intentionally advances without keyboard.
+        game.help_visible = False
+        game.paused = False
     clock = pygame.time.Clock()
     frame = 0
     try:
