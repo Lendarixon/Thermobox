@@ -1,1 +1,22 @@
 DONE scale_20000 tps=5.164 alive=11466 minimum=11466
+seed1_3000 tick=500 alive=1087
+seed1_3000 tick=1000 alive=1530
+seed1_3000 tick=1500 alive=1780
+seed1_3000 tick=2000 alive=1927
+seed1_3000 tick=2500 alive=1910
+seed1_3000 tick=3000 alive=1958
+DONE seed1_3000 tps=14.956 alive=1958 minimum=964
+seed2_3000 tick=500 alive=1222
+seed2_3000 tick=1000 alive=1643
+seed2_3000 tick=1500 alive=1846
+seed2_3000 tick=2000 alive=1934
+seed2_3000 tick=2500 alive=1995
+seed2_3000 tick=3000 alive=2000
+DONE seed2_3000 tps=17.757 alive=2000 minimum=998
+seed3_3000 tick=500 alive=908
+seed3_3000 tick=1000 alive=1353
+seed3_3000 tick=1500 alive=1637
+seed3_3000 tick=2000 alive=1827
+seed3_3000 tick=2500 alive=1841
+seed3_3000 tick=3000 alive=1862
+DONE seed3_3000 tps=23.553 alive=1862 minimum=793

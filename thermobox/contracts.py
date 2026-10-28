@@ -54,6 +54,13 @@ class WorldConfig:
     max_agents: int = 20000
     ticks_per_day: int = 24          # agent lifetime ~ 40-60 "days"
     base_metab: float = 1.0          # exergy cost per tick at gene-neutral
+    # feature flags for the layered world model (all default OFF; a layer ships ON only if its gates pass)
+    geography: bool = False          # terrain.generate_planet drives capacity/roughness/minerals/movement cost
+    modifiers: bool = False          # modifiers.ModifierStack: effective trait = gene base x context multipliers; wear -> lifespan
+    matter_effects: bool = False     # matter_effects: property->effect law on move/carry/store/harvest/defend
+    info_channels: bool = False      # channels: costly, noisy, private-lexicon information transfer instead of exact slot swap
+    sexes: bool = False              # sexgen/social: sex locus, expression, mate choice, competence profile
+    discovery_metrics: bool = False  # discovery.DiscoveryTracker metrics + deception ledger
     dtype = np.float32
 
 

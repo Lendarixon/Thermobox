@@ -1,0 +1,38 @@
+{
+  "speed_before": 5.057081291467927,
+  "speed_after": 5.164107718154158,
+  "tests": "456 passed, 1 xfailed",
+  "measured_core_hashes_match": true,
+  "seeds": {
+    "1": {
+      "alive": 1958,
+      "minimum": 964,
+      "folded": 714,
+      "invest_actions": 313,
+      "mass_drift_relative": -1.034082215771037e-06,
+      "energy_error": 0.028634125454118475,
+      "energy_error_relative": 1.0356671532884287e-09,
+      "performance_edits_exact": true
+    },
+    "2": {
+      "alive": 2000,
+      "minimum": 998,
+      "folded": 0,
+      "invest_actions": 994,
+      "mass_drift_relative": -1.0157795174215384e-06,
+      "energy_error": 0.05507382520590909,
+      "energy_error_relative": 1.991964163986874e-09,
+      "performance_edits_exact": true
+    },
+    "3": {
+      "alive": 1862,
+      "minimum": 793,
+      "folded": 0,
+      "invest_actions": 135,
+      "mass_drift_relative": -8.946187360389546e-07,
+      "energy_error": 0.025917332823155448,
+      "energy_error_relative": 9.374035309301016e-10,
+      "performance_edits_exact": true
+    }
+  }
+}
