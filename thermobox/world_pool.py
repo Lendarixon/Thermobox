@@ -5,10 +5,11 @@ constituent matter: huge lumps of interned compounds. An agent can split off
 a small piece (take) and interact with it; lumps nobody touches stay as big
 lumps (no per-gram objects). Optimisation by merging: lumps with the same cid
 in one cell are one slot (lazy coalescing); when the fixed table is full, the
-smallest lump is moved into a neighbouring cell holding the same cid, or --
-if no neighbour holds it -- dissolved into ecology.stock (its actual atoms),
-conserving mass. Agent trash, corpses (via the shared waste store) and
-spoiled food enter the same table through a scavenging flow.
+lowest mass x stability lump is moved into a neighbouring cell holding the
+same cid, or -- if no neighbour holds it -- dissolved into ecology.stock
+(its actual atoms), conserving mass. No cross-cid merging (it would invent a
+compound). Agent trash, corpses (via the shared waste store) and
+spoiled food enter the same table through Arrhenius-rate absorption.
 
 Ecology bridge (minimal, additive only): ecology.stock is the bioavailable
 fraction, released ONLY by weathering/dissolution of lumps via the existing
@@ -101,6 +102,15 @@ class PoolLayer(Layer):
         self.mineralized_mass = 0.0
         self.heats = 0
         self.ignitions = 0
+        # Round 2 diagnosis counters (all int unless noted).
+        self.heats_no_fuel = 0     # heat() paid in a cell with no known fuel
+        self.fire_no_fuel = 0      # hot-cell burn attempt, no known fuel
+        self.fire_no_oxidiser = 0  # applicable fuel but a co-reactant missing
+        self.fire_below_barrier = 0  # fuel present but T too low / draw missed
+        self.evictions = 0         # full-table evictions
+        self.evicted_mass = 0.0    # lump mass displaced by evictions
+        self.last_evicted_cid = -1
+        self.last_evicted_qty = 0.0
         self.trash_seen = 0
         self.learning_updates = 0
         self._burned_mark = np.zeros(self.C, dtype=np.float64)
@@ -110,6 +120,7 @@ class PoolLayer(Layer):
         self.rng = np.random.default_rng(int(sim.cfg.seed) + 99991)
         self._atom_cache = {}
         self._heat_probe_cache = None
+        self._searched = set()  # cids already probed for fire reactions
 
     # --- setup ------------------------------------------------------
     def on_init(self):
@@ -168,12 +179,15 @@ class PoolLayer(Layer):
                 self.pool_qty[cell, s] = np.float32(qty)
                 return
 
-    def _find_fire_reactions(self, trials=400):
+    def _find_fire_reactions(self, trials=1200):
         """Discover exothermic fuel+oxidiser reactions among seeded lumps.
 
         Uses a private Generator so the sim RNG stream is untouched. No
         recipe is hard-coded: whatever candidate_reactions yields that is
-        exothermic and consumes a lump plus the oxidiser qualifies."""
+        exothermic and consumes a lump plus the oxidiser qualifies.
+        Round 2: wider search (more trials, higher cap) plus a refresh path
+        (_probe_fire_cid) so trash compounds arriving later are probed too.
+        Seeded cids are marked searched at the end."""
         chem = self.sim.chem
         search_rng = np.random.default_rng(int(self.sim.cfg.seed) + 31337)
         cids = sorted({int(c) for c in np.unique(self.pool_cid) if c >= 0}
@@ -194,8 +208,50 @@ class PoolLayer(Layer):
                     if f not in self.fire_rxns or \
                             rxn.dG < self.fire_rxns[f].dG:
                         self.fire_rxns[f] = rxn
-            if len(self.fire_rxns) >= 8:
+            if len(self.fire_rxns) >= 16:
                 break
+        self._searched |= set(cids)
+
+    def _probe_fire_cid(self, cid, trials=24):
+        """Probe one newly seen compound for an exothermic oxidiser reaction.
+        Same filter as the initial search; best (lowest dG) reaction wins."""
+        chem = self.sim.chem
+        cid = int(cid)
+        if cid < chem.n_elements or cid == int(self.ox_cid):
+            self._searched.add(cid)
+            return
+        self._searched.add(cid)
+        cids = [cid, int(self.ox_cid)]
+        for _ in range(trials):
+            try:
+                cands = chem.candidate_reactions(cids, self.rng)
+            except Exception:
+                continue
+            for rxn in cands:
+                if self.ox_cid not in rxn.consumes or rxn.dG >= -0.05:
+                    continue
+                if cid not in rxn.consumes:
+                    continue
+                if cid not in self.fire_rxns or \
+                        rxn.dG < self.fire_rxns[cid].dG:
+                    self.fire_rxns[cid] = rxn
+
+    def _refresh_fire_search(self, budget=6):
+        """Probe unseen compounds sitting in currently hot cells, bounded per
+        tick so the search cannot dominate step cost. Fixes round-1 cause:
+        trash cids arriving after init were never searchable as fuel."""
+        hot = self._hot_cells()
+        if len(hot) == 0:
+            return
+        try:
+            n_elements = self.sim.chem.n_elements
+        except Exception:
+            return
+        cands = sorted({int(c) for c in np.unique(self.pool_cid[hot])
+                        if c >= n_elements and c != int(self.ox_cid)
+                        and c not in self._searched})
+        for cid in cands[:max(0, int(budget))]:
+            self._probe_fire_cid(cid)
 
     # --- atom bookkeeping --------------------------------------------
     def _counts(self, cid):
@@ -229,12 +285,32 @@ class PoolLayer(Layer):
                 return got
         return 0.0
 
+    def _evict_score(self, cid, qty):
+        """Eviction score: lump mass x stability. Lowest is evicted first.
+        The +0.05 floor keeps zero-stability lumps comparable by mass
+        instead of always losing to any stable lump. Cross-cid merging is
+        deliberately NOT done here: folding two different cids into one slot
+        would invent a compound, so cid identity is kept and the victim is
+        either moved (same cid elsewhere) or mineralised to its atoms."""
+        try:
+            mass = float(self.sim.chem.mass(int(cid))) * float(qty)
+        except Exception:
+            mass = float(qty)
+        try:
+            stab = max(0.0, float(
+                self.sim.chem.properties(int(cid))[P_STABILITY]))
+        except Exception:
+            stab = 0.0
+        return mass * (stab + 0.05)
+
     def put(self, cell, cid, qty):
         """Merge qty of cid into the cell's lump table (lazy coalescing).
-        When slots are full, move the smallest lump into a neighbouring cell
-        holding the same cid, else dissolve it into ecology.stock (its actual
-        atoms). Mass is conserved; moved/dissolved mass reported in metrics.
-        Returns qty merged."""
+        When slots are full, evict the lowest mass x stability lump: move it
+        into a neighbouring cell holding the same cid, else dissolve it into
+        ecology.stock (its actual atoms). Mass is conserved; moved/dissolved
+        mass reported in metrics together with the eviction report. Cross-cid
+        merging is refused (it would invent a compound). Returns qty merged.
+        """
         cell, cid, qty = int(cell), int(cid), float(qty)
         if not 0 <= cell < self.C or qty <= 0:
             return 0.0
@@ -247,9 +323,14 @@ class PoolLayer(Layer):
                 self.pool_cid[cell, s] = cid
                 self.pool_qty[cell, s] = np.float32(qty)
                 return qty
-        # table full: evict the smallest lump
-        victim = int(np.argmin(np.where(self.pool_cid[cell] >= 0,
-                                        self.pool_qty[cell], np.inf)))
+        # table full: evict the lowest mass x stability lump
+        scores = np.full(self.K, np.inf)
+        for s in range(self.K):
+            c = int(self.pool_cid[cell, s])
+            if c >= 0:
+                scores[s] = self._evict_score(c,
+                                              float(self.pool_qty[cell, s]))
+        victim = int(np.argmin(scores))
         vcid = int(self.pool_cid[cell, victim])
         vqty = float(self.pool_qty[cell, victim])
         vmass = vqty * self.sim.chem.mass(vcid)
@@ -267,9 +348,74 @@ class PoolLayer(Layer):
             self.sim.eco.stock[cell] += (counts * vqty).astype(np.float32)
             self.mineralized_mass += vmass
         self.merged_mass += vmass
+        self.evictions += 1
+        self.evicted_mass += vmass
+        self.last_evicted_cid = vcid
+        self.last_evicted_qty = vqty
         self.pool_cid[cell, victim] = cid
         self.pool_qty[cell, victim] = np.float32(qty)
         return qty
+
+    def _scavenge(self):
+        """Absorb waste-store matter into lumps at the shared physical decay
+        rate: per cell, fraction (1 - retention) of each waste compound moves
+        this tick, with retention = Ecology.weathering_retention(cid, T_cell)
+        (Arrhenius in T, stability-dependent). Mass-conserving: removed waste
+        reappears as lumps via put() (same-cid coalescing or scored
+        eviction). Replaces the round-1 strided scavenger whose fixed
+        1.0-per-slot inflow fragmented every table to K small trash lumps."""
+        sim = self.sim
+        wc = sim.eco.waste_cid
+        wq = sim.eco.waste_qty
+        for cid in np.unique(wc):
+            cid = int(cid)
+            if cid < 0:
+                continue
+            m = (wc == cid) & (wq > 0)
+            if not np.any(m):
+                continue
+            qcell = np.where(m, wq, 0.0).sum(axis=1)
+            has = np.flatnonzero(qcell > 0)
+            if len(has) == 0:
+                continue
+            try:
+                ret = np.asarray(
+                    sim.eco.weathering_retention(cid, self.T_cell[has]),
+                    dtype=np.float64)
+            except Exception:
+                ret = np.asarray(sim.eco.weathering_retention(cid),
+                                 dtype=np.float64)
+            ret = np.broadcast_to(ret, qcell[has].shape).astype(np.float64)
+            move = qcell[has] * (1.0 - ret)
+            ncol = wc.shape[1]
+            for cell, mv in zip(has, move):
+                mv = float(mv)
+                if not np.isfinite(mv) or mv <= 1e-9:
+                    continue
+                mv = min(mv, float(qcell[cell]))
+                # Dust floor: a compound not already tabled here must arrive
+                # with at least 0.05 molecules to claim a new slot (same dust
+                # floor the waste store historically used). Without this,
+                # every trace compound fragments the table into K dust slots
+                # and eviction churns forever; the mass stays in waste,
+                # still conserved. Coalescing into an existing slot is
+                # always allowed (no new slot is consumed).
+                if mv < 0.05 and not np.any(self.pool_cid[cell] == cid):
+                    continue
+                rem = mv
+                for s in range(ncol):
+                    if rem <= 0:
+                        break
+                    if int(wc[cell, s]) != cid:
+                        continue
+                    take = min(float(wq[cell, s]), rem)
+                    wq[cell, s] = float(wq[cell, s]) - take
+                    rem -= take
+                    if wq[cell, s] <= 0:
+                        wc[cell, s] = -1
+                        wq[cell, s] = 0.0
+                if mv - rem > 0:
+                    self.put(int(cell), cid, mv - rem)
 
     def lump_stability(self, cid):
         """Compound stability for durable-structure reads (buildings are
@@ -293,6 +439,11 @@ class PoolLayer(Layer):
         paid = sim._pay(i, energy)
         self.T_cell[cell] += paid / self.heat_cap
         self.heats += 1
+        # Diagnose at heat time: was there any known fuel in this cell?
+        # Agents heat from believed value, so paid heat often lands where no
+        # applicable fuel/reaction exists (round-1 seed-2 pattern).
+        if not self._is_fuel_cell(cell):
+            self.heats_no_fuel += 1
         aid = int(a["id"][i])
         if (aid, cell) not in self.pending:
             self.pending[aid, cell] = dict(tick=sim.tick,
@@ -366,32 +517,50 @@ class PoolLayer(Layer):
 
     def _burn_cell(self, cell):
         """Try one exothermic fuel+oxidiser reaction in a hot cell at T_cell.
-        Returns net heat added (>= 0)."""
+        Per-cause misses are counted (no fuel / missing co-reactant /
+        below barrier incl. Arrhenius/react rejections) so ignition failure
+        is diagnosable instead of silent. Returns net heat added (>= 0)."""
         chem = self.sim.chem
         T = float(self.T_cell[cell])
-        lump_cids = [int(c) for c in self.pool_cid[cell]
-                     if c >= 0 and float(
-                         self.pool_qty[cell, list(self.pool_cid[cell]).index(c)]
-                     ) > 0]
-        if not lump_cids:
+        present = {}
+        for s in range(self.K):
+            c = int(self.pool_cid[cell, s])
+            q = float(self.pool_qty[cell, s])
+            if c >= 0 and q > 0:
+                present[c] = present.get(c, 0.0) + q
+        if not present:
+            self.fire_no_fuel += 1
             return 0.0
-        for fuel in lump_cids:
-            rxn = self.fire_rxns.get(fuel)
-            if rxn is None or rxn.dG >= -0.05:
-                continue
-            if T < max(float(rxn.barrier), self.ignition_T):
-                continue
+        fuels = [f for f in present
+                 if f in self.fire_rxns and self.fire_rxns[f].dG < -0.05]
+        if not fuels:
+            # No applicable fuel+oxidiser reaction for what is actually here
+            # (e.g. trash cids the init search never saw).
+            self.fire_no_fuel += 1
+            return 0.0
+        hot = [f for f in fuels
+               if T >= max(float(self.fire_rxns[f].barrier),
+                           self.ignition_T)]
+        if not hot:
+            self.fire_below_barrier += 1
+            return 0.0
+        missed_rate = False
+        missed_coreactant = False
+        failed_react = False
+        for fuel in hot:
+            rxn = self.fire_rxns[fuel]
             rate = arrhenius(float(rxn.barrier), T)
             if self.rng.random() > rate:
+                missed_rate = True
                 continue
             avail = {}
             for c, q in rxn.consumes.items():
                 if c == self.ox_cid:
+                    # Atmospheric oxidiser: infinite reservoir, rate-limited
+                    # per tick by ox_per_tick (never a missing reactant).
                     avail[c] = self.ox_per_tick
                 else:
-                    avail[c] = sum(float(self.pool_qty[cell, s])
-                                   for s in range(self.K)
-                                   if self.pool_cid[cell, s] == c)
+                    avail[c] = present.get(c, 0.0)
             try:
                 extent = min(1.0, min(avail.get(c, 0) / q
                                       for c, q in rxn.consumes.items()))
@@ -399,12 +568,18 @@ class PoolLayer(Layer):
                 continue
             extent = min(extent, self.burn_cap)
             if extent <= 1e-6:
+                if any(c != self.ox_cid and avail.get(c, 0) <= 0
+                       for c in rxn.consumes):
+                    missed_coreactant = True
+                else:
+                    missed_rate = True
                 continue
             energy_in = float(rxn.barrier) * extent
             reactants = {c: avail[c] / extent for c in rxn.consumes}
             res = chem.react(reactants, rxn, energy_in / extent
                              if extent else 0.0)
             if not res.ok:
+                failed_react = True
                 continue
             # consume fuel lumps; oxidiser comes from the atmosphere
             for c, q in res.consumed.items():
@@ -443,6 +618,11 @@ class PoolLayer(Layer):
                 except Exception:
                     pass
             return net
+        # Every applicable fuel missed this tick: attribute one cause.
+        if missed_coreactant:
+            self.fire_no_oxidiser += 1
+        elif failed_react or missed_rate:
+            self.fire_below_barrier += 1
         return 0.0
 
     def _is_fuel_cell(self, cell):
@@ -515,7 +695,9 @@ class PoolLayer(Layer):
 
     def after_step(self):
         sim, a = self.sim, self.sim.a
-        # fire on hot cells
+        # fire on hot cells (refresh the fuel search first so newly arrived
+        # compounds are searchable, then burn)
+        self._refresh_fire_search()
         for cell in self._hot_cells():
             self._burn_cell(int(cell))
         # heat diffusion + loss to sink
@@ -549,21 +731,14 @@ class PoolLayer(Layer):
                 a["health"][rows] = np.maximum(
                     0.0, a["health"][rows] - 0.02 * excess[hot]).astype(
                         np.float32)
-            # trash scavenging: strided cells absorb waste into lumps
-            stride = np.arange(sim.tick % 4, self.C, 4)
-            for cell in stride:
-                for s in range(eco_slots(sim)):
-                    c = int(sim.eco.waste_cid[cell, s])
-                    q = float(sim.eco.waste_qty[cell, s])
-                    if c < 0 or q <= 0.05:
-                        continue
-                    move = min(q, 1.0)
-                    sim.eco.waste_qty[cell, s] = q - move
-                    if sim.eco.waste_qty[cell, s] <= 0:
-                        sim.eco.waste_cid[cell, s] = -1
-                    self.put(int(cell), c, move)
+            # trash absorption at the physical (Arrhenius) decay rate into
+            # lumps; replaces the round-1 strided fixed-amount scavenger.
+            self._scavenge()
             self._afford(alive)
-        #_learning from experienced fire outcomes
+        #_learning from witnessed fire outcomes only. Round 1 wrote a
+        # zero-target memory on every expiry, so most "learning updates"
+        # came from unrewarded heats; expiry now only counts down the
+        # pending heat (expired) without teaching.
         by_id = {int(a["id"][i]): int(i) for i in alive}
         for key, rec in list(self.pending.items()):
             aid, cell = key
@@ -578,7 +753,6 @@ class PoolLayer(Layer):
                 self._learn(i, fuel, gained * 2.0, 1.0)
                 del self.pending[key]
             elif sim.tick - rec["tick"] > self.credit_horizon:
-                self._learn(i, self.ox_cid, 0.0, 1.0)
                 self.expired += 1
                 del self.pending[key]
 
@@ -623,11 +797,17 @@ class PoolLayer(Layer):
                       float(self.pool_qty[cell, s]))
                      for s in range(self.K)
                      if self.pool_cid[cell, s] >= 0]
+            # heat: paid exploration, scored by believed fuel value PLUS the
+            # learned burn benefit for that cid. Round 1 heated from believed
+            # energy yield alone, so paid heat landed in cells whose fuel had
+            # no applicable reaction; witnessed burns now teach the agent
+            # which cids are worth heating (fuel perception via memory).
             if lumps and self.T_cell[cell] < self.ignition_T \
                     and float(a["energy"][i]) > 55 * sim.cfg.base_metab:
-                best = max(float(self.believed_properties(i, c)[P_ENERGY_YIELD])
-                           for c, _ in lumps)
-                gain = best * 2.0 - 1.5
+                best = max(float(self.believed_properties(i, c)[
+                    P_ENERGY_YIELD]) * 2.0 + self._benefit(i, c)
+                    for c, _ in lumps)
+                gain = best - 1.5
                 if (gain > 0 or sim.rng.random() < self.exploration) \
                         and sim.rng.random() < 1.0 / (
                             1.0 + np.exp(-np.clip(gain, -20, 20))) \
@@ -665,12 +845,54 @@ class PoolLayer(Layer):
                     pool_max_T=float(self.T_cell.max()),
                     pool_mean_T=float(self.T_cell.mean()),
                     pool_heats=int(self.heats),
+                    pool_heats_no_fuel=int(self.heats_no_fuel),
+                    pool_fire_no_fuel=int(self.fire_no_fuel),
+                    pool_fire_no_oxidiser=int(self.fire_no_oxidiser),
+                    pool_fire_below_barrier=int(self.fire_below_barrier),
                     pool_learning_updates=int(self.learning_updates),
                     pool_expired=int(self.expired),
+                    pool_evictions=int(self.evictions),
+                    pool_evicted_mass=float(self.evicted_mass),
+                    pool_last_evicted_cid=int(self.last_evicted_cid),
+                    pool_last_evicted_qty=float(self.last_evicted_qty),
+                    pool_n_fuels=int(len(self.fire_rxns)),
                     pool_mass=float(self.mass_total()),
                     pool_atm_mass=float(
                         self._atm_atoms @ self.sim.chem.elem_mass),
                     pool_trash_seen=int(self.trash_seen))
+
+    def diagnose(self):
+        """Round-2 structural report: lump-size distribution, share of mass
+        in the largest lump, and where eviction picks."""
+        mask = (self.pool_cid >= 0) & (self.pool_qty > 0)
+        qty = self.pool_qty[mask].astype(np.float64)
+        mass = np.zeros_like(qty)
+        idx = 0
+        for cid in np.unique(self.pool_cid[mask]):
+            q = self.pool_qty[mask & (self.pool_cid == cid)].astype(
+                np.float64)
+            try:
+                m = float(self.sim.chem.mass(int(cid)))
+            except Exception:
+                m = 0.0
+            mass[idx:idx + len(q)] = q * m
+            idx += len(q)
+        total = float(mass.sum())
+        top = float(mass.max()) if len(mass) else 0.0
+        per_cell = mask.sum(axis=1).astype(np.float64)
+        return dict(n_lumps=int(mask.sum()),
+                    lumps_per_cell=float(per_cell.mean()),
+                    frac_cells_full=float((per_cell >= self.K).mean()),
+                    lump_qty_p50=float(np.median(qty)) if len(qty) else 0.0,
+                    lump_qty_p90=float(np.percentile(qty, 90))
+                    if len(qty) else 0.0,
+                    lump_qty_max=float(qty.max()) if len(qty) else 0.0,
+                    mass_total=float(total),
+                    mass_top_share=top / total if total > 0 else 0.0,
+                    evictions=int(self.evictions),
+                    evicted_mass=float(self.evicted_mass),
+                    last_evicted_cid=int(self.last_evicted_cid),
+                    last_evicted_qty=float(self.last_evicted_qty))
 
     def state_dict(self):
         return dict(pool_cid=self.pool_cid.copy(),
@@ -684,6 +906,15 @@ class PoolLayer(Layer):
                     merged_mass=self.merged_mass,
                     mineralized_mass=self.mineralized_mass,
                     heats=self.heats,
+                    heats_no_fuel=self.heats_no_fuel,
+                    fire_no_fuel=self.fire_no_fuel,
+                    fire_no_oxidiser=self.fire_no_oxidiser,
+                    fire_below_barrier=self.fire_below_barrier,
+                    evictions=self.evictions,
+                    evicted_mass=self.evicted_mass,
+                    last_evicted_cid=self.last_evicted_cid,
+                    last_evicted_qty=self.last_evicted_qty,
+                    searched=sorted(self._searched),
                     ignitions=self.ignitions,
                     trash_seen=self.trash_seen,
                     learning_updates=self.learning_updates,
@@ -708,11 +939,15 @@ class PoolLayer(Layer):
         self._atm_atoms = np.array(d["atm_atoms"], dtype=np.float64).copy()
         self.ox_cid = int(d["ox_cid"])
         self.fire_rxns = dict(d.get("fire_rxns", {}))
-        for k in ("fire_events", "heats", "ignitions", "trash_seen",
-                  "learning_updates", "expired"):
+        for k in ("fire_events", "heats", "heats_no_fuel", "fire_no_fuel",
+                  "fire_no_oxidiser", "fire_below_barrier", "ignitions",
+                  "trash_seen", "learning_updates", "expired", "evictions"):
             setattr(self, k, int(d.get(k, 0)))
-        for k in ("burned_mass", "merged_mass", "mineralized_mass"):
+        for k in ("burned_mass", "merged_mass", "mineralized_mass",
+                  "evicted_mass", "last_evicted_qty"):
             setattr(self, k, float(d.get(k, 0.0)))
+        self.last_evicted_cid = int(d.get("last_evicted_cid", -1))
+        self._searched = set(int(c) for c in d.get("searched", []))
         self._burned_mark = np.array(
             d.get("burned_mark", np.zeros(self.C))).copy()
         self.pending = dict(d.get("pending", {}))

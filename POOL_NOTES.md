@@ -82,6 +82,89 @@ CPU only; no Vulkan/taichi anywhere. Default Sim and WorldConfig unchanged.
   experienced delta is nil.
 - Population is unaffected by the layer (alive 584-676, comparable to
   layer-off runs); heat damage is rare and local.
+ ## Honest log / what did not emerge
+
+- Fire is possible but not reliable: seed 2 had 270 paid heats, peak T 2.33
+  (above the ignition floor), yet zero ignitions -- heating without
+  applicable fuel/reaction in the hot cells does nothing, as designed. No
+  tuning was done to force it; ignition depends on which fuel cids the
+  reaction search found and where heat lands.
+- Lump tables saturate: lumps/cell hits the K=8 ceiling (scavenging fills
+  every slot; evictions then dissolve to stock continuously, see merged mass
+  80k-135k). The "big lumps stay big" ideal holds for seeded rock, but trash
+  inflow fragments the table into full small slots. A larger K or slower
+  scavenging would change this; left as measured.
+- Most `pool_learning_updates` come from expired (unrewarded) heats, not from
+  witnessed fire -- same outcome as the soil layer: support decays when the
+  experienced delta is nil.
+- Population is unaffected by the layer (alive 584-676, comparable to
+  layer-off runs); heat damage is rare and local.
 - Deviation from spec: `pool_ignitions` counts distinct cells ever ignited
   (not a separate ignition detector); `merged_mass` covers both neighbour
   moves and stock dissolution (both conserve mass; split not instrumented).
+
+## Round 2 (2026-10-28): lump-table saturation + unreliable fire
+
+### Diagnosis first (what the numbers said)
+- Saturation: every cell at K lumps, q50 ~0.1 qty, eviction churn 0.5-1.3M
+  events displacing only ~2-5k mass (avg evicted lump ~1e-4 qty). Inflow was
+  dust: the strided scavenger moved fixed 1.0/slot, and every trace compound
+  claimed its own slot. Share of mass in the largest lump ~0.002 (mass spread
+  over ~8k dust slots, not concentrated).
+- Fire: seed 2's 270 heats all landed in cells with no applicable reaction
+  (no counters existed to see it). Chemistry check (5000-trial search over
+  seed-2 seeded+food+bio cids): ZERO exothermic fuel+oxidiser reactions; best
+  dG=-0.15 is oxidiser+oxidiser (no fuel). Fire there is chemically
+  impossible, not a threshold problem. Seeds 1/3 barriers ~0.9-1.3, below the
+  1.6 ignition floor, so heating works where fuel exists. One paid heat is
+  +0.5 T (3.0/6.0), so a single spark alone (1.0->1.5) can never reach 1.6;
+  ignition needs repeated heating of one cell -- by design, not a bug.
+
+### Fixes (root causes, no threshold tuning; thresholds/barriers/dG unchanged)
+- Absorption now Arrhenius-rate: per tick, fraction (1-retention) of each
+  waste compound moves at `Ecology.weathering_retention(cid, T_cell)`
+  (stability-dependent, T-dependent). Strided fixed-amount flow deleted.
+- Dust floor: a compound not already tabled in a cell needs >=0.05 molecules
+  to claim a new slot (historic waste dust floor); coalescing is always
+  allowed. Mass left behind stays in waste -- still conserved.
+- Eviction picks lowest mass x (stability+0.05), reported via
+  `pool_evictions/pool_evicted_mass/pool_last_evicted_{cid,qty}`. No cross-cid
+  merging: that would invent a compound, so cid identity is kept (neighbour
+  move if same cid exists there, else mineralise to atoms).
+- Fire search widened (1200 trials, cap 16) + `_refresh_fire_search` probes
+  unseen hot-cell cids (bounded 6/tick) so trash/ash compounds become fuel
+  where the chemistry allows. Misses counted per cause:
+  `pool_heats_no_fuel`, `pool_fire_{no_fuel,no_oxidiser,below_barrier}`.
+- Heat affordance adds the learned K_CLASS burn benefit to believed energy
+  yield, so witnessed burns steer later heating toward that fuel cid.
+- Learning: expiry no longer writes memory -- `pool_learning_updates` counts
+  witnessed burns only; `pool_expired` counts dead heats. K stays a
+  PoolLayer-only parameter (WorldConfig untouched); tests cover K=8 and K=16.
+
+### Measured (3 seeds x 800 ticks x 1000 agents, 32x32, CPU)
+- Tests: 15 pool + 57 (sim/soil/matter/ledger/layers) = 72 passed, CPU only.
+- Saturation before -> after (K=8): lumps/cell 8.00 -> 3.17-3.50, cells-full
+  1.00 -> 0.00-0.01, q50 0.1 -> 2.2-6.3, qmax holds 15-32 (big lumps stay
+  big), evictions 0.5-1.3M -> 0-106, merged 80k-135k -> 0-3.8k. Drift <=
+  3.4e-7 everywhere; alive 572-698 (>=300 PASS).
+- K=8 vs K=16: seeds 1,2 bit-identical (tables never fill, K irrelevant);
+  seed 3 diverges only via rare capacity events (106 evictions at K=8, 0 at
+  K=16). Conclusion: K no longer matters once dust inflow is stopped.
+- Fire per paid heat: round1 12/301, 0/270, 10/160 -> now (K=8) 14/272
+  (0.05), 0/187 (0.00), 39/129 (0.30). Per-cause (K=8): no_fuel
+  136/1774/316, below_barrier 25/0/228, no_oxidiser 0/0/0 (atmospheric ox is
+  never missing; co-reactant shortfall never observed). Fuels known: 33 / 0 /
+  256 (refresh works where chemistry allows).
+- Learning witnessed vs expired (K=8): 13/130 (share 0.09), 0/101 (0.00),
+  16/47 (0.25). Expiry teaches nothing anymore; witnessed share is low
+  because most exploratory heats still miss (heats_no_fuel 195/187/82).
+
+### Stays unsolved, plainly
+- Seed 2 cannot burn: no exothermic fuel+oxidiser reaction exists in its
+  chemistry (verified, not search narrowness). Fixing it would mean lowering
+  the dG/barrier thresholds or inventing compounds -- both refused.
+- Heat targeting is still mostly exploratory: agents heat from noisy beliefs
+  + learned benefit, but 60-100% of paid heats land in fuel-free cells within
+  800 ticks; benefit steering is real (ign/heat up to 0.30) but slow.
+- `pool_fire_no_oxidiser` is structurally ~0 (infinite atmospheric reservoir);
+  it counts missing non-ox co-reactants, which never occurred.

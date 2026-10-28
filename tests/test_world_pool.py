@@ -245,3 +245,100 @@ def test_lump_stability_and_invalid_params():
         PoolLayer(sim, K=1)
     with pytest.raises(ValueError):
         PoolLayer(sim, exploration=2.0)
+
+
+def test_eviction_picks_lowest_mass_x_stability():
+    sim = small(n_agents=1)
+    layer = enable_pool(sim)
+    cell = 0
+    filler = []
+    for k in range(layer.K):
+        c2 = sim.chem.intern((k % sim.cfg.n_elements,
+                              (k + 1) % sim.cfg.n_elements), ((0, 1, 1),))
+        filler.append(c2)
+        layer.pool_cid[cell, k] = c2
+        layer.pool_qty[cell, k] = np.float32(2.0)
+    expect_victim = min(filler,
+                        key=lambda c: layer._evict_score(c, 2.0))
+    before = element_totals(sim, layer)
+    layer.put(cell, sim.food_cid, 1.0)
+    # eviction report: what was evicted
+    assert layer.evictions == 1
+    assert layer.last_evicted_cid == int(expect_victim)
+    assert layer.last_evicted_qty == pytest.approx(2.0)
+    assert layer.evicted_mass > 0
+    assert layer.merged_mass > 0
+    expect = before + np.bincount(
+        sim.chem.graph(sim.food_cid)[0],
+        minlength=sim.cfg.n_elements) * 1.0
+    np.testing.assert_allclose(element_totals(sim, layer), expect, rtol=1e-6)
+
+
+def test_fire_diagnosis_counters():
+    sim = small(n_agents=1)
+    layer = enable_pool(sim)
+    assert len(layer.fire_rxns) > 0
+    # hot cell with nothing in it: no-fuel cause
+    cell = 0
+    layer.pool_cid[cell] = -1
+    layer.pool_qty[cell] = 0.0
+    layer.T_cell[cell] = 4.0
+    layer._burn_cell(cell)
+    assert layer.fire_events == 0
+    assert layer.fire_no_fuel == 1
+    # hot cell with fuel but below every barrier: below-barrier cause
+    fuel = next(iter(layer.fire_rxns))
+    fcell = fuel_cell(layer, fuel)
+    assert fcell is not None
+    layer.T_cell[fcell] = 1.2  # below ignition_T floor
+    n0 = layer.fire_below_barrier
+    layer._burn_cell(fcell)
+    assert layer.fire_events == 0
+    assert layer.fire_below_barrier == n0 + 1
+    # heat paid in a fuel-free cell is diagnosed at heat time
+    sim.a["energy"][0] = 500.0
+    sim.a["x"][0], sim.a["y"][0] = cell % 4, cell // 4
+    h0 = layer.heats_no_fuel
+    assert layer.heat(0, 1.0) > 0
+    assert layer.heats_no_fuel == h0 + 1
+    m = layer.metrics()
+    for k in ("pool_fire_no_fuel", "pool_fire_no_oxidiser",
+              "pool_fire_below_barrier", "pool_heats_no_fuel",
+              "pool_evictions", "pool_evicted_mass",
+              "pool_last_evicted_cid", "pool_n_fuels"):
+        assert k in m
+
+
+def test_learning_only_witnessed_not_expiry():
+    sim = small(n_agents=1)
+    layer = enable_pool(sim)
+    # no fuel anywhere: nothing can burn, heats can only expire
+    layer.pool_cid[:] = -1
+    layer.pool_qty[:] = 0.0
+    layer.credit_horizon = 5
+    sim.a["energy"][0] = 500.0
+    assert layer.heat(0, 1.0) > 0
+    for _ in range(12):
+        sim.step()
+    assert layer.expired > 0
+    assert layer.learning_updates == 0  # expiry must not teach
+
+
+def test_pool_K_independent_of_config():
+    assert "pool" not in WorldConfig.__dataclass_fields__ \
+        and "K" not in WorldConfig.__dataclass_fields__
+    results = {}
+    for K in (8, 16):
+        sim = small(n_agents=2)
+        layer = enable_pool(sim, K=K)
+        assert layer.K == K
+        assert layer.pool_cid.shape == (layer.C, K)
+        before = element_totals(sim, layer)
+        for _ in range(30):
+            sim.step()
+        # ledger drift small and lumps/cell within the table size
+        assert abs(sim.ledger()["mass_drift"]) < 1e-4
+        m = layer.metrics()
+        assert m["pool_lumps_per_cell"] <= K + 1e-9
+        results[K] = (m["pool_lumps_per_cell"], layer.evictions)
+    assert results[8][0] > 0 and results[16][0] > 0
