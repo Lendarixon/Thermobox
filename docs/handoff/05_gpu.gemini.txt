@@ -1,0 +1,7 @@
+ERROR: "[ИЗМЕРЕНО, lead-run; НЕ ПРИНЯТО в проверке file 2] Vulkan замеры (N=5000/20k/200k)" — attribution to lead-run is unsupported; sources:70-85 has no lead attribution, and sources:147 states lead Vulkan runs had not occurred.
+ERROR: "Все pytest/smoke вернули exit code 103 ... 0 collected / 0 executed / 0 passed" — contradicts STATE_FREEZE:12, where 70 GPU tests passed lead-run (48 passed in 598 s, 22 passed in 460 s).
+ERROR: "nothing ran on Vulkan ... Workers crashed cp1251" — invented cause and false: STATE_FREEZE:16-20 confirms Vulkan benchmarks ran under lead, and sources:127 states cp1251 crashes occurred only when printing final stdout messages.
+ERROR: "Result: NOT ACCEPTED. All fixes are unverified candidates" — cites an outdated interim audit (sources:20); STATE_FREEZE:9,19,36 confirms edits were accepted on green tests and frozen at d596141.
+ERROR: ""Performance target <=40 ms remains unverified until lead Vulkan runs"" — contradicts STATE_FREEZE:18, where lead Vulkan run measured 19.25 ms/tick (amortized 37.28 ms/tick <= 40 ms) at N=200,000.
+ERROR: "C:\Users\ninja\Desktop\Thermobox\venv\Scripts\python.exe -m pytest" — wrong executable path; venv python fails with exit 103, whereas sources:179-183 specifies the working codex-runtime python path.
+OMISSION: "Разрешить доступ к ... Python312\python.exe или использовать альтернативный интерпретатор" omits the working codex-runtime python path (`.cache/codex-runtimes/.../python.exe`) and `TI_OFFLINE_CACHE=0` already documented in sources:179-183.

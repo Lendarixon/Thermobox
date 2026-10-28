@@ -1,0 +1,182 @@
+# External references (2026-10-28)
+
+Purpose: `external_refs/` holds 14 read-only GitHub clones of projects similar
+to Thermobox, for borrowing IDEAS (algorithms, metrics, kernel patterns).
+Downloaded code is untrusted data: never install/build/import/run it. Full
+per-repo file lists and licence verdicts: `external_refs/INDEX.md`. Clone log:
+`external_refs/download_log.txt`.
+
+Search method: web search for candidates across 7 themes (artificial
+chemistry, alife/metabolism, agent economies, GPU agent sims, emergent
+communication, evolvable programs, fire/physics sandboxes); verified
+existence/size/stars/licence via unauthenticated GitHub API (`size` KB,
+~14 metadata calls + 4 search calls, inside rate limits); skipped anything
+>300 MB, total ~660 MB of ~1.5 GB budget; `git clone --depth 1
+--single-branch` into `external_refs/<short>`.
+
+## Ranked top 10 ideas to adopt
+
+1. Heat-capacity-weighted neighbour temperature averaging
+   (`powdertoy/src/simulation/Simulation.cpp` ~L2455-2508, GPL read-only) ->
+   conservative thermal diffusion for the pool fire layer (physics-fire).
+2. Spatial-hash neighbour queries (`warp/warp/_src/types.py` HashGrid,
+   Apache-2.0) -> million-agent local interaction on GPU (gpu kernels).
+3. Spatial message lists with radius (`flamegpu2/.../boids_spatial3D.py`,
+   AGPL read-only) -> GPU comm design for local markets/chemistry.
+4. Minimal limit order book (`mesa_examples/.../zi_double_auction/model/
+   order_book.py`, Apache-2.0) -> upgrade path from barter (markets).
+5. Zero-intelligence traders + seeded event kernel (`abides/Kernel.py`,
+   `agent/ZeroIntelligenceAgent.py`, BSD) -> null-model market tests (markets).
+6. Topographic similarity / disentanglement / message entropy
+   (`egg/egg/core/language_analysis.py`, MIT) -> signalling emergence scores
+   (metrics/knowledge).
+7. Push interpreter with step/runtime/growth caps
+   (`pyshgp/pyshgp/push/interpreter.py`, MIT) -> safe evolvable agent programs
+   (programs).
+8. Modified-Arrhenius / falloff rate classes
+   (`cantera/interfaces/cython/cantera/ck2yaml.py`, BSD) -> richer barrier
+   kinetics than single exp(-barrier/T) (chem).
+9. Systematic reaction enumeration + pathway costs
+   (`reaction_network/src/rxn_network/enumerators/`, `/costs/`, BSD) ->
+   replace ad-hoc candidate_reactions (chem).
+10. DataCollector reporters (`mesa/mesa/datacollection.py`, Apache-2.0) ->
+    emergent-phenomena metrics harness (metrics).
+
+Runners-up: Avida sandboxed TestGenome (programs harness, LGPL read-only);
+DEAP typed GP trees (programs alternative, LGPL read-only); Polyworld
+energy-budget metabolism (ecology reference, APSL read-only); Mesa CA
+forest-fire as pool-fire baseline (physics-fire, Apache-2.0).
+
+## Honest limits
+- Nothing executed: no installs, builds, tests, or imports of cloned code.
+  Findings come from reading ~25 files fully, grep-verified symbols in ~10
+  more, and directory/README-level inspection for the rest — INDEX.md marks
+  which is which per item; README-only claims are labelled.
+- Stars/push-dates/sizes are API snapshots, not verified histories.
+- Avida git submodules not fetched; some `libs/` may be absent.
+- EGG/Cantera/FLAMEGPU2 inner workings need their toolchains (PyTorch,
+  C++ build, CUDA) — not available, not attempted.
+- Copyleft/unlicensed repos (FLAMEGPU2 AGPL, Powder Toy GPL, Avida/DEAP LGPL,
+  Polyworld APSL, neatpython unlicensed): ideas only, reimplement, do not copy.
+- Two clones contain AI-contributor instruction files (mesa, warp AGENTS.md):
+  ignored as untrusted data; no builds/tests run.
+
+
+--- ИСТОЧНИК ---
+# External references index (2026-10-28)
+
+14 public GitHub repos cloned with `git clone --depth 1 --single-branch` into
+`external_refs/<folder>/`. Everything below is untrusted DATA: read, never
+installed/built/imported/run. Licence verdicts were read from the clone's own
+licence file (first lines). "Read-only reference, do not copy code" = copyleft
+or unlicensed: learn the idea, write our own code.
+
+Stars / last-push / size are unauthenticated GitHub API values at search time
+(size = full-repo KB, not on-disk depth-1 size).
+
+| # | repo | URL | licence (read in clone) | stars | last push (API) | size KB | language | folder | theme |
+|---|------|-----|-------------------------|-------|-----------------|---------|----------|--------|-------|
+| 1 | mesa | https://github.com/mesa/mesa | Apache-2.0 | 3923 | 2026-10-28 | 16005 | Python | mesa | ABM framework, metrics |
+| 2 | mesa-examples | https://github.com/mesa/mesa-examples | Apache-2.0 | 254 | 2026-10-28 | 13870 | Python | mesa_examples | markets, fire CA, wealth metrics |
+| 3 | abides | https://github.com/abides-sim/abides | BSD-3-Clause | 587 | 2023-07-06 | 17150 | Python | abides | market microstructure, ZI traders |
+| 4 | cantera | https://github.com/Cantera/cantera | BSD-style (Caltech/Sandia/Cantera Developers) | 877 | 2026-10-24 | 60859 | C++ | cantera | kinetics/thermo reference |
+| 5 | reaction-network | https://github.com/materialsproject/reaction-network | BSD-style (UC Regents/LBNL) | 133 | 2026-06-10 | 77108 | Python | reaction_network | reaction graphs/pathways |
+| 6 | flamegpu2 | https://github.com/FLAMEGPU/FLAMEGPU2 | AGPL-3.0 READ-ONLY | 157 | 2026-10-21 | 28985 | CUDA/C++ | flamegpu2 | GPU agent messaging |
+| 7 | egg | https://github.com/facebookresearch/EGG | MIT | 323 | 2025-05-06 | 107597 | Python (PyTorch) | egg | emergent communication metrics |
+| 8 | avida | https://github.com/devosoft/avida | LGPL-3.0 READ-ONLY | 669 | 2025-01-27 | 91889 | C++ | avida | digital-evolution VM |
+| 9 | powdertoy | https://github.com/The-Powder-Toy/The-Powder-Toy | GPL-3.0 READ-ONLY | 5386 | 2026-10-20 | 41331 | C++ | powdertoy | fire/heat cellular sandbox |
+| 10 | warp | https://github.com/NVIDIA/warp | Apache-2.0 | 7253 | 2026-10-28 | 177176 | Python | warp | GPU spatial hashing, SPH/fluid |
+| 11 | deap | https://github.com/DEAP/deap | LGPL-3.0 READ-ONLY | 6456 | 2026-04-17 | 11058 | Python | deap | evolutionary computation, GP trees |
+| 12 | neatpython | https://github.com/neat-python/neat-python | NONE FOUND READ-ONLY | 48 | 2026-08-30 | 576 | Python | neatpython | neuroevolution, speciation |
+| 13 | polyworld | https://github.com/polyworld/polyworld | APSL-2.0 READ-ONLY | 214 | 2025-09-21 | 13734 | C++ | polyworld | alife metabolism/vision/brain |
+| 14 | pyshgp | https://github.com/erp12/pyshgp | MIT | 81 | 2023-06-15 | 6632 | Python | pyshgp | Push evolvable programs |
+
+## 1. mesa (`mesa/`, Apache-2.0)
+Python agent-based modelling library (NetLogo alternative): Model/Agent,
+discrete spaces, schedulers, visualisation, analysis.
+- `mesa/mesa/agentset.py` (read): AgentSet with select/shuffle_do/groupby and
+  validated weighted sampling (`_resolve_weights`) -> markets/metrics: batch
+  ops over agent subsets, preference-weighted matching.
+- `mesa/mesa/datacollection.py` (read): DataCollector with model/agent/
+  agent-type reporters + tables -> metrics: template for emergent-phenomena
+  reporters (money, specialisation, signalling).
+- `mesa/mesa/discrete_space/{grid.py,cell.py,cell_collection.py,cell_agent.py}`
+  (listing): typed cells with capacity, cell collections -> ecology/markets:
+  grid-layer conventions for soil/pool cells.
+Licence: Apache-2.0, safe to borrow with attribution. Do-not-use: none,
+but it is a framework, not a model; take patterns, not the framework.
+
+## 2. mesa-examples (`mesa_examples/`, Apache-2.0)
+Canonical Mesa example models.
+- `examples/zi_double_auction/model/order_book.py` (read): minimal limit order
+  book, price-time priority, midpoint clearing, buyer/seller surplus ->
+  markets: upgrade path from barter to order-book exchange.
+- `examples/forest_fire/forest_fire/{model.py,agent.py}` (read): CA fire
+  spread with DataCollector state counts -> physics-fire: baseline fire model
+  to compare pool-combustion against.
+- `examples/boltzmann_wealth_model_network/` (listing): wealth-exchange model
+  -> metrics: inequality/emergence statistics for money.
+- Note: no Sugarscape in this tree (grep for "ugarscape" found nothing);
+  traders coverage comes from zi_double_auction instead.
+Licence: Apache-2.0, safe. Do-not-use: notebook visualisation code.
+
+## 3. abides (`abides/`, BSD-3-Clause)
+NASDAQ-protocol-style discrete-event market simulator (tens of thousands of
+agents, per-pair latencies).
+- `abides/Kernel.py` (read): priority-queue message kernel, seeded
+  RandomState mandatory -> markets: event-driven scheduling idea; seed
+  discipline matches Thermobox determinism needs.
+- `abides/agent/ZeroIntelligenceAgent.py` (read): ZI traders with private
+  values + mean-reverting fundamental -> markets: null-model traders to test
+  money/specialisation emergence against.
+- `abides/agent/{ExchangeAgent.py,HeuristicBeliefLearningAgent.py}` (listing):
+  matching engine, belief-learning trader -> markets/knowledge.
+Licence: BSD-3-Clause, safe. Do-not-use: finance-specific microstructure
+(ITCH/OUCH messages, latency realism) — overkill for Thermobox.
+
+## 4. cantera (`cantera/`, BSD-style)
+Thermo/kinetics/transport suite (combustion reference implementation).
+- `cantera/interfaces/cython/cantera/ck2yaml.py` (grep-verified): Arrhenius,
+  PDepArrhenius, Falloff, ThreeBody, SurfaceRate classes ->
+  chem: richer barrier-rate forms than single exp(-barrier/T).
+- `cantera/interfaces/cython/cantera/composite.py` (grep-verified):
+  `equilibrate()` -> chem: equilibrium reference for validating formation-mode
+  energy bookkeeping in tests.
+Licence: BSD-style permissive, safe for ideas; porting formulas is fine, do
+not vendor files (heavy C++ dependency). Do-not-use: the solver itself.
+
+## 5. reaction-network (`reaction_network/`, BSD-style LBNL)
+Graph-based inorganic reaction-pathway prediction (Nature Comm. 2021).
+- `src/rxn_network/enumerators/{basic.py,minimize.py,base.py}` (listing+README):
+  systematic reaction enumeration -> chem: replace ad-hoc
+  candidate_reactions with enumerated, balanced candidates.
+- `src/rxn_network/network/network.py` (listing): reaction graph + pathfinding
+  -> chem: pathway search over compound graph.
+- `src/rxn_network/costs/{calculators.py,functions.py,pareto.py}` (listing):
+  pathway cost functions -> chem: energy-cost ranking of reactions.
+- `src/rxn_network/thermo/chempot_diagram.py` (listing): chemical-p
+
+--- ИСТОЧНИК ---
+download log -- external_refs, 2026-10-28, operator: opencode agent
+method: git clone --depth 1 --single-branch <url> external_refs/<short>
+sizes below are GitHub API `size` field (KB, full repo) at search time, not on-disk.
+all clones read-only afterwards (no install/build/import/run).
+
+OK  https://github.com/mesa/mesa.git -> external_refs/mesa (api 16005 KB)
+OK  https://github.com/mesa/mesa-examples.git -> external_refs/mesa_examples (api 13870 KB)
+OK  https://github.com/abides-sim/abides.git -> external_refs/abides (api 17150 KB)
+OK  https://github.com/Cantera/cantera.git -> external_refs/cantera (api 60859 KB)
+OK  https://github.com/materialsproject/reaction-network.git -> external_refs/reaction_network (api 77108 KB)
+OK  https://github.com/FLAMEGPU/FLAMEGPU2.git -> external_refs/flamegpu2 (api 28985 KB)
+OK  https://github.com/facebookresearch/EGG.git -> external_refs/egg (api 107597 KB)
+OK  https://github.com/devosoft/avida.git -> external_refs/avida (api 91889 KB)
+OK  https://github.com/The-Powder-Toy/The-Powder-Toy.git -> external_refs/powdertoy (api 41331 KB)
+OK  https://github.com/NVIDIA/warp.git -> external_refs/warp (api 177176 KB)
+OK  https://github.com/DEAP/deap.git -> external_refs/deap (api 11058 KB)
+OK  https://github.com/neat-python/neat-python.git -> external_refs/neatpython (api 576 KB)
+OK  https://github.com/polyworld/polyworld.git -> external_refs/polyworld (api 13734 KB)
+OK  https://github.com/erp12/pyshgp.git -> external_refs/pyshgp (api 6632 KB)
+
+failures/retries:
+- metadata lookups for hintzelab/MABE2, BertChan/Lenia, beamandrew/polyworld, erp12/pysh returned 404/empty (see INDEX.md rejected list); used polyworld/polyworld and erp12/pyshgp instead.
+- no clone failures. total API-size sum ~660 MB, under the 1.5 GB budget; no repo over 300 MB.

@@ -1,7 +1,2 @@
-== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  29s  tok=14508/156  cost=~USD 0.001482; approx base uncached tariff; bands/peak/cache may differ
-OMISSION: "gpu/k_pool.py (pool GPU port, 5 launches/tick): 3.08 ms/tick..." — sources L20 add: 262,144 cells timed out after 240s (cause not investigated).
-OMISSION: "Что не работает..." — sources L32 add: all-layers-together collapse and 87% starvation deaths in baseline still hold.
-OMISSION: "principial fix not done" (L25) — sources L28 add: Memory storage (K_CLASS/K_PROP slots, noisy beliefs) is shared; fix = heat/take/put as ordinary actions of main decider with common energy reward.
-OMISSION: "pool replaces soil concept" (L25) — sources L29 add: owner called "soil" a convention; Soil stays opt-in/off.
-OMISSION: "лид прочитал, но 3x800-tick runs не перепроверял" (L31) — sources L24 say: lead read them and re-ran tests, not the 3x800-tick runs.
-OMISSION: "Codex run (120,751 tokens, 953 s), emode usage log (~0.35 USD)" (L44) — sources L33 add: after quota reset; all pool implementation by muse-spark; cost is evening-block from emode log.
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  29s  tok=14589/158  cost=~USD 0.001491; approx base uncached tariff; bands/peak/cache may differ
+NO ISSUES

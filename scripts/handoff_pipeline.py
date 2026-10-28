@@ -92,6 +92,10 @@ SECTIONS = {
         title="Слой MatterPool: куски вещества, мусор, огонь, формационная термодинамика",
         src=lambda: [read("docs/STATE_FREEZE.md", r"^## MatterPool", r"^## Not done", 6000), read("POOL_NOTES.md", limit=6500), read("POOL_OPTIONS.md", r"^## Recommendation", None, 4000), read("POOL_GPU_NOTES.md", limit=3000)],
         ask="Опиши слой MatterPool: идея владельца, устройство, три этапа (обмен партнёрами, формационная термодинамика, честное восприятие), порт на GPU, что измерено и кем (лид или работник), что не получилось, и отдельным пунктом оговорку о согласованности обучения."),
+    "12_external_refs": dict(
+        title="Внешние открытые проекты (external_refs): что взять",
+        src=lambda: [read("docs/EXTERNAL_REFS.md", limit=6500), read("external_refs/INDEX.md", limit=9000), read("external_refs/download_log.txt", limit=2500)],
+        ask="Опиши папку external_refs: зачем она, как искали и скачивали (по логу), какие 14 репозиториев, их лицензии (какие можно только читать), топ идей для заимствования с указанием модуля Thermobox, честные ограничения (ничего не запускалось, часть выводов только по README)."),
     "11_freeze_state": dict(
         title="Состояние на точке заморозки",
         src=lambda: [read("docs/STATE_FREEZE.md", limit=9000)],

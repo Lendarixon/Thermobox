@@ -1,0 +1,23 @@
+download log -- external_refs, 2026-10-28, operator: opencode agent
+method: git clone --depth 1 --single-branch <url> external_refs/<short>
+sizes below are GitHub API `size` field (KB, full repo) at search time, not on-disk.
+all clones read-only afterwards (no install/build/import/run).
+
+OK  https://github.com/mesa/mesa.git -> external_refs/mesa (api 16005 KB)
+OK  https://github.com/mesa/mesa-examples.git -> external_refs/mesa_examples (api 13870 KB)
+OK  https://github.com/abides-sim/abides.git -> external_refs/abides (api 17150 KB)
+OK  https://github.com/Cantera/cantera.git -> external_refs/cantera (api 60859 KB)
+OK  https://github.com/materialsproject/reaction-network.git -> external_refs/reaction_network (api 77108 KB)
+OK  https://github.com/FLAMEGPU/FLAMEGPU2.git -> external_refs/flamegpu2 (api 28985 KB)
+OK  https://github.com/facebookresearch/EGG.git -> external_refs/egg (api 107597 KB)
+OK  https://github.com/devosoft/avida.git -> external_refs/avida (api 91889 KB)
+OK  https://github.com/The-Powder-Toy/The-Powder-Toy.git -> external_refs/powdertoy (api 41331 KB)
+OK  https://github.com/NVIDIA/warp.git -> external_refs/warp (api 177176 KB)
+OK  https://github.com/DEAP/deap.git -> external_refs/deap (api 11058 KB)
+OK  https://github.com/neat-python/neat-python.git -> external_refs/neatpython (api 576 KB)
+OK  https://github.com/polyworld/polyworld.git -> external_refs/polyworld (api 13734 KB)
+OK  https://github.com/erp12/pyshgp.git -> external_refs/pyshgp (api 6632 KB)
+
+failures/retries:
+- metadata lookups for hintzelab/MABE2, BertChan/Lenia, beamandrew/polyworld, erp12/pysh returned 404/empty (see INDEX.md rejected list); used polyworld/polyworld and erp12/pyshgp instead.
+- no clone failures. total API-size sum ~660 MB, under the 1.5 GB budget; no repo over 300 MB.

@@ -8,3 +8,7 @@ reports/*_tmp*/
 reports/*_tmp/
 ui/.test-tmp-*/
 .numba_cache/
+
+# cloned third-party repos (data only); keep index and log
+external_refs/*/
+

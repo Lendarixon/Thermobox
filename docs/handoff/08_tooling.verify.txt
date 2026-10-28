@@ -1,8 +1,4 @@
-== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  29s  tok=15326/152  cost=~USD 0.001563; approx base uncached tariff; bands/peak/cache may differ
-ERROR: «Ввод 6,0 млн / выход 1,1 млн токенов на задачу» — источники: «Через emode за сегодня: 41 вызов… вход 6,0 млн, выход 1,1 млн» всего, не на задачу (`08_tooling.sources.txt:6`).
-ERROR: «147 — balance (02:25), 158 — perf (03:03)» — источники: 147 = «sim done», 158 = «balance accepted»; perf accepted 166 (`08_tooling.sources.txt:61-64`).
-ERROR: «Gemini только для длинного чтения, документации, сводок» — источники добавляют: «и нетривиального кода, который локальные модели не потянули» + «Gemini только для того, что нельзя дёшево сделать иначе: нетривиальный код с тестами» (`08_tooling.sources.txt:28,41`).
-OMISSION: пропущено дублирование: «channels три раза, четыре карточки интеграции дважды, 3 из 4 retry на flash-low по 900с» (`08_tooling.sources.txt:15`).
-OMISSION: пропущены «7 задач дополнительные тесты (~1,3 млн входных): дефектов 0» (`08_tooling.sources.txt:16`).
-OMISSION: пропущена причина параллелизма: «по 5-8 агентов, V3/V4/V6/V7 до эксперимента-ворот V5; GPU-ядра под старую механику» (`08_tooling.sources.txt:14`).
-OMISSION: пропущено «выключатель emode дважды блокировал Gemini на 20-45 минут» и правило «при блокировке ждать, а не переключаться» (`08_tooling.sources.txt:8,31`).
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  25s  tok=7169/157  cost=~USD 0.000748; approx base uncached tariff; bands/peak/cache may differ
+ERROR "08_tooling.md:10 `agy_run.py`/`agy`: 41 вызов Gemini через emode" — источники разделяют: 41 через emode, а 37 напрямую через `agy`, причём `agy_run.py` — только прямой вызов (08_tooling.sources.txt:6,9,35,42).
+ERROR "08_tooling.md:9 `crowd_qwen3_4b` — только sort/gini/freelist в `scripts/audit_gemini.py`" — факты толпы в excerpt usage_log, а не аудита (08_tooling.sources.txt:100 против :6-:11); та же строка :100 фиксирует online_stats 0/24 и каскад, что отчёт опускает.
+OMISSION "08_tooling.md Что работает" опускает важное из 08_tooling.sources.txt:23 — слои мира (80→1866 живых), GPU-ядра G1-G6 (Vulkan-смоуки), физ-модули (309 тестов), liar-журнал, истории.

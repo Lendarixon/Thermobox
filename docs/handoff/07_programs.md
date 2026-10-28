@@ -1,4 +1,4 @@
-<!-- v2: rewritten by local qwen36 after muse-spark fact-check (see 07_programs.verify1.txt); mechanical check: 2 unverified numbers, 0 unverified paths; re-verify: 07_programs.verify.txt -->
+<!-- v3: corrected by muse-spark after fact-check; verify again -->
 # Агенты-программы (эксперимент)
 
 ## Что это
@@ -11,11 +11,11 @@
 - Доля агентов с инструкцией EAT в финальных программах: 100.0% или 99.3% (стр. 2, столбец Final EAT Share).
 - Средняя энергия агентов на 20-м поколении: измерена для каждого сценария (от 106.0 до 145.4, стр. 2, столбец Mean Energy (Gen 20)).
 - Декомпиляция топ-программ: хэши предоставлены для 9 доминантных программ (стр. 2, столбец Top Program Hash). Декомпиляции приведены только для 6 программ (A1-A3, B1-B3, стр. 3 :61-:178), C1-C3 отсутствуют.
-- Кривые выживания: зафиксированы первые 10 поколений для A1: `[66, 150, 150, 150, 150, 150, 150, 150, 150, 150...]` (стр. 3 :100). Данные для B1 и C1 в источниках обрываются на `[60, 150,` (стр. 3 :200).
+- Кривые выживания: зафиксированы первые 10 поколений для A1: `[66, 150, 150, 150, 150, 150, 150, 150, 150, 150...]` (стр. 3 :58). B1 полна: `[29, 150, 150, 150, 150, 150, 150, 150, 150, 150...]` (`07_programs.sources.txt:129`). Только C1 (Seed 1) в источниках обрывается на 10 поколении (`[60, 150,` на стр. 3 :200).
 
 ## Что не работает или не проверено и почему
 ГИПОТЕЗА/НЕ ПРОВЕРЕНО:
-- Интеграция с симуляцией: не указано в источниках (в карточках указано "NO sim integration yet").
+- Интеграция: чистые модули без интеграции в `Sim` (по карточкам NO sim integration yet), но V5 toy world интегрирует VM+evolve (move, take/eat/rest, death/repro) плюс полный отчёт; интеграция программ в основной `Sim` не сделана.
 - Кривая выживания Condition C Seed 1: данные обрываются на 10 поколении (`[60, 150,`), полный набор за 20 поколений не указан в источниках.
 - Когнитивные ограничения: модуль `thermobox/programs/cognition.py` описан в V6, но измерения `budget`, `sensor_noise`, `corruption_p` в эксперименте не приведены; результаты тестов `tests/test_programs_cognition.py` не указаны в отчете.
 - Причина эволюции `foraging`: в отчете упоминается пример вердикта 'foraging emerged only with gradient sensor', но конкретные данные, доказывающие это для всех условий, не приведены; выживание зафиксировано, механизм не измерен.
@@ -32,7 +32,7 @@
 - Проверить воспроизводимость хэшей `90f45fe7219f9421`, `5ac5ab740d61082a`, `6534363e06c32a02` при смене seed 2/3.
 
 ## Как проверить (команды/файлы из источников)
-- Запуск: `python scripts/program_toy_world.py` (venv: `C:\Users\ninja\Desktop\Thermobox\venv\Scripts\python.exe`, env: `PYTHONPATH=repo root`).
+- Запуск: `python scripts/program_toy_world.py` (venv: `C:\Users\ninja\Desktop\Thermobox\venv\Scripts\python.exe`, env: `PYTHONPATH=repo root`, `NUMBA_CACHE_DIR=repo .numba_cache`).
 - Источники данных: `reports/program_toy_<date>.md`, таблица в разделе 2, декомпиляции в разделах 3(A..C).
 - Код: `thermobox/programs/vm.py`, `thermobox/programs/evolve.py`, `thermobox/programs/seeds.py`, `thermobox/programs/metrics.py`, `thermobox/programs/cognition.py`, `scripts/program_toy_world.py`.
 - Тесты: `tests/test_programs_vm.py`, `tests/test_programs_evolve.py`, `tests/test_programs_seeds.py`, `tests/test_programs_metrics.py`, `tests/test_programs_toy.py`, `tests/test_programs_cognition.py`.

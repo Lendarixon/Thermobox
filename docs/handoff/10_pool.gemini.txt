@@ -1,0 +1,8 @@
+ERROR: "Обмен партнёрами НЕ внедрён: generic exchange — лишь Codex-сниппет" — STATE_FREEZE (lines 8, 13) confirms generic exchange and `chem_contact.py` were implemented in commit `01eedcd` (Stage A) and pass `test_chem_contact`.
+ERROR: "GPU-порт (`gpu/k_pool.py`, Taichi CPU backend; No Vulkan executed)" — STATE_FREEZE (line 20) documents lead-run Vulkan execution of `gpu/k_pool.py` on RX 9070 XT (3.08 ms/tick at 16k cells, 11.45 ms/tick at 65k cells).
+ERROR: Under Stage 2: "Отдельно прогоны слоя ON (3 seeds, 800 ticks...): ... Gates (alive>=300, drift<=1e-4): PASS" — falsely attributes pre-Stage B legacy runs (sources:70–77) to formation mode; in formation mode seeds 1 & 3 died within 40 ticks (STATE_FREEZE:26, 32).
+ERROR: "[ИЗМЕРЕНО] Raising K не решит A/B" — sources (line 100) present this as architectural reasoning/recommendation, not a measured result.
+ERROR: "[ИЗМЕРЕНО] Package 1 не решает composition-dependent C и не гарантирует single-spark ignition" — sources (line 102) state Package 1 "does not claim to solve...", presenting an explicit scope disclaimer as a measurement.
+ERROR: "most updates from expired (not witnessed) fire" — sources (line 92) state updates come from expired (unrewarded) heats, not expired fire.
+OMISSION: Quoting "`gpu/k_pool.py`" deviations, the report omits that the GPU port is not wired to formation mode or sensing, and that 262,144 cells timed out after 240 s on Vulkan (STATE_FREEZE:20).
+OMISSION: Quoting "`tests/test_world_pool.py` 11 passed... 57 passed", the report omits the verified Stage A/B/C test suites (`test_chem_contact`, `test_pool_thermodynamics`, `test_pool_sensing`), totaling 124 passed (STATE_FREEZE:13).
