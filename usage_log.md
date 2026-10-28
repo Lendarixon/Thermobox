@@ -34,3 +34,5 @@
 11:30 | integration: layers wired in sim.py (integrator patch applied), 6 layers applied; flag runs started (seed1,2000t)
 11:50 | agy direct (not via emode, circuit breaker bypass per owner) gemini-3.8-flash-high x3: tune_mod, layers_tests, ui_layers | started
 11:55 | agy direct flash-high x2: tune_info, tune_matter started
+12:00 | agy direct headless cannot run shell (permission auto-denied; only --dangerously-skip-permissions works) -> 5 jobs produced nothing; waiting owner decision / emode circuit reopens 12:21
+11:56 | agy direct --dangerously-skip-permissions (owner approved) flash-high x5: tune_mod layers_tests ui_layers tune_info tune_matter

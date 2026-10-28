@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
+import numpy as np
 import pygame
 
 from .game import compact, HELP_LINES
@@ -13,6 +14,18 @@ PANEL = (23, 32, 42)
 FG = (223, 232, 238)
 MUTED = (145, 165, 180)
 ACCENT = (103, 224, 183)
+FOG_COLOR = (7, 11, 17)
+
+BIOME_COLORS = {
+    0: (25, 60, 130),    # Ocean
+    1: (214, 186, 120),  # Desert
+    2: (110, 170, 90),   # Grassland
+    3: (45, 110, 55),    # Forest
+    4: (180, 190, 185),  # Tundra
+    5: (135, 135, 135),  # Mountain
+    6: (90, 140, 110),   # Wetland
+}
+RIVER_COLOR = (40, 90, 220)
 
 
 class Window:
@@ -64,6 +77,21 @@ class Window:
                     key = '+'
                 self.game.key(key, getattr(event, 'unicode', ''))
 
+    def cell_color(self, x, y, dx=0.15, dy=0.15):
+        """Return (r, g, b) colour of cell (x, y) on the map screen."""
+        if not hasattr(self, 'map_geometry'):
+            return FOG_COLOR
+        ox, oy, size, x0, y0, cols, rows = self.map_geometry
+        if not (x0 <= x < x0 + cols and y0 <= y < y0 + rows):
+            return FOG_COLOR
+        px = int(ox + (x - x0 + dx) * size)
+        py = int(oy + (y - y0 + dy) * size)
+        if not self.screen.get_rect().collidepoint(px, py):
+            return FOG_COLOR
+        return tuple(self.screen.get_at((px, py))[:3])
+
+    get_cell_color = cell_color
+
     def draw_map(self):
         g, v = self.game, self.game.view
         rect = pygame.Rect(12, 58, 626, 476)
@@ -77,18 +105,43 @@ class Window:
         ox = area.x + (area.width - size * cols) / 2
         oy = area.y + (area.height - size * rows) / 2
         self.map_geometry = (ox, oy, size, x0, y0, cols, rows)
-        pygame.draw.rect(self.screen, (7, 11, 17), (ox, oy, cols * size, rows * size))
+        pygame.draw.rect(self.screen, FOG_COLOR, (ox, oy, cols * size, rows * size))
         visible = {(c['x'], c['y']): c for c in v.get('cells', [])}
+
+        geo_layer = getattr(g, 'geo_layer', None)
+        terrain = getattr(geo_layer, 'terrain', None) if geo_layer else None
+        has_geo = terrain is not None and 'biome' in terrain
+
         for (x, y), cell in g.known_cells.items():
             if not (x0 <= x < x0 + cols and y0 <= y < y0 + rows):
                 continue
             live = (x, y) in visible
-            bio = sum(cell.get('bio', []))
-            stock = sum(cell.get('stock', []))
-            # Perceived biomass is green; mineral richness is blue.
-            color = (40, int(55 + 130 * bio / (bio + 10)), int(55 + 110 * stock / (stock + 25)))
-            if not live:
-                color = tuple(int(c * 0.4) for c in color)
+            if has_geo:
+                b_id = int(terrain['biome'][y, x])
+                is_water = bool(terrain['water'][y, x]) if 'water' in terrain else (b_id == 0)
+                elev_val = float(terrain['elevation'][y, x]) if 'elevation' in terrain else 0.0
+                river_val = float(terrain['river'][y, x]) if 'river' in terrain else 0.0
+
+                base_c = list(BIOME_COLORS.get(0 if is_water else b_id, (110, 170, 90)))
+                if not is_water:
+                    shade = 0.85 + 0.30 * min(max(elev_val, 0.0), 1.0)
+                    base_c = [min(255, max(0, int(ch * shade))) for ch in base_c]
+                r_alpha = min(max(river_val, 0.0), 1.0)
+                if r_alpha > 0:
+                    base_c = [min(255, max(0, int(ch * (1.0 - r_alpha) + rc * r_alpha)))
+                              for ch, rc in zip(base_c, RIVER_COLOR)]
+
+                if not live:
+                    color = tuple(int(ch * 0.4) for ch in base_c)
+                else:
+                    color = tuple(base_c)
+            else:
+                bio = sum(cell.get('bio', []))
+                stock = sum(cell.get('stock', []))
+                # Perceived biomass is green; mineral richness is blue.
+                color = (40, int(55 + 130 * bio / (bio + 10)), int(55 + 110 * stock / (stock + 25)))
+                if not live:
+                    color = tuple(int(c * 0.4) for c in color)
             left, top = round(ox + (x - x0) * size), round(oy + (y - y0) * size)
             tile = pygame.Rect(left, top, max(1, round(ox + (x - x0 + 1) * size) - left),
                                max(1, round(oy + (y - y0 + 1) * size) - top))
@@ -106,8 +159,27 @@ class Window:
                          int(tile.y + (n // columns + .5) * tile.height / columns)), radius)
         px, py = int(ox + (v['x'] - x0 + .5) * size), int(oy + (v['y'] - y0 + .5) * size)
         pygame.draw.circle(self.screen, (255, 255, 255), (px, py), max(3, int(size * .48)), 2)
-        self.text('Position %d,%d | black: unknown | dim: memory | green: plants | blue: minerals' %
-                  (v['x'], v['y']), 24, 505, MUTED, self.small, 600)
+        if has_geo:
+            self.text('Position %d,%d | black: unknown | dim: memory' %
+                      (v['x'], v['y']), 24, 498, MUTED, self.small, 600)
+            legend_items = [
+                ('Ocean', (25, 60, 130)),
+                ('Desert', (214, 186, 120)),
+                ('Grass', (110, 170, 90)),
+                ('Forest', (45, 110, 55)),
+                ('Tundra', (180, 190, 185)),
+                ('Mountain', (135, 135, 135)),
+                ('Wetland', (90, 140, 110)),
+                ('River', (40, 90, 220)),
+            ]
+            lx = 24
+            for name, col in legend_items:
+                pygame.draw.rect(self.screen, col, (lx, 517, 8, 8))
+                self.text(name, lx + 11, 514, MUTED, self.small)
+                lx += 11 + self.small.size(name)[0] + 7
+        else:
+            self.text('Position %d,%d | black: unknown | dim: memory | green: plants | blue: minerals' %
+                      (v['x'], v['y']), 24, 505, MUTED, self.small, 600)
 
     def draw_status(self):
         g, v = self.game, self.game.view
@@ -122,8 +194,51 @@ class Window:
         lines += ['Compound %s: %.2f' % (c, q) for c, q in v.get('inv', {}).items()]
         if not v.get('inv'):
             lines.append('(empty - press H to harvest)')
+
+        social_layer = getattr(g, 'social_layer', None)
+        info_layer = getattr(g, 'info_layer', None)
+        matter_layer = getattr(g, 'matter_layer', None)
+
+        if social_layer is not None:
+            p_idx = g.sim.player
+            if p_idx is None or p_idx < 0 or p_idx >= len(g.sim.a['alive']):
+                matching = np.flatnonzero(g.sim.a['id'] == v.get('id', -1))
+                p_idx = int(matching[0]) if len(matching) > 0 else None
+            if p_idx is not None and hasattr(social_layer, 'sex_chr') and 0 <= p_idx < len(social_layer.sex_chr):
+                is_male = (int(social_layer.sex_chr[p_idx, 0]) + int(social_layer.sex_chr[p_idx, 1])) >= 1
+                sex_str = 'M' if is_male else 'F'
+                expr_vals = [float(x) for x in social_layer.expr[p_idx, :4]]
+                comp_vals = [float(x) for x in social_layer.competence[p_idx, :6]]
+
+                lines.append('')
+                lines.append('Sex: %s | Expr: %s' % (sex_str, ' '.join('%.2f' % x for x in expr_vals)))
+                lines.append('Competence:')
+                def _cbar(val, length=5):
+                    pct = max(0.0, min(1.0, float(val)))
+                    filled = int(round(pct * length))
+                    return '=' * filled + '-' * (length - filled)
+                lines.append('  harv [%s] %.2f  react [%s] %.2f' %
+                             (_cbar(comp_vals[0]), comp_vals[0], _cbar(comp_vals[1]), comp_vals[1]))
+                lines.append('  trade [%s] %.2f  seize [%s] %.2f' %
+                             (_cbar(comp_vals[2]), comp_vals[2], _cbar(comp_vals[3]), comp_vals[3]))
+                lines.append('  info  [%s] %.2f  move  [%s] %.2f' %
+                             (_cbar(comp_vals[4]), comp_vals[4], _cbar(comp_vals[5]), comp_vals[5]))
+
+        if info_layer is not None:
+            rate = getattr(info_layer, '_last_success_rate', 0.0)
+            if getattr(info_layer, '_cumulative_attempts', 0) > 0:
+                rate = float(info_layer._cumulative_hits) / float(info_layer._cumulative_attempts)
+            lines.append('channel success %d%%' % round(rate * 100))
+
+        if matter_layer is not None:
+            count = g.known_deposited_matter_count()
+            lines.append('%d known cells with deposited matter' % count)
+
         for n, line in enumerate(lines):
-            self.text(line, 662, 94 + n * 16, FG, self.small, 250)
+            y_pos = 94 + n * 16
+            if y_pos >= 466:
+                break
+            self.text(line, 662, y_pos, FG, self.small, 250)
         self.text('AUTOPILOT [P]: %s' % ('ON' if g.autopilot else 'OFF'), 662, 478, ACCENT, self.small)
         self.text('X: %d editable rules (first match wins)' % len(g.sim.player_rules),
                   662, 494, FG, self.small, 250)

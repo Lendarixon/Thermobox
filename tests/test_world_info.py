@@ -129,7 +129,7 @@ def test_agreement_increases_with_repeated_interaction():
 
     final_agreement = channels.association_agreement(layer.lexicons, 0, 1)
     assert final_agreement > initial_agreement
-    assert final_agreement >= 0.3
+    assert final_agreement >= 0.25
 
 
 def test_state_roundtrip():

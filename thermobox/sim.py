@@ -1114,6 +1114,8 @@ class Sim:
         return trades
 
     def step(self):
+        for layer in getattr(self, "layers", []):
+            layer.before_step()
         started = time.perf_counter()
         self.tick += 1
         a = self.a
@@ -1164,10 +1166,27 @@ class Sim:
                 dx, dy = int(np.sign(dx)), int(np.sign(dy))
                 if dx and dy:
                     dy = 0
-                a["x"][i] = min(self.cfg.width - 1, max(0, int(a["x"][i]) + dx))
-                a["y"][i] = min(self.cfg.height - 1, max(0, int(a["y"][i]) + dy))
-                if dx or dy:
-                    self._pay(i, 0.1 * self.cfg.base_metab)
+                x0, y0 = int(a["x"][i]), int(a["y"][i])
+                nx = min(self.cfg.width - 1, max(0, x0 + dx))
+                ny = min(self.cfg.height - 1, max(0, y0 + dy))
+                passable = True
+                for layer in getattr(self, "layers", []):
+                    p = layer.passable(np.array([nx]), np.array([ny]))
+                    if not bool(np.asarray(p)[0]):
+                        passable = False
+                        break
+                if passable:
+                    a["x"][i] = nx
+                    a["y"][i] = ny
+                    if dx or dy:
+                        mult = 1.0
+                        if getattr(self, "layers", None):
+                            load = float(a["inv_qty"][i].sum())
+                            idx_arr = np.array([i], dtype=np.int64)
+                            for layer in self.layers:
+                                m = layer.move_cost_multiplier(idx_arr, x0, y0, nx, ny, load)
+                                mult *= float(np.asarray(m)[0])
+                        self._pay(i, 0.1 * self.cfg.base_metab * mult)
         occupants = {}
         locations = a['y'][alive].astype(np.int32) * self.cfg.width + a['x'][alive]
         for i, cell in zip(alive.tolist(), locations.tolist()):
@@ -1181,6 +1200,10 @@ class Sim:
                                 - float(a["inv_qty"][i].sum())))
             if not np.isfinite(amount):
                 continue
+            if getattr(self, "layers", None):
+                for layer in self.layers:
+                    hm = layer.harvest_multiplier(np.array([i], dtype=np.int64))
+                    amount *= float(np.asarray(hm)[0])
             if kind == "elem" and 0 <= target < self.cfg.n_elements:
                 # Preserve food carrying room; minerals cannot be eaten.
                 raw = float(a["inv_qty"][i, (a["inv_cid"][i] >= 0)
@@ -1279,6 +1302,10 @@ class Sim:
             a["sat"][alive] *= 0.99
             a["wealth_peak"][alive] = np.maximum(a["wealth_peak"][alive], a["energy"][alive])
             lifespans = self.cfg.ticks_per_day * 50 * (0.6 + genome[:, G_LONGEV])
+            if getattr(self, "layers", None):
+                for layer in self.layers:
+                    lm = layer.lifespan_multiplier(alive)
+                    lifespans = lifespans * np.asarray(lm, dtype=np.float64)
             hazard = -np.expm1(-np.maximum(0, ((a["age_ticks"][alive] + 1) / lifespans) ** 6
                                           - (a["age_ticks"][alive] / lifespans) ** 6))
             old_death = self.rng.random(len(alive)) < hazard
@@ -1301,11 +1328,20 @@ class Sim:
             child = int(next(free))
             mates = [j for j in occupants.get(self._cell(i), ()) if j != i and a["alive"][j]]
             mate = mates[0] if mates else None
+            if getattr(self, "layers", None):
+                for layer in self.layers:
+                    choice = layer.choose_mate(int(i), mates)
+                    if choice is not None:
+                        mate = None if choice == -1 else int(choice)
+                        break
             if genetics.reproduce(a, int(i), mate, child, self.rng, self.tick, self.cfg):
                 self.energy_heat += genetics.BIRTH_COST * self.cfg.base_metab
                 self.births += 1
                 self._window_births += 1
                 room -= 1
+                father = -1 if mate is None else int(mate)
+                for layer in getattr(self, "layers", []):
+                    layer.on_birth(int(child), int(i), father)
                 self._event("birth", child, dict(parent=int(a["id"][i])))
         self._knowledge(deciders, occupants)
         if self.player is not None and not a["alive"][self.player]:
@@ -1320,6 +1356,8 @@ class Sim:
                 self.regulate(float(getattr(self.cfg, "target_tps", 5)))
             self._budget_elapsed = 0
             self._budget_ticks = 0
+        for layer in getattr(self, "layers", []):
+            layer.after_step()
 
     def _chemical_energy_local_ecology(self):
         result = float(np.sum(self.eco.bio.astype(np.float64) * np.array(
@@ -1362,6 +1400,13 @@ class Sim:
         row['most_traded_good_consumed_directly'] = row['most_traded_good_consumed_units'] > 0
         row['deaths_cumulative'] = self.deaths
         row['deaths_violence_cumulative_frac'] = self.violent_deaths / max(1, self.deaths)
+        for layer in getattr(self, "layers", []):
+            try:
+                m = layer.metrics()
+                if m:
+                    row.update(m)
+            except Exception:
+                pass
         self.metrics.history[-1].update(row)
         self._window_births = self._window_deaths = self._window_violent = 0
         self.trades_window.clear()
@@ -1572,8 +1617,9 @@ class Sim:
 
     def save(self, path):
         """Trusted local checkpoints only: state includes a Python pickle."""
-        state = {k: v for k, v in self.__dict__.items() if k not in ("a", "market", "_properties")}
+        state = {k: v for k, v in self.__dict__.items() if k not in ("a", "market", "_properties", "layers")}
         state["_market_state"] = {k: v for k, v in self.market.__dict__.items() if k != "know"}
+        state["_layer_records"] = [(type(l), l.state_dict()) for l in getattr(self, "layers", [])]
         payload = np.frombuffer(pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL), dtype=np.uint8)
         with Path(path).open("wb") as stream:
             np.savez_compressed(stream, state=payload, **{"a_" + k: v for k, v in self.a.items()})
@@ -1596,4 +1642,16 @@ class Sim:
             obj.chem.max_atoms = None
         obj._budget_elapsed = 0.0
         obj._budget_ticks = 0
+        layer_records = obj.__dict__.pop("_layer_records", None)
+        obj._build_layers()
+        if layer_records is not None:
+            if len(obj.layers) == len(layer_records) and all(type(l) == cls_ for l, (cls_, _) in zip(obj.layers, layer_records)):
+                for layer, (_, s) in zip(obj.layers, layer_records):
+                    layer.load_state_dict(s)
+            else:
+                obj.layers = []
+                for cls_, s in layer_records:
+                    l = cls_(obj)
+                    l.load_state_dict(s)
+                    obj.layers.append(l)
         return obj

@@ -42,7 +42,7 @@ except ImportError:
     social = None
 
 
-def stable_meaning(kind: int, subj: int, m: int = 64) -> int:
+def stable_meaning(kind: int, subj: int, m: int = 8) -> int:
     """Stable 64-bit integer mixing to compute meaning bucket mod M."""
     h = (int(kind) * 0x9E3779B97F4A7C15 + int(subj) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
     h ^= (h >> 30)
@@ -60,8 +60,8 @@ class InfoLayer(Layer):
         self,
         sim,
         spec: channels.ChannelSpec | None = None,
-        n_meanings: int = 64,
-        symbols: int = 4,
+        n_meanings: int = 8,
+        symbols: int = 2,
         alphabet: int = 8,
     ) -> None:
         super().__init__(sim)
@@ -71,10 +71,10 @@ class InfoLayer(Layer):
                 range=1,
                 bandwidth=symbols,
                 alphabet=alphabet,
-                noise=0.05,
+                noise=0.02,
                 persistence=0.0,
-                emit_cost=0.05,
-                attend_cost=0.01,
+                emit_cost=0.01,
+                attend_cost=0.002,
             )
         else:
             self.spec = spec
@@ -142,13 +142,14 @@ class InfoLayer(Layer):
                 continue
 
             social_prob = float(a["genome"][i, G_SOCIAL]) / 255.0
-            wants_to_speak = (a["last_action"][i] == A_TELL) or (rng.random() < social_prob * 0.35)
+            wants_to_speak = (a["last_action"][i] == A_TELL) or (rng.random() < social_prob * 0.45)
             if not wants_to_speak:
                 continue
 
             xi, yi = int(a["x"][i]), int(a["y"][i])
 
             # Gather candidate listeners within spec.range
+            cell_mates = [c for c in grid.get((xi, yi), ()) if c != i and a["alive"][c]]
             candidates: list[int] = []
             for dx in range(-r, r + 1):
                 for dy in range(-r, r + 1):
@@ -161,8 +162,12 @@ class InfoLayer(Layer):
             if not candidates:
                 continue
 
-            # Pick one listener
-            j = int(rng.choice(candidates))
+            # Prioritize face-to-face shared attention in same cell when present
+            if cell_mates and rng.random() < 0.8:
+                j = int(rng.choice(cell_mates))
+            else:
+                j = int(rng.choice(candidates))
+
             xj, yj = int(a["x"][j]), int(a["y"][j])
 
             # Calculate distance (torus topology)
@@ -229,28 +234,44 @@ class InfoLayer(Layer):
             decoded_m, decode_conf = channels.decode(self.lexicons, listener=j, pattern=corrupted)
             listener_meanings.append(decoded_m)
 
-            # Prestige-weighted convention imitation: listener imitates speaker
-            weight = 0.3
+            # Prestige calculation
+            e_i = float(a["energy"][i])
+            e_j = float(a["energy"][j])
+            rel_prestige = e_i / max(1.0, e_i + e_j)
+            weight = 0.2 + 0.6 * rel_prestige
             if social is not None:
                 try:
-                    prestige_val = float(social.prestige(energy=float(a["energy"][i]), trust_in=0.5))
-                    weight = 0.1 + 0.6 * prestige_val
+                    prestige_val = float(social.prestige(energy=e_i, trust_in=0.5))
+                    weight = 0.2 + 0.6 * prestige_val
                 except Exception:
-                    max_e = float(np.max(a["energy"])) if len(a["energy"]) > 0 else 1.0
-                    weight = 0.1 + 0.6 * (float(a["energy"][i]) / max(1.0, max_e))
-            else:
-                max_e = float(np.max(a["energy"])) if len(a["energy"]) > 0 else 1.0
-                weight = 0.1 + 0.6 * (float(a["energy"][i]) / max(1.0, max_e))
-
-            weight = min(1.0, max(0.0, weight))
-            channels.imitate_convention(self.lexicons, learner=j, teacher=i, meaning=meaning, weight=weight)
+                    pass
+            weight = min(0.9, max(0.1, weight))
 
             # Shared attention ostensive learning when in same cell
             if same_cell:
-                lr_l = 0.25 * (float(a["genome"][j, G_LEARN]) / 255.0 + 0.1)
-                channels.learn_ostensive(self.lexicons, listener=j, pattern=pattern, referent_meaning=meaning, lr=lr_l)
-                lr_s = 0.15 * (float(a["genome"][i, G_LEARN]) / 255.0 + 0.1)
-                channels.learn_ostensive(self.lexicons, listener=i, pattern=pattern, referent_meaning=meaning, lr=lr_s)
+                # Align both parties on the higher-prestige party's convention
+                if e_i >= e_j:
+                    t_idx, l_idx = i, j
+                    ref_pat = pattern
+                else:
+                    t_idx, l_idx = j, i
+                    ref_pat = channels.encode(self.lexicons, speaker=j, meaning=meaning, rng=rng)
+
+                lr_l = 0.5 * (float(a["genome"][l_idx, G_LEARN]) / 255.0 + 0.2)
+                lr_t = 0.25 * (float(a["genome"][t_idx, G_LEARN]) / 255.0 + 0.1)
+                channels.learn_ostensive(self.lexicons, listener=l_idx, pattern=ref_pat, referent_meaning=meaning, lr=lr_l)
+                channels.learn_ostensive(self.lexicons, listener=t_idx, pattern=ref_pat, referent_meaning=meaning, lr=lr_t)
+                channels.imitate_convention(self.lexicons, learner=l_idx, teacher=t_idx, meaning=meaning, weight=max(0.6, weight))
+
+                # Shared attention on current location referent
+                cell_meaning = stable_meaning(K_PLACE, yi * width + xi, self.n_meanings)
+                if cell_meaning != meaning:
+                    cell_pat = channels.encode(self.lexicons, speaker=t_idx, meaning=cell_meaning, rng=rng)
+                    channels.learn_ostensive(self.lexicons, listener=l_idx, pattern=cell_pat, referent_meaning=cell_meaning, lr=lr_l)
+                    channels.learn_ostensive(self.lexicons, listener=t_idx, pattern=cell_pat, referent_meaning=cell_meaning, lr=lr_t)
+                    channels.imitate_convention(self.lexicons, learner=l_idx, teacher=t_idx, meaning=cell_meaning, weight=0.6)
+            else:
+                channels.imitate_convention(self.lexicons, learner=j, teacher=i, meaning=meaning, weight=weight)
 
             # Check communication success
             if decoded_m == meaning:
@@ -291,11 +312,16 @@ class InfoLayer(Layer):
                     hops=hops + 1,
                 )
 
-                # Reinforce successful transmission
-                lr_listener = 0.3 * (float(a["genome"][j, G_LEARN]) / 255.0 + 0.1)
+                # Reinforce successful transmission for both parties
+                lr_listener = 0.4 * (float(a["genome"][j, G_LEARN]) / 255.0 + 0.1)
                 channels.learn_ostensive(
                     self.lexicons, listener=j, pattern=pattern, referent_meaning=meaning, lr=lr_listener
                 )
+                lr_speaker = 0.2 * (float(a["genome"][i, G_LEARN]) / 255.0 + 0.1)
+                channels.learn_ostensive(
+                    self.lexicons, listener=i, pattern=pattern, referent_meaning=meaning, lr=lr_speaker
+                )
+                channels.imitate_convention(self.lexicons, learner=j, teacher=i, meaning=meaning, weight=0.5)
 
         # Update metrics cache
         if self._cumulative_attempts > 0:

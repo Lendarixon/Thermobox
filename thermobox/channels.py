@@ -49,8 +49,8 @@ class Lexicons:
 
         for i in range(self.n_agents):
             for m in range(self.n_meanings):
-                for s in self._production[i, m]:
-                    self._assoc[i, m, s] += float(gen.uniform(0.8, 1.0))
+                for idx, s in enumerate(self._production[i, m]):
+                    self._assoc[i, m, s] += float(gen.uniform(0.8, 1.0) / (idx + 1))
 
     @property
     def production(self) -> np.ndarray:
@@ -137,7 +137,8 @@ def decode(
     if valid_symbols.size == 0:
         return (0, 0.0)
 
-    scores = np.sum(lex.assoc[listener, :, valid_symbols], axis=-1)
+    listener_assoc = lex.assoc[listener]
+    scores = np.sum(listener_assoc[:, valid_symbols], axis=-1)
     best_meaning = int(np.argmax(scores))
 
     pos_scores = np.maximum(0.0, scores)
@@ -180,17 +181,19 @@ def learn_ostensive(
     """Update listener's associations given known referent meaning."""
     pat = np.asarray(pattern, dtype=np.int32)
     lr = float(lr)
-    if pat.size == 0 or lr <= 0.0:
+    if pat.size == 0 or lr <= 0.0 or lex.n_meanings == 0:
         return
-    for s in np.unique(pat):
-        if 0 <= s < lex.alphabet:
-            lex.assoc[listener, :, s] *= max(0.0, 1.0 - lr * 0.5)
-            lex.assoc[listener, referent_meaning, s] += lr
+    valid_symbols = pat[(pat >= 0) & (pat < lex.alphabet)]
+    if valid_symbols.size == 0:
+        return
 
-    if pat.size >= lex.symbols:
-        lex.production[listener, referent_meaning] = pat[:lex.symbols].copy()
-    else:
-        lex.production[listener, referent_meaning, :pat.size] = pat
+    decay = min(1.0, lr * 0.4)
+    lex.assoc[listener, referent_meaning, :] *= (1.0 - decay)
+    for idx, s in enumerate(valid_symbols):
+        lex.assoc[listener, referent_meaning, s] += float(lr / (idx + 1))
+
+    k = min(len(valid_symbols), lex.symbols)
+    lex.production[listener, referent_meaning, :k] = valid_symbols[:k]
 
 
 def imitate_convention(
@@ -207,7 +210,7 @@ def imitate_convention(
         lex.production[learner, meaning] = lex.production[teacher, meaning].copy()
     else:
         lex.assoc[learner, meaning] = (1.0 - w) * lex.assoc[learner, meaning] + w * lex.assoc[teacher, meaning]
-        if w >= 0.5:
+        if w >= 0.25:
             lex.production[learner, meaning] = lex.production[teacher, meaning].copy()
 
 

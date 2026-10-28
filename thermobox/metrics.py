@@ -15,6 +15,21 @@ therefore contributes no formation energy. Drift is absolute, not relative,
 against the first snapshot, adjusted for subsequent counter changes.
 """
 from .contracts import *
+_BASE_METRIC_KEYS = set(METRIC_KEYS) | {
+    "price_cv_cells_recent", "price_cv_pairs", "price_observed_pair_cells",
+    "energy_agent", "energy_biomass", "energy_inventory_waste", "interned_compounds",
+    "trade_volume_share", "belief_error", "belief_accuracy_confidence",
+    "belief_random_error", "belief_l2_accuracy", "belief_kprop_accuracy",
+    "belief_samples", "belief_kprop_samples", "marketable_good_cid",
+    "retraded_volume", "retraded_volume_cumulative", "marketable_good_recent_cid",
+    "most_traded_recent_share", "marketable_good_windows", "marketable_good_stability",
+    "marketable_good_retrade_rate", "repeat_seize_pairs", "transfer_without_force",
+    "repeat_transfer_pairs", "seizures", "successful_seizures", "nonlethal_seizures",
+    "most_traded_good", "most_traded_good_role", "most_traded_good_exergy",
+    "most_traded_good_consumed_units", "most_traded_good_consumed_directly",
+    "deaths_cumulative", "deaths_violence_cumulative_frac",
+}
+
 from . import inventory as inv
 from . import knowledge
 import csv
@@ -181,8 +196,15 @@ class Metrics:
         return row
 
     def to_csv(self, path):
+        seen = set(METRIC_KEYS)
+        keys = list(METRIC_KEYS)
+        for row in self.history:
+            for k in row:
+                if k not in seen:
+                    seen.add(k)
+                    keys.append(k)
         with Path(path).open("w", encoding="ascii", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=METRIC_KEYS)
+            writer = csv.DictWriter(stream, fieldnames=keys, restval="")
             writer.writeheader()
             writer.writerows(self.history)
 
@@ -190,7 +212,11 @@ class Metrics:
         lines = ["# Thermobox metrics", "", "Snapshots: " + str(len(self.history)), ""]
         if self.history:
             lines += ["| Metric | Latest value |", "| --- | ---: |"]
-            lines += ["| " + key + " | " + str(self.history[-1][key]) + " |" for key in METRIC_KEYS]
+            lines += ["| " + key + " | " + str(self.history[-1][key]) + " |" for key in METRIC_KEYS if key in self.history[-1]]
+            layer_items = [(k, v) for k, v in self.history[-1].items() if k not in METRIC_KEYS]
+            if layer_items:
+                lines += ["", "## Layer metrics", "", "| Metric | Latest value |", "| --- | ---: |"]
+                lines += ["| " + str(k) + " | " + str(v) + " |" for k, v in layer_items]
         Path(path).write_text("\n".join(lines) + "\n", encoding="ascii")
 
 
@@ -463,9 +489,17 @@ class EmergenceMetrics(Metrics):
         return max((chem.assembly_index(c) for c in self._created), default=0)
 
     def to_csv(self, path):
-        keys = list(self.history[-1]) if self.history else METRIC_KEYS
+        seen = set()
+        keys = []
+        for row in self.history:
+            for k in row:
+                if k not in seen:
+                    seen.add(k)
+                    keys.append(k)
+        if not keys:
+            keys = list(METRIC_KEYS)
         with Path(path).open('w', encoding='ascii', newline='') as stream:
-            writer = csv.DictWriter(stream, fieldnames=keys)
+            writer = csv.DictWriter(stream, fieldnames=keys, restval="")
             writer.writeheader()
             writer.writerows(self.history)
 
@@ -473,7 +507,11 @@ class EmergenceMetrics(Metrics):
         lines = ['# Thermobox metrics', '', 'Snapshots: ' + str(len(self.history)), '',
                  '| Metric | Latest value |', '| --- | ---: |']
         if self.history:
-            lines += ['| %s | %s |' % item for item in self.history[-1].items()]
+            lines += ['| %s | %s |' % item for item in self.history[-1].items() if item[0] in _BASE_METRIC_KEYS]
+            layer_items = [item for item in self.history[-1].items() if item[0] not in _BASE_METRIC_KEYS]
+            if layer_items:
+                lines += ['', '## Layer metrics', '', '| Metric | Latest value |', '| --- | ---: |']
+                lines += ['| %s | %s |' % item for item in layer_items]
         lines += ['', 'price_cv_cells: cumulative volume-weighted realized prices per pair/cell;',
                   'mean CV over pairs observed in >=2 cells. price_cv_pairs is the denominator.',
                   'Zero with no comparable pairs means insufficient spatial observations.',

@@ -74,6 +74,34 @@ class Game:
         self.help_visible = True
 
     @property
+    def social_layer(self):
+        return next((l for l in getattr(self.sim, 'layers', []) if l.__class__.__name__ == 'SocialLayer'), None)
+
+    @property
+    def geo_layer(self):
+        return next((l for l in getattr(self.sim, 'layers', []) if l.__class__.__name__ == 'GeographyLayer'), None)
+
+    @property
+    def info_layer(self):
+        return next((l for l in getattr(self.sim, 'layers', []) if l.__class__.__name__ == 'InfoLayer'), None)
+
+    @property
+    def matter_layer(self):
+        return next((l for l in getattr(self.sim, 'layers', []) if l.__class__.__name__ == 'MatterLayer'), None)
+
+    def known_deposited_matter_count(self):
+        layer = self.matter_layer
+        if not layer or not hasattr(layer, 'cm_qty'):
+            return 0
+        w = self.sim.cfg.width
+        count = 0
+        for (cx, cy) in self.known_cells.keys():
+            c_idx = cy * w + cx
+            if 0 <= c_idx < len(layer.cm_qty) and (layer.cm_qty[c_idx] > 0).any():
+                count += 1
+        return count
+
+    @property
     def autopilot(self):
         return getattr(self.sim, 'player_autopilot', False)
 

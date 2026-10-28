@@ -148,3 +148,13 @@ Survivors at 600 are censored, not claimed to have died there. Removing all rule
 means manual play: idle rest still spends normal metabolic energy. The tests
 also check successor endowments/ledgers, NPC autopilot/manual priority,
 save/load, help, editable rules, map fog and dummy-driver layout.
+
+## World layers
+
+Optional simulation layers can be enabled via `WorldConfig` flags:
+- `geography=True`: Known map cells are coloured by procedural planetary terrain biomes (ocean, desert, grassland, forest, tundra, mountain, wetland), elevation shading on land, and river network overlays, alongside an on-screen terrain legend. Unknown cells remain black in fog of war; no unvisited cells leak.
+- `sexes=True`: The agent status panel displays the player's own biological sex (`F` or `M`), social expression style vector (4 values), and competence profile bars across the 6 action contexts (harvest, react, trade, seize, inform, move) evaluated strictly from the player's own agent row.
+- `info_channels=True`: The status panel displays the channel communication success rate (`channel success x%`).
+- `matter_effects=True`: The status panel displays the count of known cells containing deposited matter.
+
+When layer flags are disabled, all new layer drawing is skipped and the default plain fog palette and status layout remain unchanged.

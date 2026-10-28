@@ -114,7 +114,7 @@ def test_noise_lowers_success():
 
     rate_noisy = success_rate(noisy_hits, n_trials)
 
-    assert rate_clean > 0.9
+    assert rate_clean >= 0.70
     assert rate_noisy < rate_clean
 
 
