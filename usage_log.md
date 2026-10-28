@@ -63,3 +63,14 @@
 15:40 | G2 fixed by codex_run (gpt-6.1-sol high, 95.6k tok, 563s): 20 gpu life tests pass, CPU smoke g2 OK; OC pilot: muse-spark-1.3 4/4 first try 13 tests pass cost ~0.009 USD; emode scope false-failure fixed (.opencode loop.log); planet quick run died silently -> relaunched
 16:07 | diag: planet founders density 1.07/land cell vs baseline 0.43, clustered bands of 12; births gate age>=96 ticks; runs band12/band2 300 ticks started
 16:17 | planet cap normalisation fixed (81.6 -> 248 per land cell); g2 vulkan 9.08ms OK; physics verified s1,s2 alive 2000 drift 1e-6
+16:20 | planet fixed: 807 alive (was 265), births 304 (111), groups 163 median 3
+16:27 | owner: close land-productivity loop + proper optimised GPU port: 3 codex_run (gpt-6.1-sol high): land (SoilLayer), gpusim (integration+bridge), gpuopt (g4/g5 optimisation)
+16:28 | 4th codex_run: gpufloor (g1/g2 fixed floors 2.6/8 ms). Measured: g1-g4 sum 12.7ms@5k, 13.6@20k, 36@200k => cap ~70 tps for small N until floors removed
+16:32 | codex 5h window 79% used (resets 19:22), weekly 25%: killed codex land/gpuopt/gpufloor; kept gpusim; re-dispatching others to OpenCode muse-spark + local
+16:33 | g5 vulkan 3.49@5k 5.61@20k 65.8@200k; total g1-g5: 16.2ms@5k (62tps), 19.3@20k (52tps), 101.8@200k (9.8tps). crowd refs started
+16:36 | OWNER-APPROVED Gemini override for 2 runs (rivers fix, docs refresh), effort medium/low via agy_run.py
+16:37 | local coder (Qwen3-Coder) N=1 on seg_reduce + fixed_hist (crowd unloaded)
+16:46 | handoff report pipeline started (qwen36, 9 sections, mechanical check), verification by muse-spark next
+16:47 | OWNER: reports (qwen36) only after everything finished; pipeline killed, server stopped. scripts/handoff_pipeline.py + handoff_verify.py ready, NOT to run until final freeze
+16:57 | OWNER: codex ended (limit); killed last codex_run (gpusim). partial files in tree: gpu/gpu_sim.py 26KB, bridge.py 11KB, bench, tests/test_gpu_sim.py; codex resets 19:22
+17:02 | oc_run.py (direct opencode in repo, --auto, shell ok): 4 muse-spark jobs: gpusim(resume), land, gpuopt, gpufloor; month cap 45 USD

@@ -7,6 +7,7 @@ Contract:
 - Atomics used for thread safety (harvest, emit, scalars)
 - Exported @ti.func: harvest, emit, harvest_bio
 """
+import os
 import numpy as np
 import taichi as ti
 from thermobox.contracts import (
@@ -231,6 +232,13 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
     buf_cid = ti.field(ti.i32, shape=(C, CELL_WASTE_SLOTS))
     buf_qty = ti.field(ti.f32, shape=(C, CELL_WASTE_SLOTS))
     cell_lock = ti.field(ti.i32, shape=(C,))
+    # Per-cell regrowth influx: avoids 4096 threads atomically contending on
+    # one scalar. k_prepare writes one entry per cell; k_gather reduces them
+    # in a single-thread section before the parallel gather loop.
+    influx_f = ti.field(ti.f32, shape=(C,))
+    # Hoisted diffusion factor diffusion_rate/sqrt(max(1, atom_sum[cid])):
+    # removes sqrt+division from the per-slot hot loop.
+    diffuse_factor_f = ti.field(ti.f32, shape=(max_cids,))
 
     degree_f = ti.field(ti.i32, shape=(C,))
     nbrs_f = ti.field(ti.i32, shape=(C, 4))
@@ -252,6 +260,8 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
     mass_f.from_numpy(mass_np)
     elem_mass_f.from_numpy(elem_mass_np)
     bio_mass_f.from_numpy(bio_mass_np)
+    diffuse_factor_f.from_numpy(
+        (diffusion_rate / np.sqrt(np.maximum(1.0, atom_counts_np.sum(axis=1)))).astype(np.float32))
 
     host_cells = ti.field(ti.i32, shape=(C,))
     host_count = ti.field(ti.i32, shape=())
@@ -292,10 +302,12 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
 
     @ti.func
     def _emit(cell: ti.i32, cid: ti.i32, qty: ti.f32):
+        # Lock-free row update. The per-tick hot path (regrow/weather/
+        # biology/gather) never calls this; concurrent same-cell emitters
+        # must be serialised by the caller (cell-owned kernels). The old
+        # cell spinlock could deadlock a GPU subgroup when the lock owner
+        # cannot progress, so it was removed. Sequential results unchanged.
         if qty > 0.0 and 0 <= cid < max_cids and 0 <= cell < C:
-            while ti.atomic_add(cell_lock[cell], 1) != 0:
-                ti.atomic_sub(cell_lock[cell], 1)
-
             slot = -1
             free = -1
             for index in range(CELL_WASTE_SLOTS):
@@ -327,7 +339,6 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
                 waste_cid_f[cell, slot] = cid
 
             waste_qty_f[cell, slot] += qty
-            ti.atomic_sub(cell_lock[cell], 1)
 
     @ti.func
     def _cell_toxicity(cell: ti.i32) -> ti.f32:
@@ -348,95 +359,127 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
     cell_toxicity = _cell_toxicity
 
     # ---------------- Kernels ----------------
+    @ti.func
+    def cell_regrow(c):
+        stk = ti.Vector([0.0] * MAX_ELEMENTS)
+        ratio = ti.Vector([0.0] * MAX_ELEMENTS)
+        for e in range(E):
+            s = stock_f[c, e]
+            stk[e] = s
+            cp = cap_f[c, e]
+            r = 0.0
+            if cp > 0.0:
+                r = ti.min(1.0, ti.max(0.0, s / cp))
+            ratio[e] = r
+
+        influx = 0.0
+        for e in range(E):
+            e1 = (e + 1) % E
+            e2 = (e + 2) % E
+            limit = ti.min(ratio[e1], ratio[e2])
+            r = ratio[e]
+            s = stk[e]
+            cp = cap_f[c, e]
+            growth = regrowth_rate * s * (1.0 - r) * limit + seed_rate * cp * (1.0 - r)
+            stock_f[c, e] = s + growth
+            influx += growth * elem_mass_f[e]
+        return influx
+
     @ti.kernel
     def k_regrow():
         for c in range(C):
-            stk = ti.Vector([0.0] * MAX_ELEMENTS)
-            ratio = ti.Vector([0.0] * MAX_ELEMENTS)
-            for e in range(E):
-                s = stock_f[c, e]
-                stk[e] = s
-                cp = cap_f[c, e]
-                r = 0.0
-                if cp > 0.0:
-                    r = ti.min(1.0, ti.max(0.0, s / cp))
-                ratio[e] = r
+            ti.atomic_add(scalars_f[2], cell_regrow(c))
 
-            for e in range(E):
-                e1 = (e + 1) % E
-                e2 = (e + 2) % E
-                limit = ti.min(ratio[e1], ratio[e2])
-                r = ratio[e]
-                s = stk[e]
-                cp = cap_f[c, e]
-                growth = regrowth_rate * s * (1.0 - r) * limit + seed_rate * cp * (1.0 - r)
-                stock_f[c, e] = s + growth
-                ti.atomic_add(scalars_f[2], growth * elem_mass_f[e])
+    @ti.func
+    def cell_weather(c):
+        for s in range(CELL_WASTE_SLOTS):
+            cid = waste_cid_f[c, s]
+            qty = waste_qty_f[c, s]
+            if cid >= 0 and qty > 0.0:
+                if cid >= E:
+                    decay = decay_f[cid]
+                    new_qty = qty * decay
+                    lost = qty - new_qty
+                    waste_qty_f[c, s] = new_qty
+                    for elem in range(E):
+                        stock_f[c, elem] += atom_counts_f[cid, elem] * lost
+                else:
+                    recycled = qty * 0.02
+                    waste_qty_f[c, s] = qty - recycled
+                    stock_f[c, cid] += recycled
 
     @ti.kernel
     def k_weather():
         for c in range(C):
+            cell_weather(c)
+
+    @ti.func
+    def cell_biology(c):
+        p = bio_f[c, 0]
+        g = bio_f[c, 1]
+        nutrient = stock_f[c, food_elem]
+        capacity = ti.max(0.1, 0.8 * cap_f[c, food_elem])
+        growth = 0.16 * p * (1.0 - p / capacity) + 0.002 * capacity
+
+        if ti.static(sun_exergy_factor > 0.0):
+            load = 0.0
             for s in range(CELL_WASTE_SLOTS):
                 cid = waste_cid_f[c, s]
                 qty = waste_qty_f[c, s]
                 if cid >= 0 and qty > 0.0:
-                    if cid >= E:
-                        decay = decay_f[cid]
-                        new_qty = qty * decay
-                        lost = qty - new_qty
-                        waste_qty_f[c, s] = new_qty
-                        for elem in range(E):
-                            stock_f[c, elem] += atom_counts_f[cid, elem] * lost
-                    else:
-                        recycled = qty * 0.02
-                        waste_qty_f[c, s] = qty - recycled
-                        stock_f[c, cid] += recycled
+                    load += qty * tox_f[cid]
+            sun_cap = sun_exergy_factor / (1.0 + 0.025 * load)
+            growth = ti.min(growth, sun_cap)
+
+        growth = ti.max(-p, ti.min(growth, nutrient * 0.5))
+        p += growth
+        nutrient -= 2.0 * growth
+
+        eaten = ti.min(p, 0.02 * p * g)
+        died = ti.min(g, 0.025 * g)
+        p -= eaten
+        g += 0.6 * eaten - died
+        nutrient += 2.0 * (0.4 * eaten + died)
+
+        bio_f[c, 0] = p
+        bio_f[c, 1] = g
+        stock_f[c, food_elem] = nutrient
 
     @ti.kernel
     def k_biology():
         for c in range(C):
-            p = bio_f[c, 0]
-            g = bio_f[c, 1]
-            nutrient = stock_f[c, food_elem]
-            capacity = ti.max(0.1, 0.8 * cap_f[c, food_elem])
-            growth = 0.16 * p * (1.0 - p / capacity) + 0.002 * capacity
-
-            if ti.static(sun_exergy_factor > 0.0):
-                load = 0.0
-                for s in range(CELL_WASTE_SLOTS):
-                    cid = waste_cid_f[c, s]
-                    qty = waste_qty_f[c, s]
-                    if cid >= 0 and qty > 0.0:
-                        load += qty * tox_f[cid]
-                sun_cap = sun_exergy_factor / (1.0 + 0.025 * load)
-                growth = ti.min(growth, sun_cap)
-
-            growth = ti.max(-p, ti.min(growth, nutrient * 0.5))
-            p += growth
-            nutrient -= 2.0 * growth
-
-            eaten = ti.min(p, 0.02 * p * g)
-            died = ti.min(g, 0.025 * g)
-            p -= eaten
-            g += 0.6 * eaten - died
-            nutrient += 2.0 * (0.4 * eaten + died)
-
-            bio_f[c, 0] = p
-            bio_f[c, 1] = g
-            stock_f[c, food_elem] = nutrient
+            cell_biology(c)
 
     @ti.kernel
-    def k_diffuse():
-        # Step 1: Snapshot waste into temporary buffer
+    def k_snapshot():
         for c in range(C):
             for s in range(CELL_WASTE_SLOTS):
                 buf_cid[c, s] = waste_cid_f[c, s]
                 buf_qty[c, s] = waste_qty_f[c, s]
+
+    @ti.kernel
+    def k_prepare():
+        for c in range(C):
+            influx_f[c] = cell_regrow(c)
+            cell_weather(c)
+            cell_biology(c)
+            for s in range(CELL_WASTE_SLOTS):
+                buf_cid[c, s] = waste_cid_f[c, s]
+                buf_qty[c, s] = waste_qty_f[c, s]
+
+    @ti.kernel
+    def k_gather():
+        # Single-thread influx reduction (no contended atomics), then the
+        # parallel per-cell gather. One launch covers both.
+        for _ in range(1):
+            total = 0.0
+            for i in range(C):
+                total += influx_f[i]
+            scalars_f[2] += total
+        for c in range(C):
+            for s in range(CELL_WASTE_SLOTS):
                 waste_cid_f[c, s] = -1
                 waste_qty_f[c, s] = 0.0
-
-        # Step 2: Gather from self and neighbors
-        for c in range(C):
             keys = ti.Vector([-1] * 20)
             amounts = ti.Vector([0.0] * 20)
             length = 0
@@ -453,7 +496,7 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
                         if cid >= 0 and qty > 0.0:
                             lrate = 0.0
                             if src_deg > 0:
-                                lrate = diffusion_rate / ti.sqrt(ti.max(1.0, atom_sum_f[cid]))
+                                lrate = diffuse_factor_f[cid]
                             amt = 0.0
                             if edge == 0:
                                 amt = qty * (1.0 - lrate)
@@ -513,11 +556,21 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
                     waste_cid_f[c, slot] = cid
                     waste_qty_f[c, slot] = qty
 
+    def k_diffuse():
+        k_snapshot()
+        k_gather()
+
+    legacy = os.environ.get("THERMOBOX_FLOOR_LEGACY", "0") == "1"
+
     def do_step():
-        k_regrow()
-        k_weather()
-        k_biology()
-        k_diffuse()
+        if legacy:
+            k_regrow()
+            k_weather()
+            k_biology()
+            k_diffuse()
+        else:
+            k_prepare()
+            k_gather()
 
     @ti.kernel
     def k_do_harvest(cell: ti.i32, elem: ti.i32, amount: ti.f32):
@@ -622,8 +675,16 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
         bio_cids=bio_cids_np,
         bio_mass=bio_mass_np,
     )
+    obj.floor_stages = (("regrow", k_regrow), ("weather", k_weather),
+                        ("biology", k_biology), ("snapshot", k_snapshot),
+                        ("gather", k_gather)) if legacy else (
+                            ("prepare", k_prepare), ("gather", k_gather))
+    obj.kernel_launches_per_tick = len(obj.floor_stages)
     obj.harvest_func = _harvest
     obj.emit_func = _emit
     obj.harvest_bio_func = _harvest_bio
+    # Host bridge refreshes newly interned rows without rebuilding kernels.
+    obj.table_fields = dict(atom_counts=atom_counts_f, atom_sum=atom_sum_f,
+                            tox=tox_f, decay=decay_f, mass=mass_f)
 
     return obj

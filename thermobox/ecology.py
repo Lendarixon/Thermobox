@@ -180,7 +180,30 @@ class Ecology:
         kind = self._index(kind, 2, "biomass kind")
         taken = min(self._amount(amount), float(self.bio[cell, kind]))
         self.bio[cell, kind] -= taken
+        # Optional observation queue; the soil layer supplies the acting row.
+        if hasattr(self, '_soil_harvests'):
+            self._soil_harvests.append((getattr(self, '_soil_actor', -1),
+                                       cell, kind, taken, float(amount)))
         return taken
+
+    def weathering_retention(self, cid, temperature=None):
+        """Fraction retained per tick, shared by waste and durable cell matter.
+
+        T uses the physics module's reduced units (reference T=1). The
+        stability-dependent barrier changes rates by Arrhenius relative to
+        that reference. Without a temperature field this is the original law.
+        """
+        if cid < self.n_elements:
+            rate, barrier = -np.log(.98), 0.1
+        else:
+            stability = max(0, float(self.chem.properties(int(cid))[P_STABILITY]))
+            rate, barrier = .0002 + .0004 / (.1 + stability), stability
+        if temperature is None:
+            return np.exp(-rate)
+        temperature = np.asarray(temperature, dtype=np.float64)
+        factor = np.where(temperature > 0, np.exp(np.clip(
+            barrier * (1 - 1 / np.maximum(temperature, 1e-12)), -80, 8)), 0)
+        return np.exp(-rate * factor)
 
     def _mineralize(self, cell, cid, qty):
         counts = np.bincount(self.chem.graph(cid)[0], minlength=self.n_elements)
@@ -335,8 +358,10 @@ class Ecology:
                 continue
             mask = self.waste_cid == cid
             before_qty = np.where(mask, self.waste_qty, 0).astype(np.float64)
-            stability = max(0, float(self.chem.properties(int(cid))[P_STABILITY]))
-            self.waste_qty[mask] *= np.exp(-0.0002 - 0.0004 / (0.1 + stability))
+            temperature = getattr(self, '_soil_temperature', None)
+            retention = self.weathering_retention(int(cid), temperature)
+            retention = np.broadcast_to(np.asarray(retention).reshape(-1, 1), mask.shape)
+            self.waste_qty[mask] *= retention[mask]
             lost = (before_qty - np.where(mask, self.waste_qty, 0)).sum(axis=1)
             counts = np.bincount(self.chem.graph(int(cid))[0], minlength=self.n_elements)
             self.stock += (lost[:, None] * counts).astype(np.float32)
@@ -344,7 +369,10 @@ class Ecology:
         # this transfer, food atoms accumulate in an inaccessible waste pool.
         for elem in range(self.n_elements):
             mask = self.waste_cid == elem
-            recycled = np.where(mask, self.waste_qty * 0.02, 0)
+            temperature = getattr(self, '_soil_temperature', None)
+            fraction = .02 if temperature is None else (
+                1 - self.weathering_retention(elem, temperature))[:, None]
+            recycled = np.where(mask, self.waste_qty * fraction, 0)
             self.waste_qty -= recycled
             self.stock[:, elem] += recycled.sum(axis=1)
         before = self.bio.astype(np.float64).copy()

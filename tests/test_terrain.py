@@ -291,3 +291,57 @@ def test_movement_base_cost():
         g_dist = np.hypot(grasslands[0][1] - grasslands[1][1], grasslands[0][0] - grasslands[1][0])
         if m_dist > 0 and g_dist > 0:
             assert (m_cost / m_dist) > (g_cost / g_dist)
+
+
+def test_rivers_connected_downstream_no_dead_ends():
+    """Every land river cell flows downstream into another river cell, a lake, or the sea."""
+    for seed in [1, 3, 42]:
+        t = generate_planet(48, 48, rng=seed)
+        h, w = t["elevation"].shape
+        elev = t["elevation"]
+        water = t["water"]
+        river = t["river"]
+        land = ~water
+
+        river_mask = (river > 0.05) & land
+        river_cells = np.argwhere(river_mask)
+        assert len(river_cells) > 0, f"Seed {seed} has no river cells"
+
+        for y, x in river_cells:
+            cy, cx = int(y), int(x)
+            curr_e = elev[cy, cx]
+            best_drop = 0.0
+            best_nbr = None
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = cy + dy, cx + dx
+                if 0 <= ny < h and 0 <= nx < w:
+                    drop = curr_e - elev[ny, nx]
+                    if drop > best_drop:
+                        best_drop = drop
+                        best_nbr = (ny, nx)
+
+            assert best_nbr is not None, f"River cell ({cy}, {cx}) has no downhill neighbor"
+            ry, rx = best_nbr
+            assert water[ry, rx] or river_mask[ry, rx], (
+                f"River cell ({cy}, {cx}) flows into land cell ({ry}, {rx}) which is not a river cell"
+            )
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_river_fraction_of_land(seed):
+    """River cells must comprise roughly 2-6 percent of land area across seeds."""
+    t = generate_planet(48, 48, rng=seed)
+    land = ~t["water"]
+    river_cells = (t["river"] > 0.05) & land
+    frac = float(np.sum(river_cells) / np.sum(land))
+    assert 0.02 <= frac <= 0.06, f"Seed {seed} river fraction {frac:.4f} outside [0.02, 0.06]"
+
+
+def test_river_determinism():
+    """River generation is deterministic given same rng seed."""
+    t1 = generate_planet(48, 48, rng=42)
+    t2 = generate_planet(48, 48, rng=42)
+    assert np.array_equal(t1["river"], t2["river"]), "River layer not deterministic for same seed"
+
+    t3 = generate_planet(48, 48, rng=43)
+    assert not np.array_equal(t1["river"], t3["river"]), "River layer identical for different seeds"

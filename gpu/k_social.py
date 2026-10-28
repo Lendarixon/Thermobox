@@ -10,6 +10,7 @@ Card G5:
 
 All operations strictly conserve mass and charge energy/heat dissipated.
 """
+import os
 import numpy as np
 import taichi as ti
 from gpu import rng, k_know
@@ -49,6 +50,7 @@ def build(st, cfg: WorldConfig, **tables):
       mass: array or field of shape (max_compounds,)
       chem: optional Chem instance
     """
+    optimized = bool(tables.get("optimized", os.environ.get("THERMOBOX_G5_OPT", "1") != "0"))
     n_cap = st.n_cap
     n_cells = st.n_cells
     width = st.width
@@ -113,6 +115,10 @@ def build(st, cfg: WorldConfig, **tables):
     spoil_mask = ti.field(ti.i32, shape=(n_cap,))
     cell_counts = ti.field(ti.i32, shape=(n_cells,))
     cell_offsets = ti.field(ti.i32, shape=(n_cells,))
+    # Per-compound spoil multiplier for the current dt (LUT: one exp per cid,
+    # not one per agent slot). Rebuilt by spoil()/step before each use.
+    spoil_decay = ti.field(ti.f32, shape=(max_c,))
+    _BLOCK = int(os.environ.get("THERMOBOX_G5_BLOCK", "128"))
 
     # Agent fields
     a_alive = st.agents["alive"]
@@ -157,6 +163,9 @@ def build(st, cfg: WorldConfig, **tables):
     from gpu.waste_serial import build as build_emitter
     emit_waste = build_emitter(st, chem=chem, atom_counts=tables.get("atom_counts"),
                               max_compounds=max_c)
+    # Integrator supplies persistent, refreshable composition/exergy tables.
+    if tables.get("emit_func") is not None:
+        emit_waste = tables["emit_func"]
 
     @ti.func
     def inv_add(i, cid, qty, age):
@@ -480,11 +489,32 @@ def build(st, cfg: WorldConfig, **tables):
     @ti.func
     def try_barter_pair(i, j, tick):
         traded = 0
+        # Cache both rows locally once. No writes happen before the first
+        # accepted trade, so totals from locals are bit-identical to the
+        # per-pair device scans; the reference path keeps the scans.
+        row_cid_i = ti.Vector.zero(ti.i32, INV_SLOTS)
+        row_qty_i = ti.Vector.zero(ti.f32, INV_SLOTS)
+        row_cid_j = ti.Vector.zero(ti.i32, INV_SLOTS)
+        row_qty_j = ti.Vector.zero(ti.f32, INV_SLOTS)
+        if ti.static(optimized):
+            for s in ti.static(range(INV_SLOTS)):
+                row_cid_i[s] = a_inv_cid[i, s]
+                row_qty_i[s] = a_inv_qty[i, s]
+                row_cid_j[s] = a_inv_cid[j, s]
+                row_qty_j[s] = a_inv_qty[j, s]
+        # No state changes before the first accepted trade. Cache subjective
+        # values lazily so repeated slot pairs do not repeat the L2 dot products.
+        cached_j = ti.Vector.zero(ti.i32, INV_SLOTS)
+        value_i_j = ti.Vector.zero(ti.f32, INV_SLOTS)
+        value_j_j = ti.Vector.zero(ti.f32, INV_SLOTS)
         for s_i in range(INV_SLOTS):
             if traded == 1:
                 break
             c1 = a_inv_cid[i, s_i]
             q1_have = a_inv_qty[i, s_i]
+            cached_i = 0
+            value_i_i = 0.0
+            value_j_i = 0.0
             if c1 >= 0 and q1_have > 0.0:
                 for s_j in range(INV_SLOTS):
                     if traded == 1:
@@ -492,10 +522,28 @@ def build(st, cfg: WorldConfig, **tables):
                     c2 = a_inv_cid[j, s_j]
                     q2_have = a_inv_qty[j, s_j]
                     if c2 >= 0 and q2_have > 0.0 and c1 != c2:
-                        base_i_c1 = get_base_value(i, c1, tick)
-                        base_i_c2 = get_base_value(i, c2, tick)
-                        base_j_c1 = get_base_value(j, c1, tick)
-                        base_j_c2 = get_base_value(j, c2, tick)
+                        base_i_c1 = 0.0
+                        base_i_c2 = 0.0
+                        base_j_c1 = 0.0
+                        base_j_c2 = 0.0
+                        if ti.static(optimized):
+                            if cached_i == 0:
+                                value_i_i = get_base_value(i, c1, tick)
+                                value_j_i = get_base_value(j, c1, tick)
+                                cached_i = 1
+                            if cached_j[s_j] == 0:
+                                value_i_j[s_j] = get_base_value(i, c2, tick)
+                                value_j_j[s_j] = get_base_value(j, c2, tick)
+                                cached_j[s_j] = 1
+                            base_i_c1 = value_i_i
+                            base_j_c1 = value_j_i
+                            base_i_c2 = value_i_j[s_j]
+                            base_j_c2 = value_j_j[s_j]
+                        else:
+                            base_i_c1 = get_base_value(i, c1, tick)
+                            base_i_c2 = get_base_value(i, c2, tick)
+                            base_j_c1 = get_base_value(j, c1, tick)
+                            base_j_c2 = get_base_value(j, c2, tick)
 
                         marginal_i_c1 = base_i_c1 / (1.0 + q1_have / 4.0)
                         marginal_i_c2 = base_i_c2 / (1.0 + inv_total_qty(i, c2) / 4.0)
@@ -737,6 +785,14 @@ def build(st, cfg: WorldConfig, **tables):
             self.mass = mass_field
             self.victim_claimed = victim_claimed
 
+        def step_device(self, tick, seed):
+            """Current-position bins supplied by integrator; no host reads."""
+            reset_barter()
+            k_barter_all(int(tick), int(seed))
+            reset_seizure()
+            k_seize_all(int(tick), int(seed))
+            k_spoil_all(1.0)
+
         def bin_cells(self):
             """Bin alive agents by cell into st_cell_start and st_cell_agents."""
             k_bin_count()
@@ -798,8 +854,18 @@ def build(st, cfg: WorldConfig, **tables):
             """Full interactions step in simulation resolution order: market -> seize -> spoil."""
             t = st_tick[None] if tick is None else int(tick)
             self.bin_cells()
-            self.market(tick=t)
-            self.seize(tick=t)
-            self.spoil(dt=1.0)
+            if optimized:
+                # Combat only removes occupants; neither it nor barter moves
+                # agents. Dead bin entries are filtered by each consumer.
+                s = st_seed[None]
+                reset_barter()
+                k_barter_all(t, s)
+                reset_seizure()
+                k_seize_all(t, s)
+                k_spoil_all(1.0)
+            else:
+                self.market(tick=t)
+                self.seize(tick=t)
+                self.spoil(dt=1.0)
 
     return Social()

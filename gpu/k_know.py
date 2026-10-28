@@ -11,6 +11,7 @@ Port of thermobox/knowledge.py:
 """
 # Knowledge module for GPU (Taichi CPU/Vulkan)
 import math
+import os
 import numpy as np
 import taichi as ti
 from thermobox.contracts import (
@@ -261,6 +262,7 @@ def need_attention(memcap, energy, health, kind, prop, base_metab):
 
 def build(st, cfg, **tables):
     """Build knowledge subsystem kernel runner closed over GpuState fields."""
+    optimized = bool(tables.get("optimized", os.environ.get("THERMOBOX_G4_OPT", "1") != "0"))
     m_kind = st.agents["m_kind"]
     m_subj = st.agents["m_subj"]
     m_val = st.agents["m_val"]
@@ -604,9 +606,8 @@ def build(st, cfg, **tables):
 
     @ti.kernel
     def k_exchange_init():
-        for j in range(n_cap):
-            for s in range(MEM_SLOTS):
-                claim_id[j, s] = 2147483647  # INT32_MAX
+        for j, s in ti.ndrange(n_cap, MEM_SLOTS):
+            claim_id[j, s] = 2147483647  # INT32_MAX
         for i in range(n_cap):
             for c in range(3):
                 cand_target[i, c] = -1
@@ -783,6 +784,167 @@ def build(st, cfg, **tables):
                                                 claimed_count += 1
 
     @ti.kernel
+    def k_exchange_candidates_fast(tick: ti.i32, seed: ti.i32,
+                             fixed_trust: ti.f32, use_fixed_trust: ti.i32,
+                             fixed_lie: ti.f32, use_fixed_lie: ti.i32):
+        ti.loop_config(block_dim=128)
+        for position in range(cell_start[st.n_cells]):
+            i = cell_agents[position]
+            if alive[i] != 0:
+                c = ti.cast(y[i], ti.i32) * width + ti.cast(x[i], ti.i32)
+                c_start = cell_start[c]
+                c_end = cell_start[c + 1]
+                cnt = c_end - c_start
+                if cnt > 1:
+                    my_k = position - c_start
+                    if my_k >= 0:
+                        r = rng.randint(seed, tick, i, STREAM_EXCHANGE_PARTNER, cnt - 1)
+                        partner_idx = c_start + ((my_k + 1 + r) % cnt)
+                        j = cell_agents[partner_idx]
+                        if alive[j] != 0 and i != j:
+                            trust = fixed_trust
+                            if use_fixed_trust == 0:
+                                sender_id = a_id[i]
+                                t_start = slot_start(sender_id, K_TRUST)
+                                t_best, _ = best_slot(m_kind, m_subj, m_val, m_conf, m_stamp,
+                                                      j, t_start, K_TRUST, sender_id, 0.0,
+                                                      tick, DEFAULT_DECAY, 0)
+                                if t_best >= 0:
+                                    tv = m_val[j, t_best, 0]
+                                    if tv < 0.0:
+                                        tv = 0.0
+                                    if tv > 1.0:
+                                        tv = 1.0
+                                    trust = tv
+                                else:
+                                    trust = ti.cast(genome[j, G_TRUST], ti.f32) / 255.0
+                                    
+                            lie = fixed_lie
+                            if use_fixed_lie == 0:
+                                aggr = ti.cast(genome[i, G_AGGR], ti.f32) / 255.0
+                                tr = ti.cast(genome[i, G_TRUST], ti.f32) / 255.0
+                                lie = 0.2 * aggr * (1.0 - tr)
+                                
+                            if trust > 0.0:
+                                # Read each sender slot once. Insertion into a
+                                # three-element ranking is equivalent to three
+                                # repeated argmax scans (fresh, effective, -slot).
+                                winners = ti.Vector([-1, -1, -1])
+                                freshness = ti.Vector([-1, -1, -1])
+                                weights = ti.Vector([-1e30, -1e30, -1e30])
+                                for s in range(MEM_SLOTS):
+                                    k_kind = m_kind[i, s]
+                                    if k_kind != K_EMPTY:
+                                        k_subj = m_subj[i, s]
+                                        dt = ti.max(0, tick - m_stamp[i, s])
+                                        eff = m_conf[i, s] * ti.exp(-DEFAULT_DECAY * ti.cast(dt, ti.f32))
+                                        h_exp = ti.cast(m_hops[i, s] + 1, ti.f32)
+                                        rec = eff * trust * (0.9 ** h_exp)
+                                        start = slot_start(k_subj, k_kind)
+                                        check_p = 1 if k_kind == K_PROP else 0
+                                        b_slot, b_prior = best_slot(m_kind, m_subj, m_val, m_conf, m_stamp,
+                                                                    j, start, k_kind, k_subj, m_val[i, s, 0],
+                                                                    tick, DEFAULT_DECAY, check_p)
+                                        prior_w = b_prior if b_slot >= 0 else 0.0
+                                        if rec > prior_w:
+                                            candidate = s
+                                            fresh = 1 if b_slot < 0 else 0
+                                            weight = eff
+                                            for rank in ti.static(range(3)):
+                                                better = (winners[rank] < 0 or fresh > freshness[rank]
+                                                          or (fresh == freshness[rank] and weight > weights[rank])
+                                                          or (fresh == freshness[rank] and weight == weights[rank]
+                                                              and candidate < winners[rank]))
+                                                if candidate >= 0 and better:
+                                                    previous = winners[rank]
+                                                    previous_fresh = freshness[rank]
+                                                    previous_weight = weights[rank]
+                                                    winners[rank] = candidate
+                                                    freshness[rank] = fresh
+                                                    weights[rank] = weight
+                                                    candidate = previous
+                                                    fresh = previous_fresh
+                                                    weight = previous_weight
+                                w0, w1, w2 = winners[0], winners[1], winners[2]
+
+                                # Process winning candidates and register atomic claims
+                                claimed_count = 0
+                                s_taken0 = -1
+                                s_taken1 = -1
+                                
+                                for cand_step in range(3):
+                                    winner = w0 if cand_step == 0 else (w1 if cand_step == 1 else w2)
+                                    if winner >= 0:
+                                        k_kind = m_kind[i, winner]
+                                        k_subj = m_subj[i, winner]
+                                        v0 = m_val[i, winner, 0]
+                                        v1 = m_val[i, winner, 1]
+                                        v2 = m_val[i, winner, 2]
+                                        dt = tick - m_stamp[i, winner]
+                                        if dt < 0:
+                                            dt = 0
+                                        eff = m_conf[i, winner] * ti.exp(-DEFAULT_DECAY * ti.cast(dt, ti.f32))
+                                        h_exp = ti.cast(m_hops[i, winner] + 1, ti.f32)
+                                        conf = eff * trust * (0.9 ** h_exp)
+                                        
+                                        start = slot_start(k_subj, k_kind)
+                                        check_p = 1 if k_kind == K_PROP else 0
+                                        b_slot, b_prior = best_slot(m_kind, m_subj, m_val, m_conf, m_stamp,
+                                                                    j, start, k_kind, k_subj, v0,
+                                                                    tick, DEFAULT_DECAY, check_p)
+                                        if not (b_slot >= 0 and b_prior >= conf):
+                                            stream_lie = STREAM_EXCHANGE_LIE + claimed_count * 2
+                                            stream_flip = STREAM_EXCHANGE_LIE_FLIP + claimed_count * 2
+                                            if rng.uniform(seed, tick, i, stream_lie) < lie:
+                                                if k_kind == K_PROP:
+                                                    mult = 0.5 if rng.uniform(seed, tick, i, stream_flip) < 0.5 else 1.5
+                                                    v1 *= mult
+                                                elif k_kind == K_DANGER:
+                                                    clamped = v0
+                                                    if clamped < 0.0:
+                                                        clamped = 0.0
+                                                    if clamped > 1.0:
+                                                        clamped = 1.0
+                                                    v0 = 1.0 - clamped
+                                            if conf > 0.0:
+                                                final_conf = conf if conf <= 1.0 else 1.0
+                                                # Determine target slot on receiver j
+                                                target_slot = b_slot
+                                                if target_slot < 0 or k_kind == K_EPISODE:
+                                                    target_slot = start
+                                                    lowest = 1e30
+                                                    for candidate in range(start, start + MEM_WAYS):
+                                                        if candidate != s_taken0 and candidate != s_taken1:
+                                                            if m_kind[j, candidate] == K_EMPTY:
+                                                                target_slot = candidate
+                                                                break
+                                                            dt_c = tick - m_stamp[j, candidate]
+                                                            if dt_c < 0:
+                                                                dt_c = 0
+                                                            eff_c = m_conf[j, candidate] * ti.exp(-DEFAULT_DECAY * ti.cast(dt_c, ti.f32))
+                                                            if eff_c < lowest:
+                                                                target_slot = candidate
+                                                                lowest = eff_c
+                                                if claimed_count == 0:
+                                                    s_taken0 = target_slot
+                                                elif claimed_count == 1:
+                                                    s_taken1 = target_slot
+                                                    
+                                                cand_target[i, claimed_count] = target_slot
+                                                cand_recv[i, claimed_count] = j
+                                                cand_kind[i, claimed_count] = k_kind
+                                                cand_subj[i, claimed_count] = k_subj
+                                                cand_val[i, claimed_count, 0] = v0
+                                                cand_val[i, claimed_count, 1] = v1
+                                                cand_val[i, claimed_count, 2] = v2
+                                                cand_conf[i, claimed_count] = final_conf
+                                                cand_hops[i, claimed_count] = m_hops[i, winner] + 1
+                                                
+                                                # Atomic claim on receiver slot
+                                                ti.atomic_min(claim_id[j, target_slot], a_id[i])
+                                                claimed_count += 1
+
+    @ti.kernel
     def k_exchange_commit(tick: ti.i32):
         for i in range(n_cap):
             if alive[i] != 0:
@@ -842,7 +1004,10 @@ def build(st, cfg, **tables):
             use_fixed_lie = 0 if lie_prob is None else 1
             f_lie = float(lie_prob) if lie_prob is not None else 0.0
             k_exchange_init()
-            k_exchange_candidates(t, s, f_trust, use_fixed_trust, f_lie, use_fixed_lie)
+            if optimized:
+                k_exchange_candidates_fast(t, s, f_trust, use_fixed_trust, f_lie, use_fixed_lie)
+            else:
+                k_exchange_candidates(t, s, f_trust, use_fixed_trust, f_lie, use_fixed_lie)
             k_exchange_commit(t)
 
         def exchange_pair(self, i, j, tick=None, seed=None, trust=1.0, lie_prob=0.0):

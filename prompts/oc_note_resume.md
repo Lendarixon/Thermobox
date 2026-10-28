@@ -1,0 +1,2 @@
+NOTE FROM THE LEAD: the previous Codex worker for this task was stopped after a few minutes; partial edits may already exist in the files named below (check with `git diff` on those files only) and the notes file may exist: read them first and continue; keep what is correct. Other workers edit other files concurrently (gpu/gpu_sim.py + bridge, gpu/k_*.py, thermobox/world_soil.py): stay in your files, re-read before editing.
+

@@ -155,7 +155,17 @@ def generate_planet(
     # Initial water from sea level
     water = (elevation <= sea_level)
 
-    # 2. Steepest-Descent Hydrology (D4 flow routing)
+    # 2. Climate Base (Temperature and Precipitation / Base Moisture)
+    lat = np.abs(np.linspace(-1.0, 1.0, h, dtype=np.float32))[:, None]
+    temp_noise = _value_noise_2d(h, w, 4, 4, gen) * 0.15
+    temperature = 1.0 - 0.65 * lat - 0.45 * elevation + temp_noise
+    temperature = np.clip(temperature, 0.0, 1.0).astype(np.float32)
+
+    moist_noise = _fbm_2d(h, w, base_gy=4, base_gx=4, octaves=3, persistence=0.5, lacunarity=2.0, rng=gen)
+    moist_norm = (moist_noise + 1.0) * 0.5
+    base_moisture = 0.5 * moist_norm + 0.3 * (1.0 - np.abs(lat - 0.3))
+
+    # 3. Steepest-Descent Hydrology (D4 flow routing)
     # Find downstream receiver for each land cell
     receiver = -np.ones((h, w), dtype=np.int32)
     dy_list = [-1, 1, 0, 0]
@@ -182,10 +192,16 @@ def generate_planet(
                 # Local depression / inland pit: forms a lake
                 water[y, x] = True
 
-    # Flow accumulation in topological order (descending elevation)
-    flow = np.ones((h, w), dtype=np.float32)
-    sort_order = np.argsort(-elevation.ravel())
+    land = ~water
 
+    # Flow accumulation in topological order (descending elevation)
+    # Physical runoff generation: highland orographic relief & rainy areas feed stream heads
+    elev_land = np.clip((elevation - sea_level) / (1.0 - sea_level), 0.0, 1.0)
+    runoff = (elev_land ** 1.2) * (0.4 + 0.6 * np.clip(base_moisture, 0.0, 1.0)) + 0.05
+    flow = np.zeros((h, w), dtype=np.float32)
+    flow[land] = runoff[land]
+
+    sort_order = np.argsort(-elevation.ravel())
     flat_receiver = receiver.ravel()
     flat_flow = flow.ravel()
 
@@ -196,16 +212,27 @@ def generate_planet(
 
     flow = flat_flow.reshape((h, w))
 
-    # River array: flow accumulation normalised
-    # Rivers are channels formed on land and emptying into water
-    max_flow = float(np.max(flow))
-    if max_flow > 1.0:
-        river = (flow - 1.0) / (max_flow - 1.0)
+    # River formation: threshold chosen on flow accumulation so rivers form connected
+    # paths from highland/rainy sources to water, comprising ~2-6% of land.
+    if np.any(land):
+        thresh = float(np.quantile(flow[land], 0.965))
+        river_mask = (flow >= thresh) & land
+        max_flow = float(np.max(flow[land]))
     else:
-        river = np.zeros((h, w), dtype=np.float32)
+        thresh = 1.0
+        river_mask = np.zeros((h, w), dtype=bool)
+        max_flow = 1.0
+
+    river = np.zeros((h, w), dtype=np.float32)
+    if max_flow > thresh:
+        river[river_mask] = 0.5 + 0.5 * (
+            np.log(flow[river_mask]) - np.log(thresh)
+        ) / max(1e-4, np.log(max_flow) - np.log(thresh))
+    else:
+        river[river_mask] = 0.5
     river = np.clip(river, 0.0, 1.0).astype(np.float32)
 
-    # 3. Coast
+    # 4. Coast
     # Coast: land cells adjacent (4-connected) to water
     coast = np.zeros((h, w), dtype=bool)
     for dy, dx in zip(dy_list, dx_list):
@@ -220,17 +247,8 @@ def generate_planet(
             shifted_water[:, 1:] |= water[:, :-1]
         coast |= (~water & shifted_water)
 
-    # 4. Temperature and Moisture
-    # Temperature: latitude gradient (warm equator/center, cool poles) + elevation lapse rate + noise
-    lat = np.abs(np.linspace(-1.0, 1.0, h, dtype=np.float32))[:, None]
-    temp_noise = _value_noise_2d(h, w, 4, 4, gen) * 0.15
-    temperature = 1.0 - 0.65 * lat - 0.45 * elevation + temp_noise
-    temperature = np.clip(temperature, 0.0, 1.0).astype(np.float32)
-
-    # Moisture: base noise + proximity to water / rivers - rain shadow / elevation
-    moist_noise = _fbm_2d(h, w, base_gy=4, base_gx=4, octaves=3, persistence=0.5, lacunarity=2.0, rng=gen)
-    moist_norm = (moist_noise + 1.0) * 0.5
-    moisture = 0.5 * moist_norm + 0.3 * (1.0 - np.abs(lat - 0.3)) + 0.2 * river
+    # 5. Moisture (modulated by river channels)
+    moisture = base_moisture + 0.2 * river
     moisture = np.where(water, 1.0, moisture)
     moisture = np.clip(moisture, 0.0, 1.0).astype(np.float32)
 

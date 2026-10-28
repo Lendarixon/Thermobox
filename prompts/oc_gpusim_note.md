@@ -1,0 +1,2 @@
+NOTE FROM THE LEAD: the original Codex worker ran out of quota mid-way. Partial files exist in the repo: gpu/gpu_sim.py, gpu/bridge.py, gpu/bench_gpu_sim.py, headless_gpu.py, tests/test_gpu_sim.py, GPU_SIM_NOTES.md. Read them, run tests/test_gpu_sim.py (CPU backend) and continue until the requirements below are met and the tests pass; do not restart from scratch. Other workers edit gpu/k_social.py, gpu/k_know.py (optimisation), gpu/k_ecology.py, gpu/k_life.py (fixed floors) and thermobox/world_soil.py concurrently: touch those only for tiny hooks (re-read before editing).
+

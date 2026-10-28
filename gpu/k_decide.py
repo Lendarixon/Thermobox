@@ -205,6 +205,7 @@ class DecideKernel:
         self.intent_qty = ti.field(ti.f32, shape=(st.n_cap,))
         self.utilities = ti.field(ti.f32, shape=(st.n_cap, N_ACTIONS))
         self.action_counts = ti.field(ti.i32, shape=(N_ACTIONS,))
+        self.observed_cid = ti.field(ti.i32, shape=(st.n_cap,))
 
     def upload_tables(self, chem=None, eco=None, **tables):
         if chem is not None:
@@ -268,6 +269,7 @@ def build(st, cfg, **tables) -> DecideKernel:
     n_elements = cfg.n_elements
     base_metab = cfg.base_metab
     period = obj.decide_period
+    integrated_cadence = bool(tables.get("integrated_cadence", False))
 
     st_agents_alive = st.agents["alive"]
     st_agents_id = st.agents["id"]
@@ -310,12 +312,16 @@ def build(st, cfg, **tables) -> DecideKernel:
     intent_qty = obj.intent_qty
     utilities = obj.utilities
     action_counts = obj.action_counts
+    observed_cid = obj.observed_cid
 
     @ti.kernel
     def k_compute_utilities(current_tick: ti.i32):
         seed = st_seed[None]
         for i in range(n_cap):
-            if st_agents_alive[i] == 1:
+            if ti.static(integrated_cadence):
+                st_agents_last_action[i] = A_IDLE
+            if st_agents_alive[i] == 1 and (not integrated_cadence or
+                    (current_tick % period + st_agents_id[i] % period) % period == 0):
                 # Genome traits
                 learn_genes = ti.cast(st_agents_genome[i, G_LEARN], ti.f32) / 255.0
                 risk_genes = ti.cast(st_agents_genome[i, G_RISK], ti.f32) / 255.0
@@ -687,92 +693,119 @@ def build(st, cfg, **tables) -> DecideKernel:
                         denom = ti.max(1e-9, best_food_pred)
                         intent_qty[i] = ti.min(8.0, f_v / denom)
 
+    @ti.func
+    def resolve_one(i, current_tick):
+        observed_cid[i] = -1
+        if st_agents_alive[i] == 1:
+            if (current_tick % period + st_agents_id[i] % period) % period == 0:
+                act = st_agents_last_action[i]
+
+                # 1. Resolve Move
+                if act == A_MOVE:
+                    x0 = st_agents_x[i]
+                    y0 = st_agents_y[i]
+                    dx = intent_dir[i][0]
+                    dy = intent_dir[i][1]
+                    nx = ti.max(0, ti.min(width - 1, x0 + dx))
+                    ny = ti.max(0, ti.min(height - 1, y0 + dy))
+                    st_agents_x[i] = nx
+                    st_agents_y[i] = ny
+                    if dx != 0 or dy != 0:
+                        cell_idx = ny * width + nx
+                        rough = st_cells_roughness[cell_idx]
+                        cost = 0.1 * base_metab * (1.0 + rough)
+                        before = st_agents_energy[i]
+                        st_agents_energy[i] = ti.max(0.0, before - cost)
+                        paid = before - st_agents_energy[i]
+                        ti.atomic_add(st_scalars[0], paid)
+
+                # 2. Resolve Harvest
+                elif act == A_HARVEST:
+                    cur_cell = st_agents_y[i] * width + st_agents_x[i]
+                    carry_genes = ti.cast(st_agents_genome[i, G_CARRY], ti.f32) / 255.0
+                    carry_cap = 4.0 + 16.0 * carry_genes
+                    inv_sum = inv_sum_qty(st_agents_inv_cid, st_agents_inv_qty, i)
+                    room = ti.max(0.0, carry_cap - inv_sum)
+                    amount = ti.max(0.0, ti.min(intent_qty[i], room))
+                    t_kind = intent_target_kind[i]
+                    t_id = intent_target_id[i]
+
+                    if t_kind == 0: # element
+                        raw = inv_minerals_qty(st_agents_inv_cid, st_agents_inv_qty, i, n_elements)
+                        allowed = ti.max(0.0, 0.35 * carry_cap - raw)
+                        amount = ti.min(amount, allowed)
+                        harvested = ecology_harvest(st_cells_stock, cur_cell, t_id, amount)
+                        stored = inv_add(st_agents_inv_cid, st_agents_inv_qty, st_agents_inv_age, i, t_id, ti.min(room, harvested), 0.0)
+                        if stored > 0.0:
+                            observed_cid[i] = t_id
+                        if harvested > stored:
+                            ecology_emit(st_cells_stock, cur_cell, t_id, harvested - stored)
+                    elif t_kind == 1: # bio
+                        harvested = ecology_harvest_bio(st_cells_bio, cur_cell, t_id, amount)
+                        cid = table_bio_cids[t_id]
+                        stored = inv_add(st_agents_inv_cid, st_agents_inv_qty, st_agents_inv_age, i, cid, ti.min(room, harvested), 0.0)
+                        if stored > 0.0:
+                            observed_cid[i] = cid
+                        if harvested > stored:
+                            ti.atomic_add(st_cells_bio[cur_cell, t_id], harvested - stored)
+
+                # 3. Resolve Consume
+                elif act == A_CONSUME:
+                    cur_cell = st_agents_y[i] * width + st_agents_x[i]
+                    cid = intent_target_id[i]
+                    req_q = intent_qty[i]
+                    q = inv_remove(st_agents_inv_cid, st_agents_inv_qty, st_agents_inv_age, i, cid, req_q)
+                    if q > 0.0:
+                        observed_cid[i] = cid
+                        avail = table_exergy[cid] * q
+                        assim_gene = ti.cast(st_agents_genome[i, G_ASSIM], ti.f32) / 255.0
+                        efficiency = ti.min(0.95, 0.8 * (0.5 + 1.0 * assim_gene))
+                        before = st_agents_energy[i]
+                        st_agents_energy[i] = before + avail * efficiency
+                        gain = st_agents_energy[i] - before
+                        heat = avail - gain
+                        ti.atomic_add(st_scalars[0], heat)
+
+                        # Return constituent atoms to cell stock
+                        if cid < n_elements:
+                            ecology_emit(st_cells_stock, cur_cell, cid, q)
+                            st_agents_sat[i, cid] += q
+                        else:
+                            for e in range(n_elements):
+                                cnt = table_atom_counts[cid, e]
+                                if cnt > 0.0:
+                                    ecology_emit(st_cells_stock, cur_cell, e, q * cnt)
+                                    st_agents_sat[i, e] += q * cnt
+
+                # 4. Resolve Rest / Store
+                elif act == A_REST or act == A_STORE:
+                    st_agents_health[i] = ti.min(1.0, st_agents_health[i] + 0.003)
+
     @ti.kernel
     def k_resolve(current_tick: ti.i32):
         for i in range(n_cap):
-            if st_agents_alive[i] == 1:
-                if (current_tick % period + st_agents_id[i] % period) % period == 0:
-                    act = st_agents_last_action[i]
+            resolve_one(i, current_tick)
 
-                    # 1. Resolve Move
-                    if act == A_MOVE:
-                        x0 = st_agents_x[i]
-                        y0 = st_agents_y[i]
-                        dx = intent_dir[i][0]
-                        dy = intent_dir[i][1]
-                        nx = ti.max(0, ti.min(width - 1, x0 + dx))
-                        ny = ti.max(0, ti.min(height - 1, y0 + dy))
-                        st_agents_x[i] = nx
-                        st_agents_y[i] = ny
-                        if dx != 0 or dy != 0:
-                            cell_idx = ny * width + nx
-                            rough = st_cells_roughness[cell_idx]
-                            cost = 0.1 * base_metab * (1.0 + rough)
-                            before = st_agents_energy[i]
-                            st_agents_energy[i] = ti.max(0.0, before - cost)
-                            paid = before - st_agents_energy[i]
-                            ti.atomic_add(st_scalars[0], paid)
-
-                    # 2. Resolve Harvest
-                    elif act == A_HARVEST:
-                        cur_cell = st_agents_y[i] * width + st_agents_x[i]
-                        carry_genes = ti.cast(st_agents_genome[i, G_CARRY], ti.f32) / 255.0
-                        carry_cap = 4.0 + 16.0 * carry_genes
-                        inv_sum = inv_sum_qty(st_agents_inv_cid, st_agents_inv_qty, i)
-                        room = ti.max(0.0, carry_cap - inv_sum)
-                        amount = ti.max(0.0, ti.min(intent_qty[i], room))
-                        t_kind = intent_target_kind[i]
-                        t_id = intent_target_id[i]
-
-                        if t_kind == 0: # element
-                            raw = inv_minerals_qty(st_agents_inv_cid, st_agents_inv_qty, i, n_elements)
-                            allowed = ti.max(0.0, 0.35 * carry_cap - raw)
-                            amount = ti.min(amount, allowed)
-                            harvested = ecology_harvest(st_cells_stock, cur_cell, t_id, amount)
-                            stored = inv_add(st_agents_inv_cid, st_agents_inv_qty, st_agents_inv_age, i, t_id, ti.min(room, harvested), 0.0)
-                            if harvested > stored:
-                                ecology_emit(st_cells_stock, cur_cell, t_id, harvested - stored)
-                        elif t_kind == 1: # bio
-                            harvested = ecology_harvest_bio(st_cells_bio, cur_cell, t_id, amount)
-                            cid = table_bio_cids[t_id]
-                            stored = inv_add(st_agents_inv_cid, st_agents_inv_qty, st_agents_inv_age, i, cid, ti.min(room, harvested), 0.0)
-                            if harvested > stored:
-                                ti.atomic_add(st_cells_bio[cur_cell, t_id], harvested - stored)
-
-                    # 3. Resolve Consume
-                    elif act == A_CONSUME:
-                        cur_cell = st_agents_y[i] * width + st_agents_x[i]
-                        cid = intent_target_id[i]
-                        req_q = intent_qty[i]
-                        q = inv_remove(st_agents_inv_cid, st_agents_inv_qty, st_agents_inv_age, i, cid, req_q)
-                        if q > 0.0:
-                            avail = table_exergy[cid] * q
-                            assim_gene = ti.cast(st_agents_genome[i, G_ASSIM], ti.f32) / 255.0
-                            efficiency = ti.min(0.95, 0.8 * (0.5 + 1.0 * assim_gene))
-                            before = st_agents_energy[i]
-                            st_agents_energy[i] = before + avail * efficiency
-                            gain = st_agents_energy[i] - before
-                            heat = avail - gain
-                            ti.atomic_add(st_scalars[0], heat)
-
-                            # Return constituent atoms to cell stock
-                            if cid < n_elements:
-                                ecology_emit(st_cells_stock, cur_cell, cid, q)
-                                st_agents_sat[i, cid] += q
-                            else:
-                                for e in range(n_elements):
-                                    cnt = table_atom_counts[cid, e]
-                                    if cnt > 0.0:
-                                        ecology_emit(st_cells_stock, cur_cell, e, q * cnt)
-                                        st_agents_sat[i, e] += q * cnt
-
-                    # 4. Resolve Rest / Store
-                    elif act == A_REST or act == A_STORE:
-                        st_agents_health[i] = ti.min(1.0, st_agents_health[i] + 0.003)
+    @ti.kernel
+    def k_resolve_device(current_tick: ti.i32):
+        # Bins refer to pre-move cells. Harvesters/consumers stay in their
+        # original cell; movers never touch stock. Thus one cell owns all
+        # resource writes and scarce-stock allocation has stable row order.
+        for cell in range(st.n_cells):
+            for pos in range(st_cell_start[cell], st_cell_start[cell + 1]):
+                resolve_one(st_cell_agents[pos], current_tick)
 
     obj._k_compute_utilities = k_compute_utilities
     obj._k_decide = k_decide
     obj._k_resolve = k_resolve
+
+    def step_device(tick):
+        # The integrator owns st.tick and supplies the host tick argument.
+        obj._k_compute_utilities(int(tick))
+        obj._k_decide(int(tick))
+        k_resolve_device(int(tick))
+
+    obj.step_device = step_device
 
     def compute_utilities(tick=None):
         t = st.tick[None] if tick is None else int(tick)
