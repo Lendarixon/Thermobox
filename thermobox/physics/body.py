@@ -240,7 +240,7 @@ def metabolize(
     el: Any = None,
     fuel_release_energy_per_unit: float = 1.0,
     fuel_el_fractions: np.ndarray | None = None,
-    k0: float = 0.1,
+    k0: float = 0.005,
     Ea: float = 1.0,
     dissipation_fraction: float = 0.2,
     catabolism_efficiency: float = 0.5,

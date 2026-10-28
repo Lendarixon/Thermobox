@@ -134,6 +134,7 @@ class PhysicsLayer(Layer):
         # Set heat capacity from ecology stock if available
         if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
             self.thermal_field.set_heat_capacity(self.sim.eco.stock * self.sim.chem.elem_mass, self.elements.cp)
+            self._prev_eco_stock = self.sim.eco.stock.copy()
 
         # Initialize body composition for currently alive agents
         alive = np.flatnonzero(self.sim.a["alive"])
@@ -296,7 +297,21 @@ class PhysicsLayer(Layer):
         """Execute physics loop: thermal field, metabolism, toxicity, wear, deaths, births."""
         dt = 1.0
 
-        # 1. Thermal field step: solar absorption, conduction, radiation
+        # 1. Thermal field step: credit sensible heat of incoming mineral influx, then advance field
+        if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
+            if not hasattr(self, "_prev_eco_stock"):
+                self._prev_eco_stock = self.sim.eco.stock.copy()
+            cur_stock = self.sim.eco.stock
+            d_stock = np.maximum(0.0, cur_stock - self._prev_eco_stock)
+            dC = np.sum(d_stock * self.sim.chem.elem_mass * self.elements.cp, axis=-1)
+            total_d_heat = 0.0
+            for idx in np.flatnonzero(dC > 0):
+                q_inf = float(dC.ravel()[idx] * self.thermal_field.T_at(int(idx)))
+                self.thermal_field.add_heat(int(idx), q_inf)
+                total_d_heat += q_inf
+            self._cumulative_reaction_heat += total_d_heat
+            self._prev_eco_stock = cur_stock.copy()
+
         field_res = self.thermal_field.step(
             dt=dt,
             solar_flux=self.solar_flux,
@@ -341,12 +356,11 @@ class PhysicsLayer(Layer):
                     # Ingestion matter transfer:
                     # Food atoms were emitted to eco.stock by sim._consume.
                     # Structural assimilation transfers incorporable matter to body_el.
-                    assim_eff = float(self.physio["assim_eff"][r])
                     cell = self._cell(int(r))
-                    dM = (dE / 1.0) * assim_eff * 0.05
                     if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
                         stock_mass = self.sim.eco.stock[cell] * self.sim.chem.elem_mass
                         avail = float(np.sum(stock_mass))
+                        dM = min(avail * 0.5, dE)
                         if avail > dM and dM > 0:
                             frac_stock = stock_mass / max(1e-6, avail)
                             transfer = dM * frac_stock
@@ -394,6 +408,7 @@ class PhysicsLayer(Layer):
             phys=self.physio,
             el=self.elements,
             heat_exchange_k=0.0,
+            k0=0.005,
         )
         mass_after_metab = float(np.sum(self.body.body_el[alive].astype(np.float64)))
         self._mass_efflux += max(0.0, mass_before_metab - mass_after_metab)
@@ -415,7 +430,8 @@ class PhysicsLayer(Layer):
                 self.body.T_body[r] = new_t
                 q += cap_body * (old_t - float(self.body.T_body[r]))
             self.thermal_field.add_heat(cell, q)
-            self.sim.energy_heat += float(metab_res.heat[k] + metab_res.useful_work[k])
+            fuel_burned = float(metab_res.heat[k] + metab_res.useful_work[k] - metab_res.catabolic_energy[k])
+            self.sim.energy_heat += fuel_burned
 
             waste = metab_res.waste_el[k]
             if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
@@ -427,6 +443,7 @@ class PhysicsLayer(Layer):
         # 5. Damage accumulation and repair
         m_alive = body_mass(self.body, alive)
         metabolic_rates = np.asarray(metab_res.heat) + np.asarray(metab_res.useful_work)
+        repair_avail = np.minimum(self.body.fuel[alive], metabolic_rates * 1.5)
 
         damage_res = accumulate(
             damage=self.body.damage,
@@ -438,7 +455,7 @@ class PhysicsLayer(Layer):
             toxic_load=toxic_loads,
             metabolic_rate=metabolic_rates,
             repair_eff=self.physio["repair_eff"][alive],
-            available_energy=self.body.fuel[alive],
+            available_energy=repair_avail,
         )
 
         # Repair cost drawn from fuel; dissipated heat to thermal field
@@ -490,7 +507,9 @@ class PhysicsLayer(Layer):
             for i in alive:
                 if not free_slots or int(np.sum(self.sim.a["alive"])) >= self.sim.active_limit:
                     break
-                if not can_reproduce(self.body, int(i), self.elements):
+                if not can_reproduce(self.body, int(i), self.elements, min_mass_factor=0.85):
+                    continue
+                if self.body.fuel[i] < 35.0 or self.sim.a["age_ticks"][i] < 20:
                     continue
                 fec = float(self.physio["fecundity"][i])
                 if self.sim.rng.random() >= 0.05 * fec:
@@ -628,7 +647,7 @@ class PhysicsLayer(Layer):
 
         death_share = float(thermal_stress_deaths_share(self.deaths_causes_total))
 
-        return {
+        res = {
             "phys_T_mean": t_mean,
             "phys_T_min": t_min,
             "phys_T_max": t_max,
@@ -639,6 +658,11 @@ class PhysicsLayer(Layer):
             "thermal_stress_deaths_share": death_share,
             "phys_thermal_stress_deaths_share": death_share,
         }
+        if hasattr(self.sim, "ledger"):
+            ledger = self.sim.ledger()
+            res["mass_total"] = float(ledger["mass_total"])
+            res["mass_drift"] = float(ledger["mass_drift"])
+        return res
 
     # --- Persistence -------------------------------------------------------
 

@@ -56,3 +56,4 @@
 14:57 | physics headless seed1: EXTINCT (alive 0 by t~700, 58% thermal deaths, mass drift 188k abs): agy FIX card started; GPU Vulkan smokes running serialized (logs/gpu_smoke_all.log)
 15:02 | G2 CPU smoke fails an invariant (19133526 vs 19200000, 0.35% rel): open defect; vulkan smokes g1,g3-g6 running serialized
 15:10 | Vulkan smokes OK: g1 2.68ms(cpu 1.01), g3 5.49 (cpu 14.89), g4 16.05 (cpu 76.73) @200k agents; g5,g6 running; G2 mass defect -> agy G2fix; codex physics verifier also could not run python (edits unexecuted) -> lead rerun
+15:21 | OWNER: Gemini quota 30% left for ~79h -> audit docs/GEMINI_AUDIT.md; freeze new Gemini spawns; only PHYS_FIX and G2fix still running

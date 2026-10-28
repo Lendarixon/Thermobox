@@ -24,7 +24,7 @@ def _has(body, key: str) -> bool:
     return hasattr(body, key)
 
 
-def can_reproduce(body, rows, el, min_mass_factor: float = 1.5):
+def can_reproduce(body, rows, el, min_mass_factor: float = 0.85):
     """Check if agent(s) at rows have enough mass, integrity and fuel to reproduce.
 
     Parameters

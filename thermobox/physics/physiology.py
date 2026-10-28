@@ -30,8 +30,8 @@ from thermobox.contracts import (
 # - fecundity: [0.5, 2.0] - reproductive investment / rate factor
 PHYSIOLOGY_RANGES: dict[str, tuple[float, float]] = {
     "enzyme_eff": (0.5, 2.0),
-    "T_opt": (0.6, 1.8),
-    "T_width": (0.1, 0.6),
+    "T_opt": (0.8, 1.2),
+    "T_width": (0.2, 0.6),
     "repair_eff": (0.1, 0.9),
     "assim_eff": (0.3, 0.95),
     "surface_k": (0.5, 2.0),
@@ -94,13 +94,13 @@ def physiology(genome: np.ndarray) -> dict[str, np.ndarray]:
     enzyme_eff = 0.5 + 1.5 * mix_enz
 
     # 2. T_opt and T_width: spare combination of G_TOXRES and G_LONGEV
-    # T_opt in [0.6, 1.8], centered at 1.2 in reduced thermal units
+    # T_opt in [0.8, 1.2], centered at 1.0 in reduced thermal units
     mix_opt = 0.5 * u_toxres + 0.5 * (1.0 - u_longev)
-    T_opt = 0.6 + 1.2 * mix_opt
+    T_opt = 0.8 + 0.4 * mix_opt
 
-    # T_width in [0.1, 0.6], thermal niche tolerance width
+    # T_width in [0.2, 0.6], thermal niche tolerance width
     mix_width = 0.5 * u_toxres + 0.5 * u_longev
-    T_width = 0.1 + 0.5 * mix_width
+    T_width = 0.2 + 0.4 * mix_width
 
     # 3. repair_eff from G_LONGEV in [0.1, 0.9]
     repair_eff = 0.1 + 0.8 * u_longev
