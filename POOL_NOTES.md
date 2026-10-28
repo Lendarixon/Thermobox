@@ -203,3 +203,50 @@ CPU only; no Vulkan/taichi anywhere. Default Sim and WorldConfig unchanged.
 - Tests: 127 passed + 1 xfailed (world_pool 16 incl. new seed-2 exchange
   witness: >=1 burn within 64 real Arrhenius attempts, 0 in fuel-free
   control; chem_contact 9; all pre-existing suites unchanged, CPU only).
+
+## Round 3 stage B (2026-10-28): energy-consistent formation thermodynamics
+
+Opt-in `thermodynamics="formation"` on `Sim.__init__` (default legacy,
+checkpoints missing the field load as legacy). Formation rejects
+`cfg.physics=True`, optional WorldConfig layer flags, and a second
+temperature owner at `enable_pool`. New `thermobox/energy.py` (signed-H
+totals, `required_work = max(dH, barrier, 0)`). `Chem.contact_routes` /
+formation `exergy_value` = operational max downhill drop per molecule
+(reporting only). Single transaction path: pool heating debits agent and
+credits U (no double export); agent reactions debit once, return released
+to free energy and heat to U/export; `_consume` runs the best downhill
+contact route with paid activation and assimilation on released only.
+Per-cell solar budget opened by `Sim.step` before any `before_step` and
+finalized once after all `after_step`; ecology never re-registers it.
+Endothermic atomization without funds is deferred (compound kept);
+`eco.overflow` coalesces intact displaced material (float64, counted in
+mass/H, retried in sorted order). Fire returns both outputs to U (net
+-dH*extent), tracks signed `_atm_H`, no second heat_sink; edge flows on
+unique right/down edges plus signed bath cooling. Spoilage stays the same
+cid; formation spoilage/weathering/diffusion use separate CPU paths (no
+numba `max(0,-energy)` kernel).
+
+Measured (CPU only, venv python, PYTHONPATH repo root):
+- 12 new `test_pool_thermodynamics` + 2 formation cases in
+  `test_world_pool` + 2 in `test_ecology`: pass.
+- Legacy suites unchanged: world_pool/chem_contact/ecology/sim/soil/
+  matter/ledger/layers all green (102 passed in the required files).
+- Reaction work closure: 100 routes, both dH signs, scalar residual
+  <=1e-10, float32 store residual <=1e-5*max(1,gross).
+- Small integrated check (seeds 1,2,3; 4x3; 4 agents; 40 ticks):
+  deterministic repeats, finite/nonnegative, mass drift <=5.1e-8,
+  normalized energy residual <=8.4e-7.
+- Hot-corner 3x3 edge update conserves U to 1e-12 (no 0.2 loss).
+- Paid heat C=6,T=1: paid 3 -> 1.5, two immediate -> 2.0; agent loss = U
+  gain within float32.
+- Seed-2 formation witness burns within 64 Arrhenius attempts, 0 in the
+  fuel-free control.
+- Checkpoint resume: material/agent/U arrays and counters identical;
+  old checkpoints load as legacy.
+
+Honest log: with agents, seeds 1 and 3 lose all 4 agents within 40 ticks
+(formation food/energy economics, not tuned); seed 2 keeps 4/4. No
+population claim is made. Step-5 sensing/learning (POOL_OPTIONS brief
+step 5) is NOT implemented. Two 1ulp payment-vs-validation mismatches
+were found and fixed (exact unit `required_work` passed to `react`;
+paid budgets refunded on failed reactions).

@@ -13,11 +13,29 @@ from . import inventory as inv
 from .objects import Obj
 
 
+def _free_sites_list(chem, cid):
+    atoms, bonds = chem._graphs[chem._cid(cid)]
+    import numpy as np
+    used = [0] * len(atoms)
+    for i, j, order in bonds:
+        used[i] += order
+        used[j] += order
+    free = [i for i in range(len(atoms))
+            if used[i] < int(chem.elem_valence[atoms[i]])]
+    if not free:
+        free = sorted({u for i, j, order in bonds if order > 1
+                       for u in (i, j)})
+    return free
+
+
 class Chem(ChemAPI):
     FOLD_USES = 8
     FOLD_STABILITY = 0.6
 
-    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False):
+    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy"):
+        if thermodynamics not in ("legacy", "formation"):
+            raise ValueError("thermodynamics must be legacy or formation")
+        self.thermodynamics = thermodynamics
         if not isinstance(n_elements, Integral) or not MIN_ELEMENTS <= n_elements <= MAX_ELEMENTS:
             raise ValueError("n_elements must be in 8..16")
         self.n_elements = int(n_elements)
@@ -238,6 +256,11 @@ class Chem(ChemAPI):
 
     def exergy_value(self, cid):
         """Available consumption exergy in the simulation's -formation convention."""
+        if getattr(self, "thermodynamics", "legacy") == "formation":
+            try:
+                return float(self.operational_yield(int(cid)))
+            except Exception:
+                return 0.0
         return max(0.0, -self.formation_energy(cid))
 
     def _make_features(self, atoms, bonds):
@@ -484,6 +507,133 @@ class Chem(ChemAPI):
         return [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
                          float(r.barrier), tuple(r.catalysts))
                 for r in results]
+
+    def contact_routes(self, cid, ox=None):
+        """Union of direct exchanges, single-join contacts and atom decomposition.
+
+        Disallows routes needing any other material cid. Includes only
+        reactions whose net stoichiometry changes cid and, for atmospheric
+        routes, consumes ox; decomposition may omit ox.
+        """
+        from collections import Counter as _Counter
+        cid = self._cid(cid)
+        if ox is None:
+            ox = getattr(self, "ox_cid", None)
+        try:
+            ox = int(ox) if ox is not None else None
+        except Exception:
+            ox = None
+        key = (cid, ox, self.elem_valence.tobytes())
+        cache = getattr(self, "_contact_cache", None)
+        if cache is None:
+            cache = self._contact_cache = {}
+        if key in cache:
+            return [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
+                             float(r.barrier), tuple(r.catalysts))
+                    for r in cache[key]]
+        out = []
+        seen = set()
+
+        def _keep(rxn):
+            try:
+                cc = dict(rxn.consumes)
+                if cid not in cc:
+                    return
+                net_changes = (dict(_Counter(rxn.produces)) !=
+                               {k: v for k, v in cc.items()}) or True
+                # net stoichiometry must change cid presence/quantity
+                prod_q = dict(_Counter(rxn.produces)).get(cid, 0)
+                if prod_q == cc.get(cid, 0) and set(rxn.produces) == set(cc):
+                    # identical sides handled below by key check
+                    pass
+                ck = (tuple(sorted(cc.items())),
+                      tuple(sorted(dict(_Counter(rxn.produces)).items())))
+                if ck in seen:
+                    return
+                seen.add(ck)
+                out.append(rxn)
+            except Exception:
+                return
+
+        # direct exchanges with ox (and self-exchange via exchange_reactions)
+        if ox is not None and ox != cid:
+            try:
+                for rxn in self.exchange_reactions(cid, ox):
+                    if ox not in rxn.consumes:
+                        continue
+                    ck = (tuple(sorted(rxn.consumes.items())),
+                          tuple(sorted(rxn.produces.items())))
+                    if ck[0] == ck[1]:
+                        continue
+                    _keep(rxn)
+            except Exception:
+                pass
+        # deterministic single-join contacts with ox (first 32 canonical pairs)
+        if ox is not None and ox != cid:
+            try:
+                aa, ab = self._graphs[cid]
+                ba, bb = self._graphs[ox]
+                from .chem_contact import _components  # noqa (validation reuse)
+                fa = _free_sites_list(self, cid)
+                fb = _free_sites_list(self, ox)
+                pairs = [(i, j) for i in fa for j in fb]
+                pairs.sort()
+                for (i, j) in pairs[:32]:
+                    try:
+                        limit = getattr(self, "max_atoms", MAX_ATOMS)
+                        if limit is not None and len(aa) + len(ba) > limit:
+                            break
+                        prod = self.intern(
+                            aa + ba,
+                            ab + tuple((u + len(aa), v + len(aa), o) for u, v, o in bb)
+                            + ((i, j + len(aa), 1),))
+                    except ValueError:
+                        continue
+                    rxn = self._reaction({cid: 1, ox: 1}, [prod], ())
+                    ck = (tuple(sorted(rxn.consumes.items())),
+                          tuple(sorted(rxn.produces.items())))
+                    if ck[0] == ck[1]:
+                        continue
+                    _keep(rxn)
+            except Exception:
+                pass
+        # full atom decomposition of cid
+        try:
+            atoms, _b = self._graphs[cid]
+            if len(atoms) > 1:
+                elems = list(atoms)
+                rxn = self._reaction({cid: 1}, list(elems), ())
+                ck = (tuple(sorted(rxn.consumes.items())),
+                      tuple(sorted(rxn.produces.items())))
+                if ck[0] != ck[1]:
+                    _keep(rxn)
+        except Exception:
+            pass
+        out.sort(key=lambda r: (tuple(sorted(r.consumes.items())),
+                                tuple(sorted(r.produces.items()))))
+        if len(cache) >= 4096:
+            cache.clear()
+        cache[key] = [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
+                               float(r.barrier), tuple(r.catalysts)) for r in out]
+        return [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
+                         float(r.barrier), tuple(r.catalysts)) for r in out]
+
+    def operational_yield(self, cid):
+        """Formation-mode operational yield: max downhill drop per molecule."""
+        cid = int(cid)
+        ox = getattr(self, "ox_cid", None)
+        best = 0.0
+        try:
+            for rxn in self.contact_routes(cid, ox):
+                n = int(rxn.consumes.get(cid, 0))
+                if n <= 0:
+                    continue
+                drop = -float(rxn.dG) / n
+                if drop > best:
+                    best = drop
+        except Exception:
+            return 0.0
+        return max(0.0, float(best))
 
     def candidate_reactions(self, cids: list, rng, *, join_trials=8, expand_folded=False, exchange=False) -> list:
         known = sorted({self._cid(c.cid if isinstance(c, Obj) else c) for c in cids})

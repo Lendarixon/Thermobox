@@ -262,3 +262,47 @@ def test_long_run_nonnegative_deterministic_and_accounted():
         np.testing.assert_array_equal(getattr(left, name), getattr(right, name))
     assert left.energy_in_total == 120 * left.n_cells * left.sunlight
     assert left.influx_total == right.influx_total > 0
+
+
+def _formation_eco(seed=1, width=4, height=3):
+    from thermobox.sim import Sim
+    cfg = WorldConfig(seed=seed, width=width, height=height, n_agents=0,
+                      max_agents=12)
+    sim = Sim(cfg, thermodynamics="formation")
+    return sim, sim.eco
+
+
+def test_formation_overflow_keeps_intact_material():
+    sim, eco = _formation_eco()
+    chem = eco.chem
+    cids = [chem.intern((k % chem.n_elements, (k + 1) % chem.n_elements),
+                        ((0, 1, 1),)) for k in range(5)]
+    for c in cids[:4]:
+        eco._store(0, c, 1.0)
+    assert np.all(eco.waste_cid[0] >= 0)
+    eco._store(0, cids[4], 2.0)
+    assert (0, cids[4]) in eco.overflow
+    assert eco.overflow[(0, cids[4])] == pytest.approx(2.0)
+    # retry while full keeps it; freeing a slot recovers it
+    eco._retry_overflow()
+    assert (0, cids[4]) in eco.overflow
+    slot = 0
+    eco.waste_cid[0, slot] = -1
+    eco.waste_qty[0, slot] = 0.0
+    eco._retry_overflow()
+    assert (0, cids[4]) not in eco.overflow
+    assert int(cids[4]) in eco.waste_cid[0]
+    assert eco.overflow_mass() == pytest.approx(0.0)
+
+
+def test_formation_solar_budget_single_registration():
+    sim, eco = _formation_eco()
+    eco.open_solar_budget()
+    before = eco.energy_in_total
+    eco.open_solar_budget()
+    assert eco.energy_in_total == before  # created exactly once
+    paid = eco._pay_solar(0, 100.0)
+    assert paid == pytest.approx(eco.sunlight)
+    rem = eco.finalize_solar_budget()
+    assert rem == pytest.approx((eco.n_cells - 1) * eco.sunlight)
+    assert eco.finalize_solar_budget() == 0.0

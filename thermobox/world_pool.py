@@ -122,15 +122,61 @@ class PoolLayer(Layer):
         self._atom_cache = {}
         self._heat_probe_cache = None
         self._searched = set()  # cids already probed for fire reactions
+        self.formation = (getattr(sim, "thermodynamics", "legacy") == "formation")
+        self.U = np.full(self.C, float(heat_cap) * T_AMBIENT, dtype=np.float64)
+        self._atm_H = 0.0
+        self._exported_heat = 0.0
+        self._bath_exchange = 0.0
+        self._boundary_input = 0.0
+        self.fire_lists = {}
+
+    def _sync_T_from_U(self):
+        self.T_cell = np.asarray(self.U, dtype=np.float64) / float(self.heat_cap)
+
+    def _sync_U_from_T(self):
+        self.U = np.asarray(self.T_cell, dtype=np.float64) * float(self.heat_cap)
+
+    def set_temperature_for_test(self, cell, T):
+        """Explicit boundary-work injection helper for formation-mode tests."""
+        cell = int(cell)
+        T = float(T)
+        if not self.formation:
+            self.T_cell[cell] = T
+            return 0.0
+        old_U = float(self.U[cell])
+        new_U = float(self.heat_cap) * T
+        dU = new_U - old_U
+        self.U[cell] = new_U
+        self._sync_T_from_U()
+        self._boundary_input += dU
+        try:
+            self.sim._energy_boundary += dU
+        except Exception:
+            pass
+        return dU
+
+    def pool_H_total(self):
+        total = 0.0
+        for cid in np.unique(self.pool_cid):
+            if cid >= 0:
+                try:
+                    H = float(self.sim.chem.formation_energy(int(cid)))
+                except Exception:
+                    continue
+                total += H * float(self.pool_qty[self.pool_cid == cid].sum(dtype=np.float64))
+        return float(total)
 
     # --- setup ------------------------------------------------------
     def on_init(self):
+        if getattr(self, "formation", False):
+            self._sync_T_from_U()
         expected = int(self.sim.cfg.width * self.sim.cfg.height)
         if self.pool_cid.shape[0] != expected:
             self.C = expected
             self.pool_cid = np.full((self.C, self.K), -1, dtype=np.int32)
             self.pool_qty = np.zeros((self.C, self.K), dtype=np.float32)
             self.T_cell = np.full(self.C, T_AMBIENT, dtype=np.float64)
+            self.U = np.full(self.C, float(self.heat_cap) * T_AMBIENT, dtype=np.float64)
             self._burned_mark = np.zeros(self.C, dtype=np.float64)
             self._seeded = False
         if not self._seeded:
@@ -196,6 +242,13 @@ class PoolLayer(Layer):
         if not fuels:
             return
         for f in fuels:
+            if getattr(self, "formation", False):
+                lst = self.fire_lists.setdefault(int(f), [])
+                key = (tuple(sorted(rxn.consumes.items())),
+                       tuple(sorted(rxn.produces.items())))
+                if all((tuple(sorted(r.consumes.items())), tuple(sorted(r.produces.items()))) != key
+                       for r in lst):
+                    lst.append(rxn)
             if f not in self.fire_rxns or rxn.dG < self.fire_rxns[f].dG:
                 self.fire_rxns[f] = rxn
 
@@ -239,6 +292,15 @@ class PoolLayer(Layer):
                     continue
                 for rxn in xcands:
                     self._keep_fire_rxn(rxn)
+        if getattr(self, "formation", False):
+            for f in sorted(c for c in cids
+                            if c >= chem.n_elements and c != int(self.ox_cid)):
+                try:
+                    routes = chem.contact_routes(f, int(self.ox_cid))
+                except Exception:
+                    continue
+                for rxn in routes:
+                    self._keep_fire_rxn(rxn)
         self._searched |= set(cids)
 
     def _probe_fire_cid(self, cid, trials=24):
@@ -270,6 +332,15 @@ class PoolLayer(Layer):
             except Exception:
                 xcands = []
             for rxn in xcands:
+                if cid not in rxn.consumes:
+                    continue
+                self._keep_fire_rxn(rxn)
+        if getattr(self, "formation", False):
+            try:
+                routes = chem.contact_routes(cid, int(self.ox_cid))
+            except Exception:
+                routes = []
+            for rxn in routes:
                 if cid not in rxn.consumes:
                     continue
                 self._keep_fire_rxn(rxn)
@@ -382,6 +453,27 @@ class PoolLayer(Layer):
             if moved:
                 break
         if not moved:
+            if getattr(self, "formation", False):
+                # Paid atomization: endothermic dissolution needs solar work.
+                # Without funds the original compound is kept via eco overflow.
+                from .energy import required_work
+                H = float(self.sim.chem.formation_energy(int(vcid)))
+                dH = -H * float(vqty)
+                paid = 0.0
+                try:
+                    paid = self.sim.eco._pay_solar(int(cell), max(0.0, dH))
+                except Exception:
+                    paid = 0.0
+                if dH > 0 and paid < dH - 1e-12:
+                    # defer: keep victim in place, stash incoming into overflow
+                    key = (int(cell), int(cid))
+                    self.sim.eco.overflow[key] = float(self.sim.eco.overflow.get(key, 0.0)) + float(qty)
+                    return 0.0
+                if dH < 0:
+                    try:
+                        self.sim.eco._formation_export += -dH
+                    except Exception:
+                        pass
             counts = self._counts(vcid)
             self.sim.eco.stock[cell] += (counts * vqty).astype(np.float32)
             self.mineralized_mass += vmass
@@ -474,6 +566,21 @@ class PoolLayer(Layer):
         if float(a["energy"][i]) < energy:
             return 0.0
         cell = int(a["y"][i]) * int(sim.cfg.width) + int(a["x"][i])
+        if getattr(self, "formation", False):
+            before = float(a["energy"][i])
+            a["energy"][i] = np.float32(max(0.0, before - energy))
+            paid = before - float(a["energy"][i])
+            self.U[int(cell)] += paid
+            self._sync_T_from_U()
+            self.heats += 1
+            if not self._is_fuel_cell(cell):
+                self.heats_no_fuel += 1
+            aid = int(a["id"][i])
+            if (aid, cell) not in self.pending:
+                self.pending[aid, cell] = dict(tick=sim.tick,
+                                               burned=self._burned_mark[cell],
+                                               expected=0.0)
+            return paid
         paid = sim._pay(i, energy)
         self.T_cell[cell] += paid / self.heat_cap
         self.heats += 1
@@ -558,6 +665,8 @@ class PoolLayer(Layer):
         Per-cause misses are counted (no fuel / missing co-reactant /
         below barrier incl. Arrhenius/react rejections) so ignition failure
         is diagnosable instead of silent. Returns net heat added (>= 0)."""
+        if getattr(self, "formation", False):
+            return self._burn_cell_formation(cell)
         chem = self.sim.chem
         T = float(self.T_cell[cell])
         present = {}
@@ -663,6 +772,130 @@ class PoolLayer(Layer):
             self.fire_below_barrier += 1
         return 0.0
 
+    def _burn_cell_formation(self, cell):
+        """Formation-mode fire: borrow barrier from U, return both outputs to U."""
+        chem = self.sim.chem
+        cell = int(cell)
+        T = float(self.U[cell] / float(self.heat_cap))
+        present = {}
+        for s in range(self.K):
+            c = int(self.pool_cid[cell, s])
+            q = float(self.pool_qty[cell, s])
+            if c >= 0 and q > 0:
+                present[c] = present.get(c, 0.0) + q
+        if not present:
+            self.fire_no_fuel += 1
+            return 0.0
+        # thermal routes: consume ox + non-ox, dH<0, dG<-0.05, non-atm reactants present
+        cands = []
+        for f, q in present.items():
+            if f == int(self.ox_cid) or f < chem.n_elements:
+                continue
+            for rxn in self.fire_lists.get(int(f), ([self.fire_rxns[f]] if f in self.fire_rxns else [])):
+                try:
+                    if self.ox_cid not in rxn.consumes or not rxn.dG < -0.05:
+                        continue
+                    dh = (sum(chem.formation_energy(c) * qq for c, qq in rxn.produces.items())
+                          - sum(chem.formation_energy(c) * qq for c, qq in rxn.consumes.items()))
+                    if not dh < 0:
+                        continue
+                    if not all((c == self.ox_cid or c in present) for c in rxn.consumes if c != self.ox_cid):
+                        continue
+                    if any(c < chem.n_elements and c != self.ox_cid for c in rxn.consumes):
+                        continue
+                    if T < max(float(rxn.barrier), self.ignition_T):
+                        continue
+                    cands.append((f, rxn, dh))
+                except Exception:
+                    continue
+        if not cands:
+            # distinguish no-fuel vs below-barrier
+            any_fuel = any((f in self.fire_rxns or f in self.fire_lists) and
+                           any(self.ox_cid in r.consumes for r in
+                               (self.fire_lists.get(f, []) + ([self.fire_rxns[f]] if f in self.fire_rxns else [])))
+                           for f in present if f != int(self.ox_cid) and f >= chem.n_elements)
+            if any_fuel:
+                self.fire_below_barrier += 1
+            else:
+                self.fire_no_fuel += 1
+            return 0.0
+        missed_rate = False
+        missed_coreactant = False
+        failed_react = False
+        for fuel, rxn, dh in cands:
+            rate = arrhenius(float(rxn.barrier), T)
+            if self.rng.random() > rate:
+                missed_rate = True
+                continue
+            avail = {}
+            for c, q in rxn.consumes.items():
+                if c == self.ox_cid:
+                    avail[c] = self.ox_per_tick
+                else:
+                    avail[c] = present.get(c, 0.0)
+            try:
+                extent = min(1.0, min(avail.get(c, 0) / q for c, q in rxn.consumes.items()))
+            except ZeroDivisionError:
+                continue
+            extent = min(extent, self.burn_cap)
+            if extent <= 1e-6:
+                if any(c != self.ox_cid and avail.get(c, 0) <= 0 for c in rxn.consumes):
+                    missed_coreactant = True
+                else:
+                    missed_rate = True
+                continue
+            need = float(rxn.barrier) * extent
+            if float(self.U[cell]) < need - 1e-12:
+                # borrow only if sufficient
+                failed_react = True
+                continue
+            reactants = {c: avail[c] / extent for c in rxn.consumes}
+            res = chem.react(reactants, rxn, float(rxn.barrier), T=float(self.U[cell] / float(self.heat_cap)))
+            if not res.ok:
+                failed_react = True
+                continue
+            # borrow activation from local U
+            self.U[cell] -= need
+            released = float(res.released) * extent
+            heat = float(res.heat) * extent
+            self.U[cell] += released + heat
+            # net chemical heat is -dH*extent (borrow returned via outputs)
+            for c, q in res.consumed.items():
+                if c != self.ox_cid:
+                    self.take(cell, c, q * extent)
+                else:
+                    self._atm_atoms = self._atm_atoms - self._counts(c) * (q * extent)
+                    try:
+                        self._atm_H -= float(chem.formation_energy(int(c))) * float(q * extent)
+                    except Exception:
+                        pass
+            for c, q in res.produced.items():
+                atoms, _ = chem.graph(int(c))
+                if len(atoms) <= 2:
+                    self._atm_atoms = self._atm_atoms + self._counts(c) * (q * extent)
+                    try:
+                        self._atm_H += float(chem.formation_energy(int(c))) * float(q * extent)
+                    except Exception:
+                        pass
+                else:
+                    self.put(cell, int(c), q * extent)
+            self._sync_T_from_U()
+            fuel_mass = sum(chem.mass(c) * q for c, q in res.consumed.items()
+                            if c != self.ox_cid) * extent
+            self.burned_mass += fuel_mass
+            self._burned_mark[cell] += fuel_mass
+            self.fire_events += 1
+            if cell not in self._ignited:
+                self._ignited.add(cell)
+                self.ignitions += 1
+            # no second heat_sink delivery; no exported double count
+            return float(-dh * extent)
+        if missed_coreactant:
+            self.fire_no_oxidiser += 1
+        elif failed_react or missed_rate:
+            self.fire_below_barrier += 1
+        return 0.0
+
     def _is_fuel_cell(self, cell):
         return any(self.fire_rxns.get(int(c)) is not None
                    for c in self.pool_cid[cell] if c >= 0)
@@ -693,7 +926,11 @@ class PoolLayer(Layer):
         qs = np.atleast_1d(np.asarray(q_array, dtype=np.float64))
         for c, q in zip(cells, qs):
             if 0 <= int(c) < self.C:
-                self.T_cell[int(c)] += float(q) / self.heat_cap
+                if getattr(self, "formation", False):
+                    self.U[int(c)] += float(q)
+                    self._sync_T_from_U()
+                else:
+                    self.T_cell[int(c)] += float(q) / self.heat_cap
 
     def cell_temperature(self, cells):
         return np.asarray(
@@ -701,6 +938,8 @@ class PoolLayer(Layer):
             dtype=np.float32)
 
     def before_step(self):
+        if getattr(self, "formation", False):
+            return self._before_step_formation()
         # weathering: lumps dissolve ONLY into their actual atoms in stock
         sim, eco = self.sim, self.sim.eco
         T = self.T_cell
@@ -731,7 +970,72 @@ class PoolLayer(Layer):
         self.pool_cid[empty] = -1
         self.pool_qty[empty] = 0.0
 
+    def _before_step_formation(self):
+        """Formation weathering through the shared per-cell solar work budget."""
+        sim, eco = self.sim, self.sim.eco
+        self._sync_T_from_U()
+        T = self.T_cell
+        for cid in np.unique(self.pool_cid):
+            if cid < 0:
+                continue
+            cid = int(cid)
+            try:
+                retention = np.asarray(eco.weathering_retention(cid, T),
+                                       dtype=np.float64)
+            except Exception:
+                retention = np.asarray(eco.weathering_retention(cid),
+                                       dtype=np.float64)
+            retention = np.broadcast_to(retention.reshape(-1), (self.C,))
+            for cell in range(self.C):
+                q = float(np.where(self.pool_cid[cell] == cid,
+                                   self.pool_qty[cell], 0).sum())
+                if q <= 0:
+                    continue
+                want = q * (1.0 - float(retention[cell]))
+                if want <= 1e-12:
+                    continue
+                H = float(sim.chem.formation_energy(cid))
+                dH = -H * want
+                if dH > 0:
+                    try:
+                        paid = eco._pay_solar(cell, dH)
+                    except Exception:
+                        paid = 0.0
+                    if paid < dH - 1e-12:
+                        want = want * (paid / dH) if dH > 0 else 0.0
+                        if want <= 1e-12:
+                            continue
+                        dH = -H * want
+                # commit
+                rem = want
+                for s in range(self.K):
+                    if rem <= 0:
+                        break
+                    if int(self.pool_cid[cell, s]) != cid:
+                        continue
+                    take = min(float(self.pool_qty[cell, s]), rem)
+                    self.pool_qty[cell, s] = np.float32(float(self.pool_qty[cell, s]) - take)
+                    rem -= take
+                    if float(self.pool_qty[cell, s]) <= 1e-9:
+                        self.pool_cid[cell, s] = -1
+                        self.pool_qty[cell, s] = 0.0
+                done = want - max(0.0, rem)
+                if done > 0:
+                    counts = self._counts(cid)
+                    eco.stock[cell] += (counts * done).astype(np.float32)
+                    self.mineralized_mass += float(done * sim.chem.mass(cid))
+                    if dH < 0:
+                        try:
+                            eco._formation_export += -(dH * (done / want) if want > 0 else 0.0)
+                        except Exception:
+                            pass
+        empty = (self.pool_qty <= 1e-9) & (self.pool_cid >= 0)
+        self.pool_cid[empty] = -1
+        self.pool_qty[empty] = 0.0
+
     def after_step(self):
+        if getattr(self, "formation", False):
+            return self._after_step_formation()
         sim, a = self.sim, self.sim.a
         # fire on hot cells (refresh the fuel search first so newly arrived
         # compounds are searchable, then burn)
@@ -777,6 +1081,73 @@ class PoolLayer(Layer):
         # zero-target memory on every expiry, so most "learning updates"
         # came from unrewarded heats; expiry now only counts down the
         # pending heat (expired) without teaching.
+        by_id = {int(a["id"][i]): int(i) for i in alive}
+        for key, rec in list(self.pending.items()):
+            aid, cell = key
+            if aid not in by_id:
+                del self.pending[key]
+                continue
+            i = by_id[aid]
+            gained = self._burned_mark[cell] - rec["burned"]
+            if gained > 0.01:
+                fuel = next((int(c) for c in self.pool_cid[cell]
+                             if c >= 0), self.ox_cid)
+                self._learn(i, fuel, gained * 2.0, 1.0)
+                del self.pending[key]
+            elif sim.tick - rec["tick"] > self.credit_horizon:
+                self.expired += 1
+                del self.pending[key]
+
+    def _after_step_formation(self):
+        sim, a = self.sim, self.sim.a
+        self._refresh_fire_search()
+        for cell in self._hot_cells():
+            self._burn_cell(int(cell))
+        # conservative edge flows on unique right/down edges
+        w = int(sim.cfg.width)
+        h = int(sim.cfg.height)
+        T = np.asarray(self.U, dtype=np.float64) / float(self.heat_cap)
+        dU = np.zeros(self.C, dtype=np.float64)
+        rate = float(self.diffusion_rate)
+        Ccap = float(self.heat_cap)
+        for y in range(h):
+            for x in range(w):
+                i = y * w + x
+                Ti = float(T[i])
+                if x + 1 < w:
+                    j = y * w + (x + 1)
+                    Q = rate * (Ccap * Ccap / (Ccap + Ccap)) * (Ti - float(T[j]))
+                    dU[i] -= Q
+                    dU[j] += Q
+                if y + 1 < h:
+                    j = (y + 1) * w + x
+                    Q = rate * (Ccap * Ccap / (Ccap + Ccap)) * (Ti - float(T[j]))
+                    dU[i] -= Q
+                    dU[j] += Q
+        self.U = np.asarray(self.U, dtype=np.float64) + dU
+        # cooling to the bath (signed exterior balance)
+        Tamb = float(T_AMBIENT)
+        T2 = np.asarray(self.U, dtype=np.float64) / Ccap
+        flow = float(self.cooling_rate) * Ccap * (T2 - Tamb)
+        self.U -= flow
+        self._bath_exchange += float(flow.sum())
+        self._exported_heat += float(np.sum(np.maximum(flow, 0.0)))
+        # bath supply when T<1 is a negative export already in signed balance;
+        # only positive cooling counts as exported heat above.
+        self._sync_T_from_U()
+        alive = np.flatnonzero(a["alive"])
+        if len(alive):
+            cells = (a["y"][alive].astype(int) * w
+                     + a["x"][alive].astype(int))
+            excess = self.T_cell[cells] - self.tolerable_T
+            hot = excess > 0
+            if np.any(hot):
+                rows = alive[hot]
+                a["health"][rows] = np.maximum(
+                    0.0, a["health"][rows] - 0.02 * excess[hot]).astype(
+                        np.float32)
+            self._scavenge()
+            self._afford(alive)
         by_id = {int(a["id"][i]): int(i) for i in alive}
         for key, rec in list(self.pending.items()):
             aid, cell = key
@@ -936,9 +1307,12 @@ class PoolLayer(Layer):
         return dict(pool_cid=self.pool_cid.copy(),
                     pool_qty=self.pool_qty.copy(),
                     T_cell=self.T_cell.copy(),
+                    U=getattr(self, "U", self.T_cell * float(self.heat_cap)).copy(),
                     atm_atoms=self._atm_atoms.copy(),
+                    atm_H=float(getattr(self, "_atm_H", 0.0)),
                     ox_cid=self.ox_cid,
                     fire_rxns=dict(self.fire_rxns),
+                    fire_lists={int(k): list(v) for k, v in getattr(self, "fire_lists", {}).items()},
                     fire_events=self.fire_events,
                     burned_mass=self.burned_mass,
                     merged_mass=self.merged_mass,
@@ -961,6 +1335,9 @@ class PoolLayer(Layer):
                     expired=self.expired,
                     ignited=sorted(self._ignited),
                     seeded=self._seeded,
+                    exported_heat=float(getattr(self, "_exported_heat", 0.0)),
+                    bath_exchange=float(getattr(self, "_bath_exchange", 0.0)),
+                    boundary_input=float(getattr(self, "_boundary_input", 0.0)),
                     rng_state=self.rng.bit_generator.state,
                     K=self.K, ignition_T=self.ignition_T,
                     tolerable_T=self.tolerable_T, heat_cap=self.heat_cap,
@@ -976,6 +1353,20 @@ class PoolLayer(Layer):
         self.pool_qty = np.array(d["pool_qty"], dtype=np.float32).copy()
         self.T_cell = np.array(d["T_cell"], dtype=np.float64).copy()
         self._atm_atoms = np.array(d["atm_atoms"], dtype=np.float64).copy()
+        self._atm_H = float(d.get("atm_H", 0.0))
+        self.U = np.array(d.get("U", self.T_cell * float(getattr(self, "heat_cap", 6.0))),
+                          dtype=np.float64).copy()
+        self._exported_heat = float(d.get("exported_heat", 0.0))
+        self._bath_exchange = float(d.get("bath_exchange", 0.0))
+        self._boundary_input = float(d.get("boundary_input", 0.0))
+        self.formation = (getattr(self.sim, "thermodynamics", "legacy") == "formation")
+        if "fire_lists" in d:
+            try:
+                self.fire_lists = {int(k): list(v) for k, v in dict(d["fire_lists"]).items()}
+            except Exception:
+                self.fire_lists = {}
+        else:
+            self.fire_lists = {}
         self.ox_cid = int(d["ox_cid"])
         self.fire_rxns = dict(d.get("fire_rxns", {}))
         for k in ("fire_events", "heats", "heats_no_fuel", "fire_no_fuel",
@@ -1019,8 +1410,31 @@ def enable_pool(sim, **kwargs):
     for layer in sim.layers:
         if isinstance(layer, PoolLayer):
             return layer
+    if getattr(sim, "thermodynamics", "legacy") == "formation":
+        for layer in sim.layers:
+            try:
+                if layer.cell_temperature(np.array([0])) is not None:
+                    raise ValueError("formation thermodynamics rejects a second temperature owner")
+            except ValueError:
+                raise
+            except Exception:
+                continue
     layer = PoolLayer(sim, **kwargs)
     sim.layers.append(layer)
     layer.on_init()
     sim._mass_initial += layer.mass_total()
+    if getattr(sim, "thermodynamics", "legacy") == "formation":
+        try:
+            sim._initial_chemical += layer.pool_H_total() + float(getattr(layer, "_atm_H", 0.0))
+        except Exception:
+            pass
+        try:
+            U0 = float(np.asarray(layer.U, dtype=np.float64).sum())
+        except Exception:
+            U0 = 0.0
+        sim._initial_U = float(getattr(sim, "_initial_U", 0.0)) + U0
+        try:
+            sim.chem.ox_cid = int(layer.ox_cid)
+        except Exception:
+            pass
     return layer

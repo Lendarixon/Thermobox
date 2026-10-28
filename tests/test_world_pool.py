@@ -395,3 +395,49 @@ def test_exchange_fire_witness_seed2():
         layer.T_cell[ctrl] = max(float(layer.T_cell[ctrl]), target)
         layer._burn_cell(int(ctrl))
     assert layer.fire_events == c0
+
+
+def _formation_sim(**kwargs):
+    from thermobox.sim import Sim as _Sim
+    config = dict(n_agents=0, max_agents=12, width=4, height=3, seed=1)
+    config.update(kwargs)
+    return _Sim(WorldConfig(**config), thermodynamics="formation")
+
+
+def test_formation_U_primary_and_boundary_work():
+    sim = _formation_sim()
+    layer = enable_pool(sim)
+    assert np.allclose(layer.U, 6.0 * layer.T_cell)
+    dU = layer.set_temperature_for_test(0, 1.5)
+    assert dU == pytest.approx(3.0)
+    assert float(layer.U[0]) == pytest.approx(9.0)
+    assert float(layer.T_cell[0]) == pytest.approx(1.5)
+    assert sim._energy_boundary > float(sim.a["energy"].sum())
+
+
+def test_formation_fire_returns_net_dH_to_U():
+    sim = _formation_sim(seed=2, width=32, height=32)
+    layer = enable_pool(sim)
+    present = {int(c) for c in np.unique(layer.pool_cid) if c >= 0}
+    fuels = sorted(f for f in layer.fire_rxns if f in present)
+    assert fuels
+    fuel = min(fuels, key=lambda f: float(layer.fire_rxns[f].barrier))
+    rxn = layer.fire_rxns[fuel]
+    cell = next(c for c in range(layer.C) if fuel in layer.pool_cid[c])
+    target = max(1.6, float(rxn.barrier)) + 0.2
+    layer.set_temperature_for_test(cell, target)
+    U0 = float(layer.U[cell])
+    H0 = layer.pool_H_total() + float(layer._atm_H)
+    n0 = layer.fire_events
+    for _ in range(64):
+        layer.U[cell] = max(float(layer.U[cell]), target * layer.heat_cap)
+        layer._sync_T_from_U()
+        before = layer.fire_events
+        layer._burn_cell(int(cell))
+        if layer.fire_events > before:
+            break
+    assert layer.fire_events > n0
+    dh = (sum(sim.chem.formation_energy(c) * q for c, q in rxn.produces.items())
+          - sum(sim.chem.formation_energy(c) * q for c, q in rxn.consumes.items()))
+    assert dh < 0
+    assert float(layer.U[cell]) - U0 > 0  # retained, not dropped

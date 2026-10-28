@@ -274,29 +274,64 @@ class _SimMetrics(EmergenceMetrics):
 
 
 class Sim:
-    def __init__(self, cfg: WorldConfig):
+    def __init__(self, cfg: WorldConfig, *, thermodynamics: str = "legacy"):
+        if thermodynamics not in ("legacy", "formation"):
+            raise ValueError("thermodynamics must be legacy or formation")
         if not 0 <= cfg.n_agents <= cfg.max_agents or cfg.max_agents < 1:
             raise ValueError("require 0 <= n_agents <= max_agents and max_agents > 0")
         if cfg.base_metab <= 0 or cfg.ticks_per_day <= 0:
             raise ValueError("metabolism and ticks_per_day must be positive")
+        if thermodynamics == "formation":
+            if bool(getattr(cfg, "physics", False)):
+                raise ValueError("formation thermodynamics supports only non-physics mode")
+            for flag in ("geography", "modifiers", "matter_effects",
+                         "info_channels", "sexes", "discovery_metrics"):
+                if bool(getattr(cfg, flag, False)):
+                    raise ValueError("formation thermodynamics supports only the base CPU sim plus its one PoolLayer")
+        self.thermodynamics = thermodynamics
         self.cfg = cfg
         self.decide_period = max(1, int(getattr(cfg, "decide_period", 4)))
         self.metric_every = max(1, int(getattr(cfg, "metric_every", 24)))
         self.rng = np.random.default_rng(cfg.seed)
         # Keep the standalone 12-atom default for existing callers. Sim's
         # graph size is constrained by matter, valence and paid energy flows.
-        self.chem = Chem(cfg.seed, cfg.n_elements, max_atoms=None, physics=bool(getattr(cfg, 'physics', False)))
-        self.eco = Ecology(cfg, self.chem, self.rng)
+        self.chem = Chem(cfg.seed, cfg.n_elements, max_atoms=None, physics=bool(getattr(cfg, 'physics', False)),
+                         thermodynamics=thermodynamics)
+        self.eco = Ecology(cfg, self.chem, self.rng, thermodynamics=thermodynamics)
         # The ecology's abundance-selected dimer can have ZERO exergy (seed 1).
         # Select edible homodimers and keep its two-atom nutrient stoichiometry.
         foods = [self.chem.intern((e, e), ((0, 1, order),)) for e in range(cfg.n_elements)
                  for order in range(1, min(3, int(self.chem.elem_valence[e])) + 1)]
-        edible = [c for c in foods if self.chem.exergy_value(c) > 0]
-        if not edible:
-            raise ValueError("seed has no edible biomass homodimer")
-        self.food_cids = sorted(edible, key=lambda c: -self.chem.exergy_value(c))[:3]
-        food = max(edible, key=lambda c: self.chem.exergy_value(c)
-                   * float(self.eco.cap[:, self.chem.graph(c)[0][0]].mean()))
+        if thermodynamics == "formation":
+            # Select ox exactly as PoolLayer._seed_planet does, before food
+            # selection, and expose it to Chem for contextual yield.
+            import numpy as _np
+            rarity = _np.asarray(self.chem.elem_rarity, dtype=_np.float64)
+            ox_e = int(_np.argmax(rarity))
+            ox_cid = self.chem.intern((ox_e, ox_e), ((0, 1, 1),))
+            self.chem.ox_cid = ox_cid
+            scored = []
+            for c in foods:
+                try:
+                    y = float(self.chem.operational_yield(c))
+                except Exception:
+                    y = 0.0
+                cap = float(self.eco.cap[:, self.chem.graph(c)[0][0]].mean())
+                scored.append((y, cap, c))
+            edible = [c for (y, cap, c) in scored if y > 0]
+            if not edible:
+                raise ValueError("unsupported initial ecosystem: no positive formation route for any food homodimer; "
+                                 "refusing to force a fuel")
+            edible_sorted = sorted(scored, key=lambda t: (-t[0], t[2]))
+            self.food_cids = [c for (y, cap, c) in edible_sorted if y > 0][:3]
+            food = max(edible_sorted, key=lambda t: t[0] * t[1])[2]
+        else:
+            edible = [c for c in foods if self.chem.exergy_value(c) > 0]
+            if not edible:
+                raise ValueError("seed has no edible biomass homodimer")
+            self.food_cids = sorted(edible, key=lambda c: -self.chem.exergy_value(c))[:3]
+            food = max(edible, key=lambda c: self.chem.exergy_value(c)
+                       * float(self.eco.cap[:, self.chem.graph(c)[0][0]].mean()))
         self.food_cid = food
         self._properties = _Properties(self.chem)
         self.eco.food_element = self.chem.graph(food)[0][0]
@@ -339,6 +374,7 @@ class Sim:
         self.energy_heat = 0.0
         self._energy_boundary = float(self.a["energy"].sum(dtype=np.float64))
         self._initial_chemical = self._chemical_energy()
+        self._initial_U = 0.0
         self._mass_initial = self._mass_total()
         self._influx_initial = self.eco.influx_total
         self._noted = set()
@@ -428,8 +464,16 @@ class Sim:
             total += float(layer.mass_total())
         return total
 
+    def _pool_layer(self):
+        for layer in getattr(self, "layers", []):
+            if type(layer).__name__ == "PoolLayer":
+                return layer
+        return None
+
     def _chemical_energy(self):
         """Available chemical exergy, including unharvested biomass."""
+        if getattr(self, "thermodynamics", "legacy") == "formation":
+            return self._formation_H_total()
         result = float(np.sum(self.eco.bio.astype(np.float64) * np.array(
             [self.chem.exergy_value(int(c)) for c in self.eco.bio_cids])))
         for cids, qty in ((self.a["inv_cid"], self.a["inv_qty"]),
@@ -439,7 +483,72 @@ class Sim:
                     result += self.chem.exergy_value(int(cid)) * float(qty[cids == cid].sum(dtype=np.float64))
         return result
 
+    def _formation_H_total(self):
+        import numpy as np
+        chem = self.chem
+        try:
+            H = np.array([float(chem.formation_energy(c)) for c in range(chem.n_compounds)],
+                         dtype=np.float64)
+        except Exception:
+            return 0.0
+        total = 0.0
+        bio = self.eco.bio.astype(np.float64)
+        for k in range(2):
+            try:
+                total += float(bio[:, k].sum()) * float(H[int(self.eco.bio_cids[k])])
+            except Exception:
+                pass
+        for cids, qty in ((self.a["inv_cid"], self.a["inv_qty"]),
+                          (self.eco.waste_cid, self.eco.waste_qty)):
+            c = np.asarray(cids)
+            q = np.asarray(qty, dtype=np.float64)
+            valid = (c >= 0) & (c < len(H))
+            if np.any(valid):
+                total += float((H[c[valid]] * q[valid]).sum(dtype=np.float64))
+        total += float(self.eco.overflow_H())
+        pool = self._pool_layer()
+        if pool is not None:
+            try:
+                total += float(pool.pool_H_total())
+                total += float(getattr(pool, "_atm_H", 0.0))
+            except Exception:
+                pass
+        return float(total)
+
+    def _formation_U_total(self):
+        pool = self._pool_layer()
+        if pool is None:
+            return 0.0
+        try:
+            return float(np.asarray(pool.U, dtype=np.float64).sum())
+        except Exception:
+            try:
+                return float(np.asarray(pool.T_cell, dtype=np.float64).sum() * float(pool.heat_cap))
+            except Exception:
+                return 0.0
+
     def ledger(self):
+        if getattr(self, "thermodynamics", "legacy") == "formation":
+            mass = self._mass_total()
+            expected = self._mass_initial + self.eco.influx_total - self._influx_initial
+            H = self._formation_H_total()
+            U = self._formation_U_total()
+            stored = float(self.a["energy"].sum(dtype=np.float64)) + H + U
+            exported = float(self.energy_heat) + float(getattr(self.eco, "_formation_export", 0.0))
+            pool = self._pool_layer()
+            if pool is not None:
+                try:
+                    exported += float(getattr(pool, "_bath_exchange", 0.0))
+                except Exception:
+                    pass
+            return dict(mass_total=mass, mass_initial=self._mass_initial,
+                        mass_influx=self.eco.influx_total - self._influx_initial,
+                        mass_drift=(mass - expected) / max(1.0, expected),
+                        mass_drift_absolute=mass - expected,
+                        energy_in=float(self.eco.energy_in_total), energy_heat=exported,
+                        energy_stored=stored,
+                        energy_balance_err=self._energy_boundary + self._initial_chemical
+                        + float(getattr(self, "_initial_U", 0.0)) + self.eco.energy_in_total - exported - stored)
         mass = self._mass_total()
         expected = self._mass_initial + self.eco.influx_total - self._influx_initial
         stored = float(self.a["energy"].sum(dtype=np.float64)) + self._chemical_energy()
@@ -477,6 +586,8 @@ class Sim:
 
     def _spoil_and_deaths(self, alive, old_death):
         """Batch spoilage until each death, preserving emission/drop order."""
+        if getattr(self, "thermodynamics", "legacy") == "formation":
+            return self._spoil_and_deaths_formation(alive, old_death)
         a = self.a
         cids = a['inv_cid'][alive]
         valid = (cids >= 0) & (a['inv_qty'][alive] > 0)
@@ -514,6 +625,53 @@ class Sim:
                 if dead[start - 1]:
                     i = alive[start - 1]
                     self._die(i, 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age')
+        self.exchange_audit.reconcile(a, rates)
+
+    def _spoil_and_deaths_formation(self, alive, old_death):
+        """Formation-mode spoilage: same cid into waste, no numba exergy kernel."""
+        import numpy as np
+        a = self.a
+        cids = a['inv_cid'][alive]
+        valid = (cids >= 0) & (a['inv_qty'][alive] > 0)
+        rates = np.ones(self.chem.n_compounds, dtype=np.float64)
+        for cid in np.unique(cids[valid]):
+            stability = max(0.0, float(self._properties.properties(int(cid))[P_STABILITY]))
+            rates[int(cid)] = np.exp(-0.01 / (0.1 + stability))
+        skip_death = any(l.replace_death_rules() for l in getattr(self, "layers", []))
+        if skip_death:
+            dead = np.zeros(len(alive), dtype=bool)
+        else:
+            dead = (a['energy'][alive] <= 0) | (a['health'][alive] <= 0) | old_death
+        if getattr(self, "layers", None):
+            spoil_mult = np.ones(len(alive), dtype=np.float64)
+            for layer in self.layers:
+                spoil_mult *= np.asarray(layer.spoilage_multiplier(alive), dtype=np.float64)
+        else:
+            spoil_mult = np.ones(len(alive), dtype=np.float64)
+        for pos in range(len(alive)):
+            i = int(alive[pos])
+            sm = float(spoil_mult[pos])
+            for slot in range(INV_SLOTS):
+                cid = int(a['inv_cid'][i, slot])
+                qty = float(a['inv_qty'][i, slot])
+                if cid < 0 or qty <= 0:
+                    continue
+                rate = rates[cid] ** sm if sm != 1.0 else rates[cid]
+                remaining = qty * rate
+                if remaining <= 1e-9:
+                    remaining = 0.0
+                lost = qty - remaining
+                a['inv_qty'][i, slot] = remaining
+                if remaining == 0:
+                    a['inv_cid'][i, slot] = -1
+                    a['inv_age'][i, slot] = 0
+                else:
+                    a['inv_age'][i, slot] += np.float32(1)
+                if lost > 0:
+                    cell = self._cell(i)
+                    self.eco._store(cell, cid, lost)
+            if dead[pos]:
+                self._die(i, 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age')
         self.exchange_audit.reconcile(a, rates)
 
     def _observe(self, i):
@@ -797,6 +955,8 @@ class Sim:
         return actions
 
     def _reaction(self, i, action):
+        if getattr(self, "thermodynamics", "legacy") == "formation":
+            return self._reaction_formation(i, action)
         a = self.a
         cargo = inv.contents(a, i)
         if not cargo:
@@ -920,6 +1080,114 @@ class Sim:
     def _chemical_energy_local(self, contents):
         return sum(self.chem.exergy_value(c) * q for c, q in contents.items())
 
+    def _reaction_formation(self, i, action):
+        """Single energy path: debit work once, released to agent, heat to U/export."""
+        import numpy as np
+        from .energy import required_work
+        a = self.a
+        cargo = inv.contents(a, i)
+        if not cargo:
+            return
+        explore = action["act"] == A_EXPLORE
+        selected = action.get("reaction")
+        if selected is not None:
+            if not isinstance(selected, (int, np.integer)) or not 0 <= selected < len(self.reactions):
+                return
+            rxn = self.reactions[selected]
+        else:
+            candidates = self.chem.candidate_reactions(sorted(cargo), self.rng)
+            candidates = [r for r in candidates if all(cargo.get(c, 0) > .05 for c in r.consumes)]
+            goods = sorted({c for r in candidates for side in (r.consumes, r.produces) for c in side})
+            features = np.array([self.chem._features[c] for c in goods]) if goods else np.empty((0, 8))
+            predicted = (np.maximum(0, features @ a['l2_w'][i, P_ENERGY_YIELD] + a['l2_b'][i, P_ENERGY_YIELD])
+                         if goods else np.empty(0))
+            estimates = dict(zip(goods, predicted.tolist()))
+            def utility(r):
+                def estimate(side):
+                    return sum(estimates[c] * q for c, q in side.items())
+                complexity = max(len(self.chem._graphs[c][0]) for c in r.produces)
+                return estimate(r.produces) - estimate(r.consumes) + (1.0 if explore else 0.4) * complexity
+            rxn = max(candidates, key=lambda r: utility(r) + self.rng.gumbel() * .5, default=None)
+        if rxn is None:
+            return
+        extent = min(1.0, min(cargo.get(c, 0) / q for c, q in rxn.consumes.items()))
+        if extent <= .05:
+            return
+        spare = [c for c in sorted(cargo) if c not in rxn.consumes and cargo[c] >= .05]
+        catalyst = (next((c for c in spare if c in rxn.catalysts), None) if selected is not None
+                    else (spare[int(self.rng.integers(len(spare)))] if spare else None))
+        catalyzed = catalyst is not None and catalyst in rxn.catalysts
+        barrier = rxn.barrier * (.5 if catalyzed else 1.)
+        dH = (sum(float(self.chem.formation_energy(c)) * q for c, q in rxn.produces.items())
+              - sum(float(self.chem.formation_energy(c)) * q for c, q in rxn.consumes.items()))
+        energy = required_work(dH, barrier) * extent + (0.5 if explore else 0)
+        # catalysis uses existing half-barrier law only with physically present material
+        if catalyzed and (catalyst is None or cargo.get(catalyst, 0) < .05):
+            catalyzed = False
+            catalyst = None
+            barrier = rxn.barrier
+            energy = required_work(dH, barrier) * extent + (0.5 if explore else 0)
+        free = float(a['energy'][i])
+        if free < energy - 1e-9:
+            return
+        if explore:
+            # exploration surcharge included in energy above; learn first
+            self._learn_prop(i, next(iter(cargo)))
+        unit_need = required_work(dH, barrier)
+        result = self.chem.react({c: q / extent for c, q in cargo.items()}, rxn, unit_need + (0.5 / extent if explore else 0.0),
+                                 catalyst=catalyst if catalyzed else None)
+        if not result.ok:
+            # Failed attempt dissipates the paid work as heat (no free refund).
+            pool0 = self._pool_layer()
+            if pool0 is not None:
+                try:
+                    pool0.U[int(self._cell(i))] += energy
+                    pool0._sync_T_from_U()
+                except Exception:
+                    self.energy_heat += energy
+            else:
+                self.energy_heat += energy
+            a["energy"][i] = np.float32(max(0.0, free - energy))
+            return
+        observed = Reaction(dict(rxn.consumes), dict(rxn.produces), rxn.dG, rxn.barrier,
+                            (catalyst,) if catalyzed else ())
+        if not hasattr(self, '_recipe_index'):
+            self._recipe_index = {}
+        key = (tuple(sorted(observed.consumes.items())), tuple(sorted(observed.produces.items())), observed.catalysts)
+        rid = self._recipe_index.get(key)
+        if rid is None:
+            self.reactions.append(observed)
+            rid = len(self.reactions)-1
+            self._recipe_index[key] = rid
+        # single debit of work
+        before = free
+        a["energy"][i] = np.float32(max(0.0, free - energy))
+        for cid, qty in result.consumed.items():
+            removed = inv.remove(a, i, cid, qty * extent)
+            self.exchange_audit.discard(int(a['id'][i]), cid, removed)
+        for cid, qty in result.produced.items():
+            self._put(i, cid, qty * extent)
+            self._learn_prop(i, cid)
+        released = float(result.released) * extent
+        heat = float(result.heat) * extent
+        # released returns as free agent energy; heat into U or export
+        a["energy"][i] = np.float32(float(a["energy"][i]) + released)
+        pool = self._pool_layer()
+        if pool is not None:
+            try:
+                pool.U[int(self._cell(i))] += heat
+                pool._sync_T_from_U()
+            except Exception:
+                self.energy_heat += heat
+        else:
+            self.energy_heat += heat
+        noisy_dg = rxn.dG + self.rng.normal(0, .15 * max(1, abs(rxn.dG)))
+        observed_cost = energy / extent * self.rng.lognormal(-.005, .1) if extent else energy
+        knowledge.mem_write(a, i, K_RECIPE, next(iter(rxn.produces)), (rid, noisy_dg, observed_cost),
+                            .65, self.tick)
+        self._event("explore" if explore else "react", i, dict(reaction=rid,
+            catalyst=catalyst if catalyzed else None, catalyst_tried=catalyst, extent=extent))
+
     def _learn_prop(self, i, cid):
         props = self._properties.properties(cid)
         feat = self.chem._features[int(cid)]
@@ -963,6 +1231,8 @@ class Sim:
             self.tick, self.rng, a['energy'], a['health'], self.cfg.base_metab)
 
     def _consume(self, i, d, *, learn=True):
+        if getattr(self, "thermodynamics", "legacy") == "formation":
+            return self._consume_formation(i, d, learn=learn)
         cid = d.get("cid", self.food_cid)
         qty = float(d.get("qty", 8))
         if (not isinstance(cid, (int, np.integer)) or not 0 <= cid < self.chem.n_compounds
@@ -989,6 +1259,119 @@ class Sim:
         for elem, count in self._consumed_atoms[cid]:
             self._emit(self._cell(i), int(elem), q * int(count))
             self.a["sat"][i, elem] += q * count
+        if learn:
+            self._learn_prop(i, cid)
+        return int(cid)
+
+    def _consume_formation(self, i, d, *, learn=True):
+        """Best downhill contact route with paid activation; assimilation on released."""
+        import numpy as np
+        from .energy import required_work
+        cid = d.get("cid", self.food_cid)
+        qty = float(d.get("qty", 8))
+        if (not isinstance(cid, (int, np.integer)) or not 0 <= cid < self.chem.n_compounds
+                or not np.isfinite(qty) or qty <= 0):
+            return
+        cid = int(cid)
+        have = float(inv.total_qty(self.a, i, cid))
+        if have <= 0:
+            return
+        ox = getattr(self.chem, "ox_cid", None)
+        try:
+            routes = self.chem.contact_routes(cid, ox)
+        except Exception:
+            routes = []
+        downhill = []
+        for rxn in routes:
+            n = int(rxn.consumes.get(cid, 0))
+            if n <= 0:
+                continue
+            dH = (sum(float(self.chem.formation_energy(c)) * q for c, q in rxn.produces.items())
+                  - sum(float(self.chem.formation_energy(c)) * q for c, q in rxn.consumes.items()))
+            if dH >= 0:
+                continue
+            downhill.append((dH / n, dH, rxn, n))
+        if not downhill:
+            return
+        # greatest total chemical drop per requested molecule, canonical tie-break
+        downhill.sort(key=lambda t: (t[0], tuple(sorted(t[2].consumes.items())),
+                                      tuple(sorted(t[2].produces.items()))))
+        _, dH_unit, rxn, n = downhill[0]
+        extent_mol = min(qty, have) / n
+        # paid activation from agent free energy
+        need = required_work(dH_unit, float(rxn.barrier)) * extent_mol
+        free = float(self.a["energy"][i])
+        if free < need - 1e-9:
+            return
+        before = free
+        self.a["energy"][i] = np.float32(max(0.0, free - need))
+        paid_actual = before - float(self.a["energy"][i])
+        # remove reactants (carried cid; ox from atmosphere)
+        removed = inv.remove(self.a, i, cid, n * extent_mol)
+        if removed <= 0:
+            self.a["energy"][i] = np.float32(before)
+            return
+        self.exchange_audit.discard(int(self.a['id'][i]), cid, removed)
+        extent = removed / n
+        reactants = {}
+        for c, q in rxn.consumes.items():
+            if int(c) == cid:
+                reactants[c] = removed / extent
+            else:
+                reactants[c] = float(q)
+        res = self.chem.react(reactants, rxn, required_work(dH_unit, float(rxn.barrier)))
+        if not res.ok:
+            self._put(i, cid, removed)
+            self.a["energy"][i] = np.float32(before)
+            return
+        efficiency = min(0.95, 0.8 * self._trait("assim", genetics.trait(self.a["genome"][i], G_ASSIM), i))
+        released = float(res.released) * extent
+        heat = float(res.heat) * extent
+        gain = released * float(efficiency)
+        self.a["energy"][i] = np.float32(float(self.a["energy"][i]) + gain)
+        rest = (released - gain) + heat
+        # consumed co-reactants from the atmosphere (ox): debit pool balances
+        pool = self._pool_layer()
+        for c, q in rxn.consumes.items():
+            if int(c) == cid:
+                continue
+            amt = float(q) * extent
+            if pool is not None:
+                try:
+                    pool._atm_atoms = pool._atm_atoms - np.asarray(
+                        np.bincount(self.chem.graph(int(c))[0],
+                                    minlength=self.cfg.n_elements),
+                        dtype=np.float64) * amt
+                    pool._atm_H -= float(self.chem.formation_energy(int(c))) * amt
+                except Exception:
+                    pass
+        if pool is not None:
+            try:
+                cell = self._cell(i)
+                pool.U[int(cell)] += rest
+                pool._sync_T_from_U()
+            except Exception:
+                self.energy_heat += rest
+        else:
+            self.energy_heat += rest
+        if not hasattr(self, '_consumed_by_good'):
+            self._consumed_by_good = {}
+        self._consumed_by_good[cid] = self._consumed_by_good.get(cid, 0.) + removed
+        # products: atoms emitted, compounds stored
+        for c, q in res.produced.items():
+            amt = float(q) * extent
+            if int(c) < self.cfg.n_elements:
+                self._emit(self._cell(i), int(c), amt)
+                self.a["sat"][i, int(c)] += amt
+            else:
+                self._put(i, int(c), amt)
+        # consumed co-reactant atoms accounting (satiety for carried part only)
+        if cid not in getattr(self, '_consumed_atoms', {}):
+            if not hasattr(self, '_consumed_atoms'):
+                self._consumed_atoms = {}
+            self._consumed_atoms[cid] = list(zip(*np.unique(self.chem.graph(cid)[0], return_counts=True)))
+        for elem, count in self._consumed_atoms[cid]:
+            self.a["sat"][i, elem] += removed * int(count) / max(1, 1)
         if learn:
             self._learn_prop(i, cid)
         return int(cid)
@@ -1155,17 +1538,24 @@ class Sim:
         return trades
 
     def step(self):
+        _is_form = getattr(self, "thermodynamics", "legacy") == "formation"
+        if _is_form:
+            # Exactly one per-cell solar work budget, before any before_step hook.
+            self.eco.open_solar_budget()
         for layer in getattr(self, "layers", []):
             layer.before_step()
         started = time.perf_counter()
         self.tick += 1
         a = self.a
         self._properties.refresh()
-        # Unused sunlight and environmental reaction losses are dissipated.
-        chemical_before = self._chemical_energy_local_ecology()
-        self.eco.step(self.tick)
-        self.energy_heat += self.eco.n_cells * self.eco.sunlight - (
-            self._chemical_energy_local_ecology() - chemical_before)
+        if _is_form:
+            self.eco.step(self.tick)
+        else:
+            # Unused sunlight and environmental reaction losses are dissipated.
+            chemical_before = self._chemical_energy_local_ecology()
+            self.eco.step(self.tick)
+            self.energy_heat += self.eco.n_cells * self.eco.sunlight - (
+                self._chemical_energy_local_ecology() - chemical_before)
         for cid in np.unique(self.eco.waste_cid):
             if cid >= self.cfg.n_elements:
                 self._note(int(cid))
@@ -1430,6 +1820,12 @@ class Sim:
             self._budget_ticks = 0
         for layer in getattr(self, "layers", []):
             layer.after_step()
+        if getattr(self, "thermodynamics", "legacy") == "formation":
+            # Export unspent sunlight exactly once after all after_step hooks.
+            try:
+                self.eco.finalize_solar_budget()
+            except Exception:
+                pass
 
     def _chemical_energy_local_ecology(self):
         result = float(np.sum(self.eco.bio.astype(np.float64) * np.array(
@@ -1710,6 +2106,20 @@ class Sim:
             # Old checkpoints have no receipt provenance. Start an explicitly
             # empty audit; never infer historical trades from current cargo.
             obj.exchange_audit = ExchangeAudit()
+        if not hasattr(obj, 'thermodynamics'):
+            obj.thermodynamics = "legacy"
+        if not hasattr(obj, '_initial_U'):
+            obj._initial_U = 0.0
+        if not hasattr(obj.chem, 'thermodynamics'):
+            obj.chem.thermodynamics = getattr(obj, 'thermodynamics', 'legacy')
+        if not hasattr(obj.eco, 'thermodynamics'):
+            obj.eco.thermodynamics = getattr(obj, 'thermodynamics', 'legacy')
+        if not hasattr(obj.eco, 'overflow'):
+            obj.eco.overflow = {}
+        if not hasattr(obj.eco, '_solar_budget'):
+            obj.eco._solar_budget = None
+        if not hasattr(obj.eco, '_formation_export'):
+            obj.eco._formation_export = 0.0
         if not hasattr(obj.chem, 'max_atoms'):
             obj.chem.max_atoms = None
         obj._budget_elapsed = 0.0
