@@ -20,7 +20,7 @@ def main(argv=None):
     if args.ticks < 0 or args.agents < 0 or args.progress_every < 1:
         parser.error("ticks/agents must be nonnegative; progress-every must be positive")
     cfg = WorldConfig(seed=args.seed, n_agents=args.agents, max_agents=max(2000, args.agents * 2))
-    names = ["geography", "modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics"]
+    names = ["geography", "modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics", "physics"]
     for flag in (names if args.flags == "all" else [f for f in args.flags.split(",") if f]):
         if flag not in names:
             parser.error("unknown flag " + flag)

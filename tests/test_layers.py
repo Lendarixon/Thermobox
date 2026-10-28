@@ -378,3 +378,249 @@ def test_layer_metrics_in_csv_and_report(tmp_path: Path):
     assert "## Layer metrics" in report_text or "Layer metrics" in report_text
     assert "layer_test_foo" in report_text
     assert "layer_test_bar" in report_text
+
+
+# --- Tests for Card E Sim Hooks ----------------------------------------------
+
+def test_layer_default_hook_returns():
+    """Verify default Layer returns False/None for all new hooks."""
+    cfg = WorldConfig(seed=42, n_agents=10, width=16, height=16)
+    sim = Sim(cfg)
+    layer = Layer(sim)
+    assert layer.replace_metabolism() is False
+    assert layer.replace_toxicity() is False
+    assert layer.replace_reproduction() is False
+    assert layer.replace_death_rules() is False
+    assert layer.knowledge_inheritance_fraction() is None
+    assert layer.cell_temperature([0, 1]) is None
+    layer.heat_sink([0], [1.0])
+
+
+class DummyMetabolismLayer(Layer):
+    def __init__(self, sim):
+        super().__init__(sim)
+        self.handled = 0
+
+    def replace_metabolism(self) -> bool:
+        return True
+
+    def after_step(self):
+        self.handled += 1
+
+
+def test_replace_metabolism_hook():
+    """Verify replace_metabolism skips built-in energy drain."""
+    cfg = WorldConfig(seed=42, n_agents=10, width=16, height=16)
+    sim = Sim(cfg)
+    layer = DummyMetabolismLayer(sim)
+    sim.layers.append(layer)
+
+    sim._choose = lambda idx: {i: {"act": A_REST} for i in idx}
+    e0 = sim.a["energy"][:10].copy()
+    sim.step()
+    np.testing.assert_array_equal(sim.a["energy"][:10], e0)
+    assert layer.handled == 1
+
+    sim_base = Sim(cfg)
+    sim_base._choose = lambda idx: {i: {"act": A_REST} for i in idx}
+    sim_base.step()
+    assert np.all(sim_base.a["energy"][:10] < e0)
+
+
+class DummyToxicityLayer(Layer):
+    def replace_toxicity(self) -> bool:
+        return True
+
+
+def test_replace_toxicity_hook():
+    """Verify replace_toxicity skips built-in toxin health and energy loss."""
+    from thermobox.contracts import P_TOXICITY
+    cfg = WorldConfig(seed=42, n_agents=5, width=16, height=16)
+    sim = Sim(cfg)
+    layer = DummyToxicityLayer(sim)
+    sim.layers.append(layer)
+
+    cell = int(sim.a["y"][0]) * cfg.width + int(sim.a["x"][0])
+    toxic_cid = 0
+    sim.eco.waste_cid[cell, 0] = toxic_cid
+    sim.eco.waste_qty[cell, 0] = 50.0
+
+    orig_chem_props = sim.chem.properties
+    def toxic_props(cid):
+        p = orig_chem_props(cid).copy()
+        p[P_TOXICITY] = 1.0
+        return p
+    sim.chem.properties = toxic_props
+    sim._properties.cache.clear()
+
+    sim._choose = lambda idx: {i: {"act": A_REST} for i in idx}
+    h0 = float(sim.a["health"][0])
+    sim.step()
+    assert sim.a["health"][0] == h0
+
+    sim_base = Sim(cfg)
+    sim_base.eco.waste_cid[cell, 0] = toxic_cid
+    sim_base.eco.waste_qty[cell, 0] = 50.0
+    sim_base.chem.properties = toxic_props
+    sim_base._properties.cache.clear()
+    sim_base._choose = lambda idx: {i: {"act": A_REST} for i in idx}
+    sim_base.step()
+    assert sim_base.a["health"][0] < h0
+
+
+class DummyReproductionLayer(Layer):
+    def __init__(self, sim):
+        super().__init__(sim)
+        self.after_step_births = 0
+
+    def replace_reproduction(self) -> bool:
+        return True
+
+    def after_step(self):
+        self.after_step_births += 1
+
+
+def test_replace_reproduction_hook():
+    """Verify replace_reproduction skips built-in births block."""
+    from thermobox.contracts import G_FECUND
+    cfg = WorldConfig(seed=42, n_agents=10, width=16, height=16)
+    sim = Sim(cfg)
+    layer = DummyReproductionLayer(sim)
+    sim.layers.append(layer)
+
+    sim.a["energy"][:10] = 100.0 * cfg.base_metab
+    sim.a["age_ticks"][:10] = 5 * cfg.ticks_per_day
+    sim.a["genome"][:10, G_FECUND] = 255
+
+    for _ in range(10):
+        sim.step()
+    assert sim.births == 0
+    assert layer.after_step_births == 10
+
+
+class DummyDeathRulesLayer(Layer):
+    def replace_death_rules(self) -> bool:
+        return True
+
+
+def test_replace_death_rules_and_sim_kill():
+    """Verify replace_death_rules skips starve/toxin/age deaths and sim.kill works."""
+    cfg = WorldConfig(seed=42, n_agents=10, width=16, height=16)
+    sim = Sim(cfg)
+    layer = DummyDeathRulesLayer(sim)
+    sim.layers.append(layer)
+
+    sim.a["energy"][0] = 0.0
+    sim.a["health"][0] = 0.0
+    sim._choose = lambda idx: {i: {"act": A_REST} for i in idx}
+    sim.step()
+
+    # Skipped: agent 0 remains alive
+    assert sim.a["alive"][0]
+    assert sim.deaths == 0
+
+    sim.a["inv_cid"][0, 0] = 0
+    sim.a["inv_qty"][0, 0] = 15.0
+    cell = int(sim.a["y"][0]) * cfg.width + int(sim.a["x"][0])
+    waste_before = float(sim.eco.waste_qty[cell].sum())
+
+    sim.kill(0, cause="starvation_custom")
+    assert not sim.a["alive"][0]
+    assert sim.a["health"][0] == 0
+    assert sim.deaths == 1
+    assert sim.a["inv_qty"][0, 0] == 0
+    assert sim.eco.waste_qty[cell].sum() >= waste_before + 15.0
+    assert any(e["type"] == "death" and e.get("cause") == "starvation_custom" for e in sim.events)
+
+    sim.kill(np.array([1, 2]), cause="batch_death")
+    assert not sim.a["alive"][1]
+    assert not sim.a["alive"][2]
+    assert sim.deaths == 3
+
+
+class DummyKnowledgeLayer(Layer):
+    def __init__(self, sim, fraction):
+        super().__init__(sim)
+        self.fraction = fraction
+
+    def knowledge_inheritance_fraction(self) -> float | None:
+        return self.fraction
+
+
+def test_knowledge_inheritance_fraction_hook():
+    """Verify knowledge_inheritance_fraction overrides built-in fraction."""
+    from thermobox.contracts import K_PROP
+    from thermobox import genetics
+    cfg = WorldConfig(seed=42, n_agents=10, width=16, height=16)
+    sim = Sim(cfg)
+    assert pytest.approx(sim.knowledge_inheritance_fraction()) == 0.3
+
+    layer = DummyKnowledgeLayer(sim, fraction=0.0)
+    sim.layers.append(layer)
+    assert sim.knowledge_inheritance_fraction() == 0.0
+
+    parent = 0
+    child = 1
+    sim.a["alive"][child] = False
+    sim.a["energy"][child] = 0
+    sim.a["inv_qty"][child] = 0
+    sim.a["energy"][parent] = 200.0
+    sim.a["health"][parent] = 1.0
+
+    sim.a["m_kind"][parent, :10] = K_PROP
+    sim.a["m_conf"][parent, :10] = 1.0
+    sim.a["m_subj"][parent, :10] = 42
+
+    orig_kf = genetics.KNOWLEDGE_FRACTION
+    try:
+        genetics.KNOWLEDGE_FRACTION = sim.knowledge_inheritance_fraction()
+        success = genetics.reproduce(sim.a, parent, None, child, sim.rng, sim.tick, sim.cfg)
+    finally:
+        genetics.KNOWLEDGE_FRACTION = orig_kf
+
+    assert success
+    child_slots = np.flatnonzero(sim.a["m_kind"][child] != 0)
+    assert len(child_slots) == 0
+
+
+class DummyHeatSinkLayer(Layer):
+    def __init__(self, sim):
+        super().__init__(sim)
+        self.calls = []
+
+    def heat_sink(self, cell_array, q_array):
+        self.calls.append((np.asarray(cell_array).copy(), np.asarray(q_array).copy()))
+
+
+def test_heat_sink_hook():
+    """Verify heat_sink receives heat released per cell."""
+    cfg = WorldConfig(seed=42, n_agents=10, width=16, height=16)
+    sim = Sim(cfg)
+    layer = DummyHeatSinkLayer(sim)
+    sim.layers.append(layer)
+
+    sim.heat_sink([5, 12], [2.5, 7.5])
+    assert len(layer.calls) == 1
+    cells, q = layer.calls[0]
+    np.testing.assert_array_equal(cells, [5, 12])
+    np.testing.assert_allclose(q, [2.5, 7.5])
+
+
+class DummyTemperatureLayer(Layer):
+    def cell_temperature(self, cells):
+        return np.full(len(cells), 288.15, dtype=np.float32)
+
+
+def test_cell_temperature_hook():
+    """Verify cell_temperature queries layers for temperature."""
+    cfg = WorldConfig(seed=42, n_agents=10, width=16, height=16)
+    sim = Sim(cfg)
+    assert sim.cell_temperature([0, 1, 2]) is None
+
+    layer = DummyTemperatureLayer(sim)
+    sim.layers.append(layer)
+    t = sim.cell_temperature([0, 1, 2])
+    assert t is not None
+    assert t.dtype == np.float32
+    np.testing.assert_allclose(t, [288.15, 288.15, 288.15])
+

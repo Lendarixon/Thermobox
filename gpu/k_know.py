@@ -801,7 +801,7 @@ def build(st, cfg, **tables):
                             m_conf[j, s] = cand_conf[i, c_idx]
                             m_stamp[j, s] = tick
                             m_src[j, s] = sender_id
-                            m_hops[j, s] = cand_hops[i, c_idx]
+                            m_hops[j, s] = ti.min(127, ti.max(0, cand_hops[i, c_idx]))
 
     # ---------------- Object Interface ----------------
 

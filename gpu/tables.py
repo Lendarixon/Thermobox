@@ -12,6 +12,8 @@ class PropertyTables:
     """Device property tables built from Chem and copied to Taichi fields."""
 
     def __init__(self, max_compounds: int, chem=None):
+        if int(max_compounds) != max_compounds or max_compounds <= 0:
+            raise ValueError("max_compounds must be a positive integer")
         self.max_compounds = int(max_compounds)
         self.filled = 0
         self.mass = np.zeros(self.max_compounds, dtype=np.float32)
@@ -87,6 +89,11 @@ class PropertyTables:
                 if hasattr(st_or_fields, k)
             }
 
-        for name in ("mass", "prop", "exergy", "tox"):
-            if name in fields:
-                fields[name].from_numpy(np.ascontiguousarray(getattr(self, name)))
+        # Validate the entire destination before mutating any device table.
+        for name, source in self.as_dict().items():
+            if name not in fields or tuple(fields[name].shape) != source.shape:
+                raise ValueError(f"missing or incorrectly shaped field: {name}")
+            if fields[name].dtype != ti.f32:
+                raise ValueError(f"field {name} must use f32")
+        for name, source in self.as_dict().items():
+            fields[name].from_numpy(np.ascontiguousarray(source))

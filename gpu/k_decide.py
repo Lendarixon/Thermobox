@@ -6,6 +6,7 @@ Port of thermobox/sim.py decision logic (_choose) and action resolution
 import numpy as np
 import taichi as ti
 from gpu import rng
+from gpu.k_know import slot_start
 from thermobox.contracts import (
     A_IDLE, A_MOVE, A_HARVEST, A_REACT, A_OFFER, A_ACCEPT, A_STORE, A_CONSUME,
     A_INVEST, A_EXPLORE, A_SEIZE, A_IMITATE, A_REST, A_MATE, A_TELL, N_ACTIONS,
@@ -21,29 +22,6 @@ from thermobox.contracts import (
 # ---------------------------------------------------------------------------
 # Knowledge 4-way slot read helper
 # ---------------------------------------------------------------------------
-
-@ti.func
-def slot_start(subj: ti.i32, kind: ti.i32) -> ti.i32:
-    """Exact bit-level replica of CPython's hash((subj, kind)) % MEM_SETS * MEM_WAYS."""
-    P1 = ti.u64(11400714785074694791)
-    P2 = ti.u64(14029467366897019727)
-    P5 = ti.u64(2870177450012600261)
-    acc = P5
-    lane = ti.cast(subj, ti.u64)
-    acc = acc + lane * P2
-    acc = ((acc << ti.u32(31)) | (acc >> ti.u32(33))) * P1
-    lane2 = ti.cast(kind, ti.u64)
-    acc = acc + lane2 * P2
-    acc = ((acc << ti.u32(31)) | (acc >> ti.u32(33))) * P1
-    acc = acc + ti.u64(2 ^ (2870177450012600261 ^ 3527539))
-    h = ti.cast(acc, ti.i64)
-    if h == ti.i64(-1):
-        h = ti.i64(-2)
-    s = h % ti.i64(8)
-    if s < 0:
-        s += ti.i64(8)
-    return ti.cast(s, ti.i32) * 4
-
 
 @ti.func
 def slot_read(m_kind, m_subj, m_val, m_conf, m_stamp,
@@ -577,7 +555,7 @@ def build(st, cfg, **tables) -> DecideKernel:
         for i in range(n_cap):
             if st_agents_alive[i] == 1:
                 # Decision cadence modulo check
-                if (current_tick + st_agents_id[i]) % period == 0:
+                if (current_tick % period + st_agents_id[i] % period) % period == 0:
                     risk_genes = ti.cast(st_agents_genome[i, G_RISK], ti.f32) / 255.0
                     percept_genes = ti.cast(st_agents_genome[i, G_PERCEPT], ti.f32) / 255.0
                     carry_genes = ti.cast(st_agents_genome[i, G_CARRY], ti.f32) / 255.0
@@ -713,7 +691,7 @@ def build(st, cfg, **tables) -> DecideKernel:
     def k_resolve(current_tick: ti.i32):
         for i in range(n_cap):
             if st_agents_alive[i] == 1:
-                if (current_tick + st_agents_id[i]) % period == 0:
+                if (current_tick % period + st_agents_id[i] % period) % period == 0:
                     act = st_agents_last_action[i]
 
                     # 1. Resolve Move
@@ -771,8 +749,9 @@ def build(st, cfg, **tables) -> DecideKernel:
                             avail = table_exergy[cid] * q
                             assim_gene = ti.cast(st_agents_genome[i, G_ASSIM], ti.f32) / 255.0
                             efficiency = ti.min(0.95, 0.8 * (0.5 + 1.0 * assim_gene))
-                            gain = avail * efficiency
-                            st_agents_energy[i] += gain
+                            before = st_agents_energy[i]
+                            st_agents_energy[i] = before + avail * efficiency
+                            gain = st_agents_energy[i] - before
                             heat = avail - gain
                             ti.atomic_add(st_scalars[0], heat)
 

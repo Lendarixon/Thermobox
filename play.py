@@ -31,7 +31,7 @@ def main(argv=None):
     cfg = WorldConfig(seed=args.seed, n_agents=args.agents,
                       width=args.width, height=args.height,
                       max_agents=max(20000, args.agents + 1))
-    names = ['geography', 'modifiers', 'matter_effects', 'info_channels', 'sexes', 'discovery_metrics']
+    names = ['geography', 'modifiers', 'matter_effects', 'info_channels', 'sexes', 'discovery_metrics', 'physics']
     for flag in (names if args.flags == 'all' else [f for f in args.flags.split(',') if f]):
         if flag not in names:
             parser.error('unknown flag ' + flag)

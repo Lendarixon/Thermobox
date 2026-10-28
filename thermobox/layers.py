@@ -71,6 +71,35 @@ class Layer:
     def on_death(self, idx):
         """rows that just died (before their slots are reused)."""
 
+    # --- physics / biology hooks -----------------------------------
+    def replace_metabolism(self) -> bool:
+        """Return True to skip built-in metabolism energy drain (layer handles it in after_step)."""
+        return False
+
+    def replace_toxicity(self) -> bool:
+        """Return True to skip built-in toxin health/energy loss."""
+        return False
+
+    def replace_reproduction(self) -> bool:
+        """Return True to skip built-in births block (layer handles births in after_step)."""
+        return False
+
+    def replace_death_rules(self) -> bool:
+        """Return True to skip built-in starve/toxin/age checks (layer decides deaths/ageing)."""
+        return False
+
+    def knowledge_inheritance_fraction(self) -> float | None:
+        """Fraction of parent's knowledge slots inherited by child (None = built-in 0.3 in genetics.reproduce; layer may return 0.0)."""
+        return None
+
+    def heat_sink(self, cell_array, q_array):
+        """Called with heat released per cell (e.g. from reactions)."""
+        pass
+
+    def cell_temperature(self, cells):
+        """float array of temperatures for the given cells, or None if not modeled."""
+        return None
+
     # --- accounting / persistence ----------------------------------
     def mass_total(self):
         """Mass held by this layer (matter it stores outside agents/eco), included in the ledger."""

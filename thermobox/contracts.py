@@ -61,6 +61,7 @@ class WorldConfig:
     info_channels: bool = False      # channels: costly, noisy, private-lexicon information transfer instead of exact slot swap
     sexes: bool = False              # sexgen/social: sex locus, expression, mate choice, competence profile
     discovery_metrics: bool = False  # discovery.DiscoveryTracker metrics + deception ledger
+    physics: bool = False
     dtype = np.float32
 
 

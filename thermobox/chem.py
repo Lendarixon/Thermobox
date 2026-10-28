@@ -17,24 +17,40 @@ class Chem(ChemAPI):
     FOLD_USES = 8
     FOLD_STABILITY = 0.6
 
-    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS):
+    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False):
         if not isinstance(n_elements, Integral) or not MIN_ELEMENTS <= n_elements <= MAX_ELEMENTS:
             raise ValueError("n_elements must be in 8..16")
         self.n_elements = int(n_elements)
         if max_atoms is not None and (not isinstance(max_atoms, Integral) or max_atoms < 1):
             raise ValueError("max_atoms must be positive")
         self.max_atoms = None if max_atoms is None else int(max_atoms)
+        self.physics = bool(physics)
+        self._temperature = 1.0
         rng = np.random.default_rng(seed)
-        self.elem_mass = rng.integers(1, 31, n_elements).astype(np.float32)
-        self.elem_valence = rng.integers(1, 5, n_elements).astype(np.int8)
-        self.elem_eneg = rng.uniform(0.5, 4.0, n_elements).astype(np.float32)
-        self.elem_rarity = rng.uniform(0.05, 1.0, n_elements).astype(np.float32)
-        self.prop_params = {
-            "W1": rng.normal(0, 0.6, (8, 16)).astype(np.float32),
-            "b1": np.zeros(16, dtype=np.float32),
-            "W2": rng.normal(0, 0.5, (16, PROP_DIM)).astype(np.float32),
-            "b2": np.zeros(PROP_DIM, dtype=np.float32),
-        }
+        if self.physics:
+            from .physics.elements import generate_elements
+            self.elements = generate_elements(self.n_elements, seed)
+            (self.elem_mass, self.elem_valence, self.elem_eneg, self.elem_rarity) = (
+                self.elements.as_chem_arrays()
+            )
+            self.prop_params = {
+                "W1": rng.normal(0, 0.6, (8, 16)).astype(np.float32),
+                "b1": np.zeros(16, dtype=np.float32),
+                "W2": rng.normal(0, 0.5, (16, PROP_DIM)).astype(np.float32),
+                "b2": np.zeros(PROP_DIM, dtype=np.float32),
+            }
+        else:
+            self.elements = None
+            self.elem_mass = rng.integers(1, 31, n_elements).astype(np.float32)
+            self.elem_valence = rng.integers(1, 5, n_elements).astype(np.int8)
+            self.elem_eneg = rng.uniform(0.5, 4.0, n_elements).astype(np.float32)
+            self.elem_rarity = rng.uniform(0.05, 1.0, n_elements).astype(np.float32)
+            self.prop_params = {
+                "W1": rng.normal(0, 0.6, (8, 16)).astype(np.float32),
+                "b1": np.zeros(16, dtype=np.float32),
+                "W2": rng.normal(0, 0.5, (16, PROP_DIM)).astype(np.float32),
+                "b2": np.zeros(PROP_DIM, dtype=np.float32),
+            }
         self._graphs, self._masses, self._energies, self._features = [], [], [], []
         self._interned = {}
         self._input_cache = {}
@@ -43,6 +59,16 @@ class Chem(ChemAPI):
         self._folded = {}
         for e in range(n_elements):
             self.intern((e,), ())
+
+    @property
+    def temperature(self) -> float:
+        return self._temperature
+
+    @temperature.setter
+    def temperature(self, value: float):
+        if getattr(self, "physics", False) and (not np.isfinite(value) or value <= 0.0):
+            raise ValueError("physics temperature must be finite and positive")
+        self._temperature = float(value)
 
     @property
     def n_compounds(self):
@@ -192,6 +218,9 @@ class Chem(ChemAPI):
     def _energy(self, atoms, bonds):
         if len(atoms) == 1:
             return 0.0
+        if getattr(self, "physics", False):
+            from .physics.props import bond_energy
+            return float(-bond_energy(self.elements, atoms, bonds))
         energy = 0.0
         for i, j, order in bonds:
             a, b = atoms[i], atoms[j]
@@ -248,6 +277,29 @@ class Chem(ChemAPI):
 
     def properties(self, cid: int) -> np.ndarray:
         cid = self._cid(cid)
+        if getattr(self, "physics", False):
+            # Keep exact temperatures: rounding introduces artificial plateaus
+            # in otherwise monotonic physical laws.
+            t_key = float(self.temperature)
+            cache_key = (cid, t_key)
+            cache = getattr(self, "_phys_prop_cache", None)
+            if cache is None:
+                cache = self._phys_prop_cache = {}
+            if cache_key not in cache:
+                from .physics.props import derive_properties
+                atoms, bonds = self.graph(cid)
+                props = derive_properties(
+                    self.elements,
+                    atoms,
+                    bonds,
+                    T=t_key,
+                    energy_yield=self.exergy_value(cid),
+                )
+                if len(cache) >= 65536:
+                    cache.clear()
+                cache[cache_key] = props.astype(np.float32)
+            return cache[cache_key].copy()
+
         # Return independent arrays as before, but do not rerun the unchanged
         # network for every root, toxin exposure and decay calculation. Include
         # public parameter bytes so both fit and direct parameter edits work.
@@ -300,26 +352,45 @@ class Chem(ChemAPI):
         hold = float(self.properties(cid)[P_RETENTION])
         return hold * np.asarray(prev) + (1 - hold) * self.threshold_gate(cid, x)
 
-    def _reaction(self, consumes, products, catalysts):
+    def _reaction(self, consumes, products, catalysts, T: float | None = None):
         produces = dict(Counter(products))
         # Thermodynamics of interned graphs never change during property fit.
         # Cache scalars only: callers still receive independent mutable maps.
         cache = getattr(self, '_thermo_cache', None)
         if cache is None:
             cache = self._thermo_cache = {}
-        key = (tuple(produces.items()), tuple(consumes.items()))
+        is_phys = getattr(self, "physics", False)
+        temp = float(self.temperature if T is None else T) if is_phys else None
+        key = (tuple(produces.items()), tuple(consumes.items())) if not is_phys else (tuple(produces.items()), tuple(consumes.items()), temp)
         value = cache.get(key)
         if value is None:
-            dg = (sum(self.formation_energy(c) * q for c, q in produces.items())
+            dh = (sum(self.formation_energy(c) * q for c, q in produces.items())
                   - sum(self.formation_energy(c) * q for c, q in consumes.items()))
             n = sum(len(self.graph(c)[0]) * q for c, q in consumes.items())
-            barrier = 0.1 + 0.15 * np.sqrt(n) + 0.25 * abs(dg)
+            if is_phys:
+                from .physics.thermo import entropy_change, gibbs
+                n_before = sum(consumes.values())
+                n_after = sum(produces.values())
+                dS = entropy_change(n_before, n_after, n)
+                dg = float(gibbs(dh, dS, temp))
+                barrier = 0.1 + 0.15 * np.sqrt(n) + 0.25 * abs(dg)
+            else:
+                dg = float(dh)
+                barrier = 0.1 + 0.15 * np.sqrt(n) + 0.25 * abs(dg)
             value = (float(dg), float(barrier))
             if len(cache) >= 65536:
                 cache.clear()
             cache[key] = value
         dg, barrier = value
         return Reaction(dict(consumes), produces, float(dg), float(barrier), tuple(catalysts))
+
+    def rate_factor(self, rxn, T: float | None = None) -> float:
+        """Arrhenius reaction rate factor k = exp(-Ea / (K_B * T)) from barrier."""
+        if not getattr(self, "physics", False):
+            return 1.0
+        from .physics.thermo import arrhenius
+        temp = float(self.temperature if T is None else T)
+        return float(arrhenius(rxn.barrier, temp))
 
     def object(self, value):
         """Expose compounds, reactions and folded primitives through Obj views.
@@ -498,7 +569,7 @@ class Chem(ChemAPI):
         cache[key] = counts.copy()
         return counts
 
-    def react(self, reactants: dict, rxn, energy_in: float, catalyst: int | None = None) -> ReactionResult:
+    def react(self, reactants: dict, rxn, energy_in: float, catalyst: int | None = None, T: float | None = None) -> ReactionResult:
         """Validate before executing; input inventories are never mutated.
 
         Product formation energies account for stored energy. Thus
@@ -515,30 +586,50 @@ class Chem(ChemAPI):
             if any(not np.isfinite(reactants.get(c, 0)) or reactants.get(c, 0) < q
                    for c, q in rxn.consumes.items()):
                 return failed
-            dg = (sum(self.formation_energy(c) * q for c, q in rxn.produces.items())
+            dh = (sum(self.formation_energy(c) * q for c, q in rxn.produces.items())
                   - sum(self.formation_energy(c) * q for c, q in rxn.consumes.items()))
-            # Scalar form of the same asymmetric NumPy tolerance. Avoid the
-            # array-dispatch cost on every physical reaction validation.
-            if (not isfinite(rxn.dG) or not isfinite(dg)
-                    or abs(dg - rxn.dG) > 1e-12 + 1e-12 * abs(rxn.dG)):
-                return failed
             if not isfinite(rxn.barrier) or rxn.barrier < 0:
                 return failed
             barrier = float(rxn.barrier)
             if catalyst is not None and catalyst in rxn.catalysts:
                 self._cid(catalyst)
                 barrier *= 0.5
+            is_phys = getattr(self, "physics", False)
+            if not is_phys:
+                dg = dh
+                # Scalar form of the same asymmetric NumPy tolerance. Avoid the
+                # array-dispatch cost on every physical reaction validation.
+                if (not isfinite(rxn.dG) or not isfinite(dg)
+                        or abs(dg - rxn.dG) > 1e-12 + 1e-12 * abs(rxn.dG)):
+                    return failed
+            else:
+                if not isfinite(rxn.dG) or not isfinite(dh):
+                    return failed
+                from .physics.thermo import entropy_change, gibbs
+                n_before = sum(rxn.consumes.values())
+                n_after = sum(rxn.produces.values())
+                n_atoms = sum(len(self.graph(c)[0]) * q for c, q in rxn.consumes.items())
+                dS = entropy_change(n_before, n_after, n_atoms)
+                temp = float(self.temperature if T is None else T)
+                if not isfinite(temp) or temp <= 1e-12:
+                    return failed
+                dg_curr = float(gibbs(dh, dS, temp))
+                dg_default = float(gibbs(dh, dS, self.temperature))
+                tol = 1e-5 + 1e-5 * max(abs(rxn.dG), abs(dg_curr))
+                if not (abs(dg_curr - rxn.dG) <= tol or abs(dg_default - rxn.dG) <= tol):
+                    return failed
         except (ValueError, TypeError, OverflowError):
             return failed
-        if dg < 0:
+        delta_e = dh
+        if delta_e < 0:
             if energy_in < barrier:
                 return failed
-            heat = barrier + 0.3 * (-dg)
+            heat = barrier + 0.3 * (-delta_e)
         else:
-            if energy_in < dg:
+            if energy_in < delta_e:
                 return failed
-            heat = min(barrier, energy_in - dg)
-        released = max(0.0, float(energy_in - dg - heat))
+            heat = min(barrier, energy_in - delta_e)
+        released = max(0.0, float(energy_in - delta_e - heat))
         for cid in set(rxn.consumes).union(rxn.produces):
             self._record_use(cid)
         return ReactionResult(True, dict(rxn.produces), dict(rxn.consumes), released, float(heat))

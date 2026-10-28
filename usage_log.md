@@ -44,3 +44,10 @@
 13:10 | MORNING_REPORT written; final commit
 13:50 | agy direct flash-high x5: GPU cards G1-G5 started (cpu-backend only)
 13:52 | local:coder x2 (Q1 taichi metrics REJECTED garbage, Q2 tables draft buggy: tox unfilled, ValueError path dead, wrong intern call) -> reassigned as card G6 to a 6th Gemini agent
+14:09 | physics plan written (PHYSICS_PLAN.md); agy flash-high P1 (elements+thermo) and P2 (derived props) started
+14:10 | agy flash-high x6 physics wave2: A body, B damage, C physiology+repro, E sim hooks, F metrics/probe, G thermal_decide (parallel with P1,P2 and GPU G1-G6)
+14:21 | local crowd (crowd_qwen3_4b, 24 seeds/task, tests select): sort 2/24, gini 2/24, freelist 24/24 OK; online_stats 0/24 -> cascade coder/mellum/qwen36 running
+14:21 | agy D (PhysicsLayer) + H (chem physics mode) started; Codex verifiers started: GPU and physics
+14:33 | owner asked: finish everything + Earth-size map with 10M agents in tribes. Honest: 10M full agents = 17.9 GB (does not fit 16 GB), CPU max 20k@5tps. Started planet cards PA (planet map) PB (tribe layer) PC (planet_run scenario) PD (LITE tier design) via agy
+14:39 | owner idea: agents act via evolvable Scratch-like programs. agy cards V1 VM, V2 evolve, V3 seeds, V4 metrics, V5 toy-world bootstrapping experiment started
+14:41 | agy V6 cognition (physiology-limited programs + reflexes) and V7 memes (transmission, belief override, maladaptive-spread classification) started

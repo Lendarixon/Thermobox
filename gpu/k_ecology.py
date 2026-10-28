@@ -107,7 +107,7 @@ class GpuEcology:
     def emit(self, cell: int, cid: int, qty: float) -> float:
         if not (0 <= cell < self.n_cells):
             raise ValueError("invalid cell")
-        if cid < 0:
+        if not 0 <= cid < self.max_compounds:
             raise ValueError("invalid compound")
         qty = float(qty)
         if not np.isfinite(qty) or qty < 0:
@@ -140,6 +140,9 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
     E = cfg.n_elements
     width = cfg.width
     height = cfg.height
+    if (st.n_elements != E or st.width != width or st.height != height
+            or not 0 < E <= MAX_ELEMENTS):
+        raise ValueError("state/config dimensions differ or element count is unsupported")
 
     # Extract or infer tables
     chem = tables.get("chem", None)
@@ -289,7 +292,7 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
 
     @ti.func
     def _emit(cell: ti.i32, cid: ti.i32, qty: ti.f32):
-        if qty > 0.0 and cid >= 0 and cell < C:
+        if qty > 0.0 and 0 <= cid < max_cids and 0 <= cell < C:
             while ti.atomic_add(cell_lock[cell], 1) != 0:
                 ti.atomic_sub(cell_lock[cell], 1)
 
@@ -583,6 +586,12 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
         k_do_emit(cell, cid, qty)
 
     def do_waste_to_host(max_rows: int = 128, threshold: float = 0.05) -> np.ndarray:
+        if int(max_rows) != max_rows or max_rows < 0:
+            raise ValueError("max_rows must be a nonnegative integer")
+        if not np.isfinite(threshold) or threshold < 0:
+            raise ValueError("threshold must be finite and nonnegative")
+        if max_rows == 0:
+            return np.empty(0, dtype=np.int32)
         k_find_waste_cells(float(threshold), int(max_rows))
         cnt = min(int(host_count[None]), int(max_rows))
         if cnt == 0:
@@ -608,6 +617,7 @@ def build(st, cfg: WorldConfig, **tables) -> GpuEcology:
         regrowth_rate=regrowth_rate,
         seed_rate=seed_rate,
         diffusion_rate=diffusion_rate,
+        max_compounds=max_cids,
         food_element=food_elem,
         bio_cids=bio_cids_np,
         bio_mass=bio_mass_np,

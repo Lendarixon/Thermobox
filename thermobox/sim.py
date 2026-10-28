@@ -285,7 +285,7 @@ class Sim:
         self.rng = np.random.default_rng(cfg.seed)
         # Keep the standalone 12-atom default for existing callers. Sim's
         # graph size is constrained by matter, valence and paid energy flows.
-        self.chem = Chem(cfg.seed, cfg.n_elements, max_atoms=None)
+        self.chem = Chem(cfg.seed, cfg.n_elements, max_atoms=None, physics=bool(getattr(cfg, 'physics', False)))
         self.eco = Ecology(cfg, self.chem, self.rng)
         # The ecology's abundance-selected dimer can have ZERO exergy (seed 1).
         # Select edible homodimers and keep its two-atom nutrient stoichiometry.
@@ -372,6 +372,7 @@ class Sim:
             ("sexes", ["world_social", "thermobox.world_social", ".world_social"], "SocialLayer"),
             ("discovery_metrics", ["world_disc", "thermobox.world_disc", ".world_disc"], "DiscoveryLayer"),
             ("info_channels", ["world_info", "thermobox.world_info", ".world_info"], "InfoLayer"),
+            ("physics", ["world_phys", "thermobox.world_phys", ".world_phys"], "PhysicsLayer"),
         ]
         import importlib
         for flag, mod_names, cls_name in specs:
@@ -485,7 +486,11 @@ class Sim:
             rates[cid] = np.exp(-0.01 / (0.1 + stability))
         exergy = np.maximum(0, -np.asarray(self.chem._energies, dtype=np.float64))
         self.eco._ensure_atom_counts()
-        dead = (a['energy'][alive] <= 0) | (a['health'][alive] <= 0) | old_death
+        skip_death = any(l.replace_death_rules() for l in getattr(self, "layers", []))
+        if skip_death:
+            dead = np.zeros(len(alive), dtype=bool)
+        else:
+            dead = (a['energy'][alive] <= 0) | (a['health'][alive] <= 0) | old_death
         start = 0
         if not getattr(self, "layers", None):
             while start < len(alive):
@@ -906,7 +911,9 @@ class Sim:
                             .65, self.tick)
         # The module's formation/exergy signs differ. Account the actual
         # exergy change rather than double-crediting result.released.
-        self.energy_heat += before - float(a["energy"][i]) + work_paid - delta
+        rxn_heat = before - float(a["energy"][i]) + work_paid - delta
+        self.energy_heat += rxn_heat
+        self.heat_sink(np.array([self._cell(i)], dtype=np.int64), np.array([rxn_heat], dtype=np.float64))
         self._event("explore" if explore else "react", i, dict(reaction=rid,
             catalyst=catalyst if catalyzed else None, catalyst_tried=catalyst, extent=extent))
 
@@ -1008,6 +1015,40 @@ class Sim:
         for layer in getattr(self, "layers", []):
             layer.on_death(np.array([i], dtype=np.int64))
         self._event("death", i, dict(cause=cause), cause=cause)
+
+    def kill(self, idx, cause="unspecified"):
+        """Perform existing death handling including inventory drop for agent(s) idx."""
+        if isinstance(idx, (int, np.integer)):
+            targets = [int(idx)]
+        else:
+            targets = [int(x) for x in idx]
+        for i in targets:
+            if 0 <= i < len(self.a["alive"]) and self.a["alive"][i]:
+                self._die(i, cause)
+
+    def knowledge_inheritance_fraction(self) -> float:
+        """Fraction of knowledge inherited upon reproduction (layer override or built-in 0.3)."""
+        for layer in getattr(self, "layers", []):
+            val = layer.knowledge_inheritance_fraction()
+            if val is not None:
+                return float(val)
+        return float(genetics.KNOWLEDGE_FRACTION)
+
+    def heat_sink(self, cell_array, q_array):
+        """Dispatch heat released per cell to layers."""
+        cells = np.atleast_1d(np.asarray(cell_array, dtype=np.int64))
+        q = np.atleast_1d(np.asarray(q_array, dtype=np.float64))
+        for layer in getattr(self, "layers", []):
+            layer.heat_sink(cells, q)
+
+    def cell_temperature(self, cells):
+        """float array of temperatures for given cell indices, or None if no layer models it."""
+        cells_arr = np.atleast_1d(np.asarray(cells, dtype=np.int64))
+        for layer in getattr(self, "layers", []):
+            t = layer.cell_temperature(cells_arr)
+            if t is not None:
+                return np.asarray(t, dtype=np.float32)
+        return None
 
     def _knowledge(self, idx, occupants):
         a = self.a
@@ -1291,58 +1332,89 @@ class Sim:
             toxins = np.divide((toxicity[np.maximum(0, waste)] * amounts).sum(axis=1), totals,
                                out=np.zeros_like(totals), where=totals > 0)
             exposure = toxins[cells] * (1 - genome[:, G_TOXRES])
-            cost = (self.cfg.base_metab * (0.7 + 0.6 * genome[:, G_METAB])
-                    + genetics.gene_cost(a["genome"][alive]) + 0.1 * exposure
-                    + .002 * np.maximum(0, a['energy'][alive] - 80 * self.cfg.base_metab))
-            before = a["energy"][alive].copy()
-            a["energy"][alive] = np.maximum(0, before - cost)
-            self.energy_heat += float(np.sum(before.astype(np.float64) - a["energy"][alive]))
-            a["health"][alive] = np.maximum(0, a["health"][alive] - 0.0005 * exposure)
+            skip_metab = any(l.replace_metabolism() for l in getattr(self, "layers", []))
+            skip_tox = any(l.replace_toxicity() for l in getattr(self, "layers", []))
+
+            if not skip_tox:
+                a["health"][alive] = np.maximum(0, a["health"][alive] - 0.0005 * exposure)
+
+            if not skip_metab and not skip_tox:
+                cost = (self.cfg.base_metab * (0.7 + 0.6 * genome[:, G_METAB])
+                        + genetics.gene_cost(a["genome"][alive]) + 0.1 * exposure
+                        + .002 * np.maximum(0, a['energy'][alive] - 80 * self.cfg.base_metab))
+                before = a["energy"][alive].copy()
+                a["energy"][alive] = np.maximum(0, before - cost)
+                self.energy_heat += float(np.sum(before.astype(np.float64) - a["energy"][alive]))
+            elif not skip_metab and skip_tox:
+                cost = (self.cfg.base_metab * (0.7 + 0.6 * genome[:, G_METAB])
+                        + genetics.gene_cost(a["genome"][alive])
+                        + .002 * np.maximum(0, a['energy'][alive] - 80 * self.cfg.base_metab))
+                before = a["energy"][alive].copy()
+                a["energy"][alive] = np.maximum(0, before - cost)
+                self.energy_heat += float(np.sum(before.astype(np.float64) - a["energy"][alive]))
+            elif skip_metab and not skip_tox:
+                cost = 0.1 * exposure
+                before = a["energy"][alive].copy()
+                a["energy"][alive] = np.maximum(0, before - cost)
+                self.energy_heat += float(np.sum(before.astype(np.float64) - a["energy"][alive]))
             a["age_ticks"][alive] += 1
             a["sat"][alive] *= 0.99
             a["wealth_peak"][alive] = np.maximum(a["wealth_peak"][alive], a["energy"][alive])
-            lifespans = self.cfg.ticks_per_day * 50 * (0.6 + genome[:, G_LONGEV])
-            if getattr(self, "layers", None):
-                for layer in self.layers:
-                    lm = layer.lifespan_multiplier(alive)
-                    lifespans = lifespans * np.asarray(lm, dtype=np.float64)
-            hazard = -np.expm1(-np.maximum(0, ((a["age_ticks"][alive] + 1) / lifespans) ** 6
-                                          - (a["age_ticks"][alive] / lifespans) ** 6))
-            old_death = self.rng.random(len(alive)) < hazard
+            skip_death = any(l.replace_death_rules() for l in getattr(self, "layers", []))
+            if skip_death:
+                old_death = np.zeros(len(alive), dtype=bool)
+            else:
+                lifespans = self.cfg.ticks_per_day * 50 * (0.6 + genome[:, G_LONGEV])
+                if getattr(self, "layers", None):
+                    for layer in self.layers:
+                        lm = layer.lifespan_multiplier(alive)
+                        lifespans = lifespans * np.asarray(lm, dtype=np.float64)
+                hazard = -np.expm1(-np.maximum(0, ((a["age_ticks"][alive] + 1) / lifespans) ** 6
+                                              - (a["age_ticks"][alive] / lifespans) ** 6))
+                old_death = self.rng.random(len(alive)) < hazard
             self._spoil_and_deaths(alive, old_death)
         # A budget limit gates births; it never silently deletes live matter.
-        alive = np.flatnonzero(a["alive"])
-        free = iter(np.flatnonzero(~a["alive"] & ~a["is_player"]))
-        room = max(0, self.active_limit - len(alive))
-        # Parents can invest a surplus below the feeding target (80). With a
-        # 75-unit gate, low-yield foods rarely opened a reproductive window:
-        # adults died of age faster than they could replace themselves even
-        # beside productive patches. Endowment and birth heat are still paid.
-        fertile = alive[(a["energy"][alive] > 55 * self.cfg.base_metab)
-                         & (a["age_ticks"][alive] >= 4 * self.cfg.ticks_per_day)]
-        for i in fertile:
-            if room <= 0:
-                break
-            if self.rng.random() >= 0.006 * genetics.trait(a["genome"][i], G_FECUND):
-                continue
-            child = int(next(free))
-            mates = [j for j in occupants.get(self._cell(i), ()) if j != i and a["alive"][j]]
-            mate = mates[0] if mates else None
-            if getattr(self, "layers", None):
-                for layer in self.layers:
-                    choice = layer.choose_mate(int(i), mates)
-                    if choice is not None:
-                        mate = None if choice == -1 else int(choice)
-                        break
-            if genetics.reproduce(a, int(i), mate, child, self.rng, self.tick, self.cfg):
-                self.energy_heat += genetics.BIRTH_COST * self.cfg.base_metab
-                self.births += 1
-                self._window_births += 1
-                room -= 1
-                father = -1 if mate is None else int(mate)
-                for layer in getattr(self, "layers", []):
-                    layer.on_birth(int(child), int(i), father)
-                self._event("birth", child, dict(parent=int(a["id"][i])))
+        skip_repro = any(l.replace_reproduction() for l in getattr(self, "layers", []))
+        if not skip_repro:
+            alive = np.flatnonzero(a["alive"])
+            free = iter(np.flatnonzero(~a["alive"] & ~a["is_player"]))
+            room = max(0, self.active_limit - len(alive))
+            # Parents can invest a surplus below the feeding target (80). With a
+            # 75-unit gate, low-yield foods rarely opened a reproductive window:
+            # adults died of age faster than they could replace themselves even
+            # beside productive patches. Endowment and birth heat are still paid.
+            fertile = alive[(a["energy"][alive] > 55 * self.cfg.base_metab)
+                             & (a["age_ticks"][alive] >= 4 * self.cfg.ticks_per_day)]
+            for i in fertile:
+                if room <= 0:
+                    break
+                if self.rng.random() >= 0.006 * genetics.trait(a["genome"][i], G_FECUND):
+                    continue
+                child = int(next(free))
+                mates = [j for j in occupants.get(self._cell(i), ()) if j != i and a["alive"][j]]
+                mate = mates[0] if mates else None
+                if getattr(self, "layers", None):
+                    for layer in self.layers:
+                        choice = layer.choose_mate(int(i), mates)
+                        if choice is not None:
+                            mate = None if choice == -1 else int(choice)
+                            break
+                kf = self.knowledge_inheritance_fraction()
+                orig_kf = genetics.KNOWLEDGE_FRACTION
+                try:
+                    genetics.KNOWLEDGE_FRACTION = kf
+                    reproduced = genetics.reproduce(a, int(i), mate, child, self.rng, self.tick, self.cfg)
+                finally:
+                    genetics.KNOWLEDGE_FRACTION = orig_kf
+                if reproduced:
+                    self.energy_heat += genetics.BIRTH_COST * self.cfg.base_metab
+                    self.births += 1
+                    self._window_births += 1
+                    room -= 1
+                    father = -1 if mate is None else int(mate)
+                    for layer in getattr(self, "layers", []):
+                        layer.on_birth(int(child), int(i), father)
+                    self._event("birth", child, dict(parent=int(a["id"][i])))
         self._knowledge(deciders, occupants)
         if self.player is not None and not a["alive"][self.player]:
             self.succeed_player()

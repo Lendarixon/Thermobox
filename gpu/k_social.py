@@ -10,10 +10,9 @@ Card G5:
 
 All operations strictly conserve mass and charge energy/heat dissipated.
 """
-from __future__ import annotations
 import numpy as np
 import taichi as ti
-from gpu import rng
+from gpu import rng, k_know
 from thermobox.contracts import (
     N_GENES, G_STRENGTH, G_CARRY, G_PERCEPT, G_RISK, G_TIMEPREF, G_TRUST,
     A_IDLE, A_MOVE, A_HARVEST, A_REACT, A_OFFER, A_ACCEPT, A_STORE, A_CONSUME, A_SEIZE,
@@ -77,7 +76,8 @@ def build(st, cfg: WorldConfig, **tables):
     else:
         mass_in = np.ones(256, dtype=np.float32)
 
-    max_c = max(256, len(mass_in) if hasattr(mass_in, "__len__") else 256)
+    max_c = max(256, prop_in.shape[0] if isinstance(prop_in, ti.Field) else len(prop_in),
+                mass_in.shape[0] if isinstance(mass_in, ti.Field) else len(mass_in))
     if isinstance(prop_in, ti.Field):
         prop_field = prop_in
     else:
@@ -93,6 +93,19 @@ def build(st, cfg: WorldConfig, **tables):
         mass_arr = np.ones((max_c,), dtype=np.float32)
         mass_arr[:len(mass_in)] = mass_in
         mass_field.from_numpy(mass_arr)
+
+    features = tables.get("features")
+    if isinstance(features, ti.Field):
+        feature_field = features
+    else:
+        feature_arr = np.zeros((max_c, 8), np.float32)
+        if features is not None:
+            feature_arr[:len(features)] = features
+        elif chem is not None:
+            for cid in range(chem.n_compounds):
+                feature_arr[cid] = chem.features(cid)
+        feature_field = ti.field(ti.f32, shape=(max_c, 8))
+        feature_field.from_numpy(feature_arr)
 
     # Auxiliary tracking fields
     victim_claimed = ti.field(ti.i32, shape=(n_cap,))
@@ -121,6 +134,7 @@ def build(st, cfg: WorldConfig, **tables):
     a_m_src = st.agents["m_src"]
     a_m_hops = st.agents["m_hops"]
     a_l2_b = st.agents["l2_b"]
+    a_l2_w = st.agents["l2_w"]
     a_last_act = st.agents["last_action"]
     a_attacked = st.agents["attacked_by"]
     a_kills = st.agents["kills"]
@@ -140,35 +154,12 @@ def build(st, cfg: WorldConfig, **tables):
 
     # ---------------- Taichi Funcs ----------------
 
-    @ti.func
-    def emit_waste(cell: ti.i32, cid: ti.i32, qty: ti.f32):
-        if qty > 0.0 and cell >= 0 and cell < n_cells:
-            stored = 0
-            # 1. Look for existing slot matching cid
-            for s in range(CELL_WASTE_SLOTS):
-                if c_waste_cid[cell, s] == cid:
-                    ti.atomic_add(c_waste_qty[cell, s], qty)
-                    stored = 1
-                    break
-            # 2. Look for free slot (-1 or empty)
-            if stored == 0:
-                for s in range(CELL_WASTE_SLOTS):
-                    c = c_waste_cid[cell, s]
-                    if c < 0:
-                        old = ti.atomic_max(c_waste_cid[cell, s], cid)
-                        if old == -1 or old == cid:
-                            ti.atomic_add(c_waste_qty[cell, s], qty)
-                            stored = 1
-                            break
-            # 3. If still full, overflow to stock or slot 0
-            if stored == 0:
-                if cid < n_elements:
-                    ti.atomic_add(c_stock[cell, cid], qty)
-                else:
-                    ti.atomic_add(c_waste_qty[cell, 0], qty)
+    from gpu.waste_serial import build as build_emitter
+    emit_waste = build_emitter(st, chem=chem, atom_counts=tables.get("atom_counts"),
+                              max_compounds=max_c)
 
     @ti.func
-    def inv_add(i: ti.i32, cid: ti.i32, qty: ti.f32, age: ti.f32) -> ti.f32:
+    def inv_add(i, cid, qty, age):
         stored = 0.0
         if qty > 0.0:
             found_slot = -1
@@ -193,7 +184,7 @@ def build(st, cfg: WorldConfig, **tables):
         return stored
 
     @ti.func
-    def inv_remove(i: ti.i32, cid: ti.i32, qty: ti.f32) -> ti.f32:
+    def inv_remove(i, cid, qty):
         removed = 0.0
         if qty > 0.0:
             for s in range(INV_SLOTS):
@@ -210,7 +201,7 @@ def build(st, cfg: WorldConfig, **tables):
         return removed
 
     @ti.func
-    def inv_total_qty(i: ti.i32, cid: ti.i32) -> ti.f32:
+    def inv_total_qty(i, cid):
         tot = 0.0
         for s in range(INV_SLOTS):
             if a_inv_cid[i, s] == cid:
@@ -218,7 +209,7 @@ def build(st, cfg: WorldConfig, **tables):
         return tot
 
     @ti.func
-    def inv_sum_qty(i: ti.i32) -> ti.f32:
+    def inv_sum_qty(i):
         tot = 0.0
         for s in range(INV_SLOTS):
             if a_inv_cid[i, s] >= 0:
@@ -226,7 +217,7 @@ def build(st, cfg: WorldConfig, **tables):
         return tot
 
     @ti.func
-    def inv_can_store(i: ti.i32, cid: ti.i32) -> ti.i32:
+    def inv_can_store(i, cid):
         can = 0
         for s in range(INV_SLOTS):
             if a_inv_cid[i, s] == cid or a_inv_cid[i, s] < 0 or a_inv_qty[i, s] <= 0.0:
@@ -234,31 +225,17 @@ def build(st, cfg: WorldConfig, **tables):
         return can
 
     @ti.func
-    def know_hash_set(subj: ti.i32, kind: ti.i32) -> ti.i32:
-        # CPython / Numba bit-exact tuple hash for (subj, kind)
-        P1 = ti.u64(11400714785074694791)
-        P2 = ti.u64(14029467366897019727)
-        P5 = ti.u64(2870177450012600261)
-        acc = P5
-        lane1 = ti.cast(subj, ti.u64)
-        acc = acc + lane1 * P2
-        acc = (acc << ti.u32(31)) | (acc >> ti.u32(33))
-        acc = acc * P1
-        lane2 = ti.cast(kind, ti.u64)
-        acc = acc + lane2 * P2
-        acc = (acc << ti.u32(31)) | (acc >> ti.u32(33))
-        acc = acc * P1
-        acc = acc + (ti.u64(2) ^ (P5 ^ ti.u64(3527539)))
-        return ti.cast(acc % ti.u64(MEM_SETS), ti.i32)
+    def know_hash_set(subj, kind):
+        return k_know.slot_start(subj, kind) // MEM_WAYS
 
     @ti.func
-    def mem_read(i: ti.i32, kind: ti.i32, subj: ti.i32, tick: ti.i32) -> (ti.i32, ti.types.vector(3, ti.f32), ti.f32):
+    def mem_read(i, kind, subj, tick):
         set_idx = know_hash_set(subj, kind)
         start = set_idx * MEM_WAYS
         best = -1
         best_weight = -1.0
-        val = ti.Vector([0.0, 0.0, 0.0])
-        conf = 0.0
+        val0 = 0.0
+        val1 = 0.0
         for slot in range(start, start + MEM_WAYS):
             if a_m_kind[i, slot] == kind and a_m_subj[i, slot] == subj:
                 age = ti.max(0, tick - a_m_stamp[i, slot])
@@ -266,13 +243,14 @@ def build(st, cfg: WorldConfig, **tables):
                 if eff > best_weight:
                     best = slot
                     best_weight = eff
-        if best >= 0:
-            val = ti.Vector([a_m_val[i, best, 0], a_m_val[i, best, 1], a_m_val[i, best, 2]])
-            conf = best_weight
-        return (1 if best >= 0 else 0), val, conf
+                    val0 = a_m_val[i, slot, 0]
+                    val1 = a_m_val[i, slot, 1]
+        found = 1.0 if best >= 0 else 0.0
+        conf = best_weight if best >= 0 else 0.0
+        return ti.Vector([found, val0, val1, conf])
 
     @ti.func
-    def mem_write(i: ti.i32, kind: ti.i32, subj: ti.i32, val0: ti.f32, val1: ti.f32, val2: ti.f32, conf: ti.f32, tick: ti.i32, src: ti.i32, hops: ti.i32):
+    def mem_write(i, kind, subj, val0, val1, val2, conf, tick, src, hops):
         if conf > 0.0:
             set_idx = know_hash_set(subj, kind)
             start = set_idx * MEM_WAYS
@@ -310,28 +288,24 @@ def build(st, cfg: WorldConfig, **tables):
             a_m_hops[i, slot_to_write] = ti.min(127, ti.max(0, hops))
 
     @ti.func
-    def get_base_value(i: ti.i32, cid: ti.i32, tick: ti.i32) -> ti.f32:
-        # Properties from table or l2_b bias
-        p_energy = prop_field[cid, P_ENERGY_YIELD]
-        p_tox = prop_field[cid, P_TOXICITY]
-        p_nutr = prop_field[cid, P_NUTRITION]
-        p_hard = prop_field[cid, P_HARDNESS]
-        p_stab = prop_field[cid, P_STABILITY]
-        p_power = prop_field[cid, P_POWER]
-        p_def = prop_field[cid, P_DEFENSE]
+    def get_base_value(i, cid, tick):
+        predicted = ti.Vector([0.0] * PROP_DIM)
+        for p in range(PROP_DIM):
+            predicted[p] = a_l2_b[i, p]
+            for f in range(8):
+                predicted[p] += a_l2_w[i, p, f] * feature_field[cid, f]
+        p_energy = predicted[P_ENERGY_YIELD]
+        p_tox = predicted[P_TOXICITY]
+        p_nutr = predicted[P_NUTRITION]
+        p_hard = predicted[P_HARDNESS]
+        p_stab = predicted[P_STABILITY]
+        p_power = predicted[P_POWER]
+        p_def = predicted[P_DEFENSE]
 
-        if a_l2_b[i, P_ENERGY_YIELD] != 0.0: p_energy = a_l2_b[i, P_ENERGY_YIELD]
-        if a_l2_b[i, P_TOXICITY] != 0.0: p_tox = a_l2_b[i, P_TOXICITY]
-        if a_l2_b[i, P_NUTRITION] != 0.0: p_nutr = a_l2_b[i, P_NUTRITION]
-        if a_l2_b[i, P_HARDNESS] != 0.0: p_hard = a_l2_b[i, P_HARDNESS]
-        if a_l2_b[i, P_STABILITY] != 0.0: p_stab = a_l2_b[i, P_STABILITY]
-        if a_l2_b[i, P_POWER] != 0.0: p_power = a_l2_b[i, P_POWER]
-        if a_l2_b[i, P_DEFENSE] != 0.0: p_def = a_l2_b[i, P_DEFENSE]
-
-        found, val, conf = mem_read(i, K_PROP, cid, tick)
-        if found == 1 and conf > 0.0:
-            prop_idx = ti.cast(val[0], ti.i32)
-            v = val[1]
+        b_prop = mem_read(i, K_PROP, cid, tick)
+        if b_prop[0] > 0.5 and b_prop[3] > 0.0:
+            prop_idx = ti.cast(b_prop[1], ti.i32)
+            v = b_prop[2]
             if prop_idx == P_ENERGY_YIELD: p_energy = v
             elif prop_idx == P_TOXICITY: p_tox = v
             elif prop_idx == P_NUTRITION: p_nutr = v
@@ -357,7 +331,7 @@ def build(st, cfg: WorldConfig, **tables):
         return base
 
     @ti.func
-    def combat_power(i: ti.i32) -> ti.f32:
+    def combat_power(i):
         strength = 0.5 + 1.5 * ti.cast(a_genome[i, G_STRENGTH], ti.f32) / 255.0
         best_weapon = 0.0
         for s in range(INV_SLOTS):
@@ -370,7 +344,7 @@ def build(st, cfg: WorldConfig, **tables):
         return strength * (1.0 + best_weapon)
 
     @ti.func
-    def combat_defense(i: ti.i32) -> ti.f32:
+    def combat_defense(i):
         strength = 0.5 + 1.5 * ti.cast(a_genome[i, G_STRENGTH], ti.f32) / 255.0
         armor = 0.0
         for s in range(INV_SLOTS):
@@ -382,7 +356,7 @@ def build(st, cfg: WorldConfig, **tables):
         return 1.3 * (strength + armor + home)
 
     @ti.func
-    def do_seizure_pair(att: ti.i32, vic: ti.i32, tick: ti.i32, seed: ti.i32):
+    def do_seizure_pair(att, vic, tick, seed):
         if (att != vic and a_alive[att] == 1 and a_alive[vic] == 1 and
                 a_x[att] == a_x[vic] and a_y[att] == a_y[vic]):
             power = combat_power(att)
@@ -395,10 +369,10 @@ def build(st, cfg: WorldConfig, **tables):
 
             if before_e >= nominal:
                 # Perceived loot
-                f_price, p_val, p_conf = mem_read(att, K_PRICE, a_id[vic], tick)
+                b_price = mem_read(att, K_PRICE, a_id[vic], tick)
                 perceived = 1.0
-                if f_price == 1:
-                    perceived += ti.min(1.0, ti.max(0.0, p_conf)) * (ti.max(0.0, p_val[0]) - perceived)
+                if b_price[0] > 0.5:
+                    perceived += ti.min(1.0, ti.max(0.0, b_price[3])) * (ti.max(0.0, b_price[1]) - perceived)
                 # Lognormal noise on perceived loot
                 u_l1 = ti.max(1e-7, rng.uniform(seed, tick, att, STREAM_LOOT_1))
                 u_l2 = rng.uniform(seed, tick, att, STREAM_LOOT_2)
@@ -429,8 +403,8 @@ def build(st, cfg: WorldConfig, **tables):
                 # Knowledge writes
                 a_attacked[vic] = a_id[att]
                 mem_write(vic, K_DANGER, a_id[att], 1.0, 0.0, 0.0, 1.0, tick, -1, 0)
-                f_t, t_val, _ = mem_read(att, K_TRUST, a_id[vic], tick)
-                trust = t_val[0] if f_t == 1 else 0.5
+                b_trust = mem_read(att, K_TRUST, a_id[vic], tick)
+                trust = b_trust[1] if b_trust[0] > 0.5 else 0.5
                 mem_write(att, K_TRUST, a_id[vic], ti.max(0.0, trust - 0.25), 0.0, 0.0, 1.0, tick, -1, 0)
 
                 # Loot transfer
@@ -470,6 +444,9 @@ def build(st, cfg: WorldConfig, **tables):
                 if att_dead:
                     a_alive[att] = 0
                     a_health[att] = 0.0
+                    ti.atomic_add(st_scalars[0], ti.max(0.0, a_energy[att]))
+                    a_energy[att] = 0.0
+                    ti.atomic_add(st_counters[2], 1)
                     ti.atomic_add(a_kills[vic], 1)
                     ti.atomic_add(st_counters[3], 1)
                     for s in range(INV_SLOTS):
@@ -485,6 +462,9 @@ def build(st, cfg: WorldConfig, **tables):
                 if vic_dead:
                     a_alive[vic] = 0
                     a_health[vic] = 0.0
+                    ti.atomic_add(st_scalars[0], ti.max(0.0, a_energy[vic]))
+                    a_energy[vic] = 0.0
+                    ti.atomic_add(st_counters[2], 1)
                     ti.atomic_add(a_kills[att], 1)
                     ti.atomic_add(st_counters[3], 1)
                     for s in range(INV_SLOTS):
@@ -498,7 +478,7 @@ def build(st, cfg: WorldConfig, **tables):
                             a_inv_age[vic, s] = 0.0
 
     @ti.func
-    def try_barter_pair(i: ti.i32, j: ti.i32, tick: ti.i32) -> ti.i32:
+    def try_barter_pair(i, j, tick):
         traded = 0
         for s_i in range(INV_SLOTS):
             if traded == 1:
@@ -574,12 +554,12 @@ def build(st, cfg: WorldConfig, **tables):
                                                     mem_write(i, K_PRICE, c1, ti.cast(c2, ti.f32), q2 / q1, 0.0, 1.0, tick, -1, 0)
                                                     mem_write(j, K_PRICE, c2, ti.cast(c1, ti.f32), q1 / q2, 0.0, 1.0, tick, -1, 0)
 
-                                                    f_i, t_i_val, _ = mem_read(i, K_TRUST, a_id[j], tick)
-                                                    t_i = t_i_val[0] if f_i == 1 else ti.cast(a_genome[i, G_TRUST], ti.f32) / 255.0
+                                                    b_t_i = mem_read(i, K_TRUST, a_id[j], tick)
+                                                    t_i = b_t_i[1] if b_t_i[0] > 0.5 else ti.cast(a_genome[i, G_TRUST], ti.f32) / 255.0
                                                     mem_write(i, K_TRUST, a_id[j], ti.min(1.0, t_i + 0.05), 0.0, 0.0, 1.0, tick, -1, 0)
 
-                                                    f_j, t_j_val, _ = mem_read(j, K_TRUST, a_id[i], tick)
-                                                    t_j = t_j_val[0] if f_j == 1 else ti.cast(a_genome[j, G_TRUST], ti.f32) / 255.0
+                                                    b_t_j = mem_read(j, K_TRUST, a_id[i], tick)
+                                                    t_j = b_t_j[1] if b_t_j[0] > 0.5 else ti.cast(a_genome[j, G_TRUST], ti.f32) / 255.0
                                                     mem_write(j, K_TRUST, a_id[i], ti.min(1.0, t_j + 0.05), 0.0, 0.0, 1.0, tick, -1, 0)
 
                                                     ti.atomic_add(st_counters[4], 1)
@@ -604,78 +584,95 @@ def build(st, cfg: WorldConfig, **tables):
         do_seizure_pair(att, vic, tick, seed)
 
     @ti.kernel
+    def k_seize_targeted(n_att: ti.i32, vic: ti.i32, tick: ti.i32, seed: ti.i32):
+        for idx in range(n_att):
+            att = idx + 1
+            if a_alive[att] == 1:
+                claimed = ti.atomic_add(victim_claimed[vic], 1)
+                if claimed == 0:
+                    do_seizure_pair(att, vic, tick, seed)
+
+    @ti.kernel
     def k_seize_all(tick: ti.i32, seed: ti.i32):
-        for att in range(n_cap):
-            if a_alive[att] == 1 and a_last_act[att] == A_SEIZE:
-                c = a_y[att] * width + a_x[att]
-                start = st_cell_start[c]
-                end = st_cell_start[c + 1]
-                count = end - start
-                if count > 1:
-                    offset = rng.randint(seed, tick, att, STREAM_VICTIM_PICK, count - 1)
-                    vic = -1
-                    for step in range(1, count):
-                        p = start + (step + offset) % count
-                        cand = st_cell_agents[p]
-                        if cand != att and a_alive[cand] == 1:
-                            vic = cand
-                            break
-                    if vic >= 0:
-                        claimed = ti.atomic_add(victim_claimed[vic], 1)
-                        if claimed == 0:
-                            do_seizure_pair(att, vic, tick, seed)
+        for cell_owner in range(n_cells):
+            for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
+                att = st_cell_agents[occupant]
+                if a_alive[att] == 1 and a_last_act[att] == A_SEIZE:
+                    c = a_y[att] * width + a_x[att]
+                    start = st_cell_start[c]
+                    end = st_cell_start[c + 1]
+                    count = end - start
+                    if count > 1:
+                        offset = rng.randint(seed, tick, att, STREAM_VICTIM_PICK, count - 1)
+                        vic = -1
+                        for step in range(1, count):
+                            p = start + (step + offset) % count
+                            cand = st_cell_agents[p]
+                            if cand != att and a_alive[cand] == 1:
+                                vic = cand
+                                break
+                        if vic >= 0:
+                            claimed = ti.atomic_add(victim_claimed[vic], 1)
+                            if claimed == 0:
+                                do_seizure_pair(att, vic, tick, seed)
 
     @ti.kernel
     def k_spoil_all(dt: ti.f32):
-        for i in range(n_cap):
-            if a_alive[i] == 1:
-                for s in range(INV_SLOTS):
-                    cid = a_inv_cid[i, s]
-                    qty = a_inv_qty[i, s]
-                    if cid >= 0 and qty > 0.0:
-                        stability = ti.max(0.0, prop_field[cid, P_STABILITY])
-                        decay = ti.exp(-0.01 * dt / (0.1 + stability))
-                        rem = qty * decay
-                        if rem <= 1e-9:
-                            rem = 0.0
-                        lost = qty - rem
-                        if rem == 0.0:
-                            a_inv_cid[i, s] = -1
-                            a_inv_qty[i, s] = 0.0
-                            a_inv_age[i, s] = 0.0
-                        else:
-                            a_inv_qty[i, s] = rem
-                            a_inv_age[i, s] += dt
-                        if lost > 0.0:
-                            cell = a_y[i] * width + a_x[i]
-                            emit_waste(cell, cid, lost)
-                            ti.atomic_add(st_scalars[1], lost * mass_field[cid])
+        # One owner per cell: emit_waste is a compound row transaction.
+        for cell_owner in range(n_cells):
+            for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
+                i = st_cell_agents[occupant]
+                if a_alive[i] == 1:
+                    for s in range(INV_SLOTS):
+                        cid = a_inv_cid[i, s]
+                        qty = a_inv_qty[i, s]
+                        if cid >= 0 and qty > 0.0:
+                            stability = ti.max(0.0, prop_field[cid, P_STABILITY])
+                            decay = ti.exp(-0.01 * dt / (0.1 + stability))
+                            rem = qty * decay
+                            if rem <= 1e-9:
+                                rem = 0.0
+                            if rem == 0.0:
+                                a_inv_cid[i, s] = -1
+                                a_inv_qty[i, s] = 0.0
+                                a_inv_age[i, s] = 0.0
+                            else:
+                                a_inv_qty[i, s] = rem
+                                a_inv_age[i, s] += dt
+                            lost = qty - a_inv_qty[i, s]
+                            if lost > 0.0:
+                                cell = a_y[i] * width + a_x[i]
+                                emit_waste(cell, cid, lost)
+                                ti.atomic_add(st_scalars[1], lost * mass_field[cid])
 
     @ti.kernel
     def k_spoil_mask(dt: ti.f32):
-        for i in range(n_cap):
-            if a_alive[i] == 1 and spoil_mask[i] == 1:
-                for s in range(INV_SLOTS):
-                    cid = a_inv_cid[i, s]
-                    qty = a_inv_qty[i, s]
-                    if cid >= 0 and qty > 0.0:
-                        stability = ti.max(0.0, prop_field[cid, P_STABILITY])
-                        decay = ti.exp(-0.01 * dt / (0.1 + stability))
-                        rem = qty * decay
-                        if rem <= 1e-9:
-                            rem = 0.0
-                        lost = qty - rem
-                        if rem == 0.0:
-                            a_inv_cid[i, s] = -1
-                            a_inv_qty[i, s] = 0.0
-                            a_inv_age[i, s] = 0.0
-                        else:
-                            a_inv_qty[i, s] = rem
-                            a_inv_age[i, s] += dt
-                        if lost > 0.0:
-                            cell = a_y[i] * width + a_x[i]
-                            emit_waste(cell, cid, lost)
-                            ti.atomic_add(st_scalars[1], lost * mass_field[cid])
+        # One owner per cell: emit_waste is a compound row transaction.
+        for cell_owner in range(n_cells):
+            for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
+                i = st_cell_agents[occupant]
+                if a_alive[i] == 1 and spoil_mask[i] == 1:
+                    for s in range(INV_SLOTS):
+                        cid = a_inv_cid[i, s]
+                        qty = a_inv_qty[i, s]
+                        if cid >= 0 and qty > 0.0:
+                            stability = ti.max(0.0, prop_field[cid, P_STABILITY])
+                            decay = ti.exp(-0.01 * dt / (0.1 + stability))
+                            rem = qty * decay
+                            if rem <= 1e-9:
+                                rem = 0.0
+                            if rem == 0.0:
+                                a_inv_cid[i, s] = -1
+                                a_inv_qty[i, s] = 0.0
+                                a_inv_age[i, s] = 0.0
+                            else:
+                                a_inv_qty[i, s] = rem
+                                a_inv_age[i, s] += dt
+                            lost = qty - a_inv_qty[i, s]
+                            if lost > 0.0:
+                                cell = a_y[i] * width + a_x[i]
+                                emit_waste(cell, cid, lost)
+                                ti.atomic_add(st_scalars[1], lost * mass_field[cid])
 
     @ti.kernel
     def k_barter_pair(i: ti.i32, j: ti.i32, tick: ti.i32):
@@ -723,6 +720,14 @@ def build(st, cfg: WorldConfig, **tables):
                 pos = ti.atomic_add(cell_offsets[c], 1)
                 st_cell_agents[pos] = i
 
+    @ti.kernel
+    def k_bin_prefix():
+        for _ in range(1):
+            st_cell_start[0] = 0
+            for c in range(n_cells):
+                st_cell_start[c + 1] = st_cell_start[c] + cell_counts[c]
+                cell_offsets[c] = st_cell_start[c]
+
     # Python Social runner class
     class Social:
         def __init__(self):
@@ -730,19 +735,21 @@ def build(st, cfg: WorldConfig, **tables):
             self.cfg = cfg
             self.prop = prop_field
             self.mass = mass_field
+            self.victim_claimed = victim_claimed
 
         def bin_cells(self):
             """Bin alive agents by cell into st_cell_start and st_cell_agents."""
             k_bin_count()
-            counts = cell_counts.to_numpy()
-            starts = np.zeros(n_cells + 1, dtype=np.int32)
-            np.cumsum(counts, out=starts[1:])
-            st_cell_start.from_numpy(starts)
-            cell_offsets.from_numpy(starts[:-1].copy())
+            k_bin_prefix()
             k_bin_collect()
 
         def spoil(self, idx=None, dt=1.0):
             """Stability-driven decay returning waste to the cell via emit."""
+            if not np.isfinite(dt) or dt < 0:
+                raise ValueError("dt must be finite and nonnegative")
+            if dt == 0:
+                return
+            self.bin_cells()
             if idx is None:
                 k_spoil_all(float(dt))
             else:
@@ -762,8 +769,16 @@ def build(st, cfg: WorldConfig, **tables):
             if att is not None and vic is not None:
                 k_seize_pair(int(att), int(vic), t, s)
             else:
+                self.bin_cells()
                 reset_seizure()
                 k_seize_all(t, s)
+
+        def seize_targeted(self, n_att, vic, tick=None):
+            """Evaluate n_att attackers (indices 1..n_att) all targeting vic simultaneously."""
+            t = st_tick[None] if tick is None else int(tick)
+            s = st_seed[None]
+            reset_seizure()
+            k_seize_targeted(int(n_att), int(vic), t, s)
 
         def market(self, offerers=None, acceptors=None, tick=None):
             """Barter clearing per cell."""

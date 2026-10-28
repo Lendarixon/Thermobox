@@ -1,0 +1,38 @@
+﻿[
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\k_ecology.py",
+        "Hash":  "01DFCC4223838E0F38104FA0EE381BB2F73F3BD49AA9235CFE4A0BC0E4685E39"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\k_life.py",
+        "Hash":  "9DDC5C06CA0985A72C461A7DCFE8E32A8864330548758AF705F49DAB3DA421DF"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\k_decide.py",
+        "Hash":  "4AE61FC4850DB1A638E3EA1BAE2B17C4E9CAF2EFE2BE064588D7C50AC77342DF"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\k_know.py",
+        "Hash":  "D22B047E66988E7B3BBC276C40193038C1F1F44FBFC3BC0020AB6C0137F79016"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\k_social.py",
+        "Hash":  "DA5122EEDF238B93B59E14AEECDCCBEA24C2350D00AB34061DA4A5C3F78EDB2A"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\metrics_k.py",
+        "Hash":  "0E044475A48A7CC31A300D0CF7EECBDC9A24D58DDF283460270B8DEB080C13FA"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\tables.py",
+        "Hash":  "436496E606794F03EA4EB6AD1055F6416D489912DE7D378189712584174A54F2"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\waste_serial.py",
+        "Hash":  "46CB27FBBFDE510EF587C9713833C18070E9088BD7BCEA40B322732120441D31"
+    },
+    {
+        "Path":  "C:\\Users\\ninja\\Desktop\\Thermobox\\gpu\\smoke_verify.py",
+        "Hash":  "D603DE33A89AFD8D14BDFB82A05F7D2CC56173C1F46E7D48C77F37FF70DA58C4"
+    }
+]

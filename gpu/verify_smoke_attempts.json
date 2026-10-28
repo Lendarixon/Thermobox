@@ -1,0 +1,44 @@
+﻿[
+    {
+        "card":  "g1",
+        "exit_code":  103,
+        "log":  "gpu/verify_g1_cpu_smoke.log",
+        "backend":  "cpu",
+        "ticks_executed":  0
+    },
+    {
+        "card":  "g2",
+        "exit_code":  103,
+        "log":  "gpu/verify_g2_cpu_smoke.log",
+        "backend":  "cpu",
+        "ticks_executed":  0
+    },
+    {
+        "card":  "g3",
+        "exit_code":  103,
+        "log":  "gpu/verify_g3_cpu_smoke.log",
+        "backend":  "cpu",
+        "ticks_executed":  0
+    },
+    {
+        "card":  "g4",
+        "exit_code":  103,
+        "log":  "gpu/verify_g4_cpu_smoke.log",
+        "backend":  "cpu",
+        "ticks_executed":  0
+    },
+    {
+        "card":  "g5",
+        "exit_code":  103,
+        "log":  "gpu/verify_g5_cpu_smoke.log",
+        "backend":  "cpu",
+        "ticks_executed":  0
+    },
+    {
+        "card":  "g6",
+        "exit_code":  103,
+        "log":  "gpu/verify_g6_cpu_smoke.log",
+        "backend":  "cpu",
+        "ticks_executed":  0
+    }
+]
