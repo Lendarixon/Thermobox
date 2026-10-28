@@ -165,3 +165,22 @@ summary.json, metrics.csv and report.md. reports/perf_comparison.json
 retains complete comparison trajectories and source SHA-256 fingerprints.
 Additional 32-tick/20k and 64-tick/100k logs are reports/perf_20k_live32.txt
 and reports/perf_100k_probe.txt. Existing reports were retained.
+
+## Emergence continuation remeasurement (2026-10-28)
+
+After the viability/provenance/chemical-rule changes, the final independent
+headless.py --ticks 64 --agents 20000 --seed 1 measured 5.139422 ticks/s in
+12.452762 s. Same 48x48 / cap 40000 / normal metrics / auto-budget off method.
+Tick 32: 19935 alive, cumulative 5.158 ticks/s; tick 64: 11712 alive.
+This is throughput, not evidence that 2304 cells support 20000 indefinitely.
+Environment: requested cached-runtime fallback, project site-packages,
+NUMBA_CACHE_DIR inside project, NUMBA_NUM_THREADS=6, OMP_NUM_THREADS=6,
+OPENBLAS_NUM_THREADS=1. All own validation jobs had finished before this run.
+
+A 4.468-tps initial pilot motivated cached scalar reaction thermodynamics,
+compiled market-value aggregation, indexed receipt cleanup on death and
+batched repository payments. No RNG draws or physical payments were removed.
+Focused equivalence/provenance tests pass, and the complete suite is now
+189 passed (22.47 s); nine focused tests also pass with JIT disabled.
+Evidence: reports/emergence_continuation/perf20k_final/metrics.csv and
+report.md, perf20k_final.log, tests_final.log and tests_nojit.log.

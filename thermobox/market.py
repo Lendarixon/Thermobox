@@ -15,6 +15,21 @@ from . import knowledge
 Trade = namedtuple("Trade", "tick cell a_id b_id a_cid a_qty b_cid b_qty")
 
 
+@knowledge.njit(cache=True)
+def _base_value_kernel(props, energy, saturation, elemental):
+    clean = np.empty(PROP_DIM, dtype=np.float64)
+    for p in range(PROP_DIM):
+        value = float(props[p])
+        clean[p] = value if np.isfinite(value) and value > 0 else 0.0
+    energy_need = 1.0 + 10.0 / (1.0 + max(0.0, energy))
+    benefit = (0.1 + clean[P_ENERGY_YIELD] * energy_need
+               + clean[P_NUTRITION] + 0.3 * clean[P_HARDNESS]
+               + 0.2 * clean[P_STABILITY] + 0.2 * clean[P_POWER]
+               + 0.2 * clean[P_DEFENSE])
+    base = benefit / (1.0 + clean[P_TOXICITY])
+    return base / (1.0 + max(0.0, saturation)) if elemental else base
+
+
 class Market:
     """Pairwise market. width is the world's width for cell=y*width+x logs."""
 
@@ -42,17 +57,9 @@ class Market:
             prop = float(value[0])
             if np.isfinite(prop) and prop.is_integer() and 0 <= prop < PROP_DIM:
                 props[int(prop)] = value[1]
-        props = np.maximum(np.nan_to_num(props, nan=0.0, posinf=0.0,
-                                         neginf=0.0), 0.0)
-        energy_need = 1.0 + 10.0 / (1.0 + max(0.0, float(a["energy"][i])))
-        benefit = (0.1 + props[P_ENERGY_YIELD] * energy_need
-                   + props[P_NUTRITION] + 0.3 * props[P_HARDNESS]
-                   + 0.2 * props[P_STABILITY] + 0.2 * props[P_POWER]
-                   + 0.2 * props[P_DEFENSE])
-        base = benefit / (1.0 + props[P_TOXICITY])
-        if cid < chem.n_elements:
-            base /= 1.0 + max(0.0, float(a["sat"][i, cid]))
-        return float(base)
+        elemental = cid < chem.n_elements
+        saturation = float(a['sat'][i, cid]) if elemental else 0.0
+        return float(_base_value_kernel(props, float(a['energy'][i]), saturation, elemental))
 
     def utility(self, a, i, cid, qty_have, chem=None):
         """Marginal value of one more unit, using remembered/L2 properties."""

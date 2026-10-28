@@ -286,10 +286,23 @@ class Chem(ChemAPI):
 
     def _reaction(self, consumes, products, catalysts):
         produces = dict(Counter(products))
-        dg = (sum(self.formation_energy(c) * q for c, q in produces.items())
-              - sum(self.formation_energy(c) * q for c, q in consumes.items()))
-        n = sum(len(self.graph(c)[0]) * q for c, q in consumes.items())
-        barrier = 0.1 + 0.15 * np.sqrt(n) + 0.25 * abs(dg)
+        # Thermodynamics of interned graphs never change during property fit.
+        # Cache scalars only: callers still receive independent mutable maps.
+        cache = getattr(self, '_thermo_cache', None)
+        if cache is None:
+            cache = self._thermo_cache = {}
+        key = (tuple(produces.items()), tuple(consumes.items()))
+        value = cache.get(key)
+        if value is None:
+            dg = (sum(self.formation_energy(c) * q for c, q in produces.items())
+                  - sum(self.formation_energy(c) * q for c, q in consumes.items()))
+            n = sum(len(self.graph(c)[0]) * q for c, q in consumes.items())
+            barrier = 0.1 + 0.15 * np.sqrt(n) + 0.25 * abs(dg)
+            value = (float(dg), float(barrier))
+            if len(cache) >= 65536:
+                cache.clear()
+            cache[key] = value
+        dg, barrier = value
         return Reaction(dict(consumes), produces, float(dg), float(barrier), tuple(catalysts))
 
     def candidate_reactions(self, cids: list, rng) -> list:
@@ -300,8 +313,10 @@ class Chem(ChemAPI):
         selected = [pool[int(k)] for k in rng.permutation(len(pool))[:8]]
         catalysts = (pool[int(rng.integers(len(pool)))],)
         valence_key = self.elem_valence.tobytes()
-        if getattr(self, '_candidate_valence', None) != valence_key:
+        if (getattr(self, '_candidate_valence', None) != valence_key
+                or getattr(self, '_addition_version', 0) != 1):
             self._candidate_valence = valence_key
+            self._addition_version = 1
             self._free_cache, self._join_cache, self._split_cache, self._rewrite_cache = {}, {}, {}, {}
         # Reuse deterministic graph work only. Every random draw and candidate
         # ordering below remains owned by the caller's Generator.
@@ -315,8 +330,25 @@ class Chem(ChemAPI):
                 for i, j, order in bonds:
                     used[i] += order
                     used[j] += order
-                self._free_cache[cid] = np.flatnonzero(used < self.elem_valence[list(atoms)])
+                free = np.flatnonzero(used < self.elem_valence[list(atoms)])
+                if not free.size:
+                    # Addition across an unsaturated bond trades one bond
+                    # order for an intermolecular bond. Lower only order>1,
+                    # so the original molecule remains connected. The new
+                    # graph's actual formation energy funds this route.
+                    free = np.array(sorted({u for i, j, order in bonds if order > 1
+                                            for u in (i, j)}), dtype=np.int64)
+                self._free_cache[cid] = free
             return self._free_cache[cid]
+
+        def opened(atoms, bonds, site):
+            used = sum(order for i, j, order in bonds if site in (i, j))
+            if used < self.elem_valence[atoms[site]]:
+                return bonds
+            for k, (i, j, order) in enumerate(bonds):
+                if order > 1 and site in (i, j):
+                    return bonds[:k] + ((i, j, order - 1),) + bonds[k + 1:]
+            return bonds
 
         reactions = []
         for _ in range(8):
@@ -333,7 +365,8 @@ class Chem(ChemAPI):
                 i, j = int(rng.choice(free_a)), int(rng.choice(free_b))
                 key = (a, b, i, j)
                 if key not in self._join_cache:
-                    bonds = ab + tuple((u + len(aa), v + len(aa), o) for u, v, o in bb)
+                    bonds = opened(aa, ab, i) + tuple((u + len(aa), v + len(aa), o)
+                                                     for u, v, o in opened(ba, bb, j))
                     self._join_cache[key] = self.intern(aa + ba, bonds + ((i, j + len(aa), 1),))
                 product = self._join_cache[key]
                 reactions.append(self._reaction(dict(Counter((a, b))), [product], catalysts))

@@ -274,26 +274,65 @@ class ExchangeAudit:
     """
     def __init__(self):
         self.receipts = {}
+        self.receipt_lots = {}
+        self.agent_goods = {}
         self.resales = {}
         self.received = {}
         self.resale_window = []
+        self.resale_buckets = {}
         self.seize_pairs = {}
         self.after_seize = {}
         self.seizures = self.successes = self.nonlethal = self.transfers = 0
 
+    def _lots(self, key):
+        # Migrate old checkpoints lazily from their single receipt timestamp.
+        if not hasattr(self, 'receipt_lots'):
+            self.receipt_lots = {}
+        if key not in self.receipt_lots:
+            amount, tick = self.receipts.get(key, (0, 0))
+            self.receipt_lots[key] = [(amount, tick)] if amount > 1e-9 else []
+        return self.receipt_lots[key]
+
+    def _sync_receipt(self, key):
+        if not hasattr(self, 'agent_goods'):
+            self.agent_goods = {}
+            for agent, cid in self.receipts:
+                self.agent_goods.setdefault(agent, set()).add(cid)
+        lots = [(q, t) for q, t in self.receipt_lots[key] if q > 1e-9]
+        if lots:
+            if key not in self.receipts:
+                self.agent_goods.setdefault(key[0], set()).add(key[1])
+            self.receipt_lots[key] = lots
+            self.receipts[key] = (sum(q for q, _ in lots), lots[-1][1])
+        else:
+            self.receipts.pop(key, None)
+            self.receipt_lots.pop(key, None)
+            goods = self.agent_goods.get(key[0])
+            if goods is not None:
+                goods.discard(key[1])
+                if not goods:
+                    del self.agent_goods[key[0]]
+
     def discard(self, agent, cid, qty):
         key = (int(agent), int(cid))
         if key in self.receipts:
-            amount, tick = self.receipts[key]
-            remaining = max(0.0, amount - qty)
-            if remaining > 1e-9:
-                self.receipts[key] = (remaining, tick)
-            else:
-                del self.receipts[key]
+            lots = self._lots(key)
+            for pos, (amount, tick) in enumerate(lots):
+                used = min(amount, max(0.0, qty))
+                lots[pos] = (amount - used, tick)
+                qty -= used
+            self._sync_receipt(key)
 
     def death(self, agent):
-        for key in [k for k in self.receipts if k[0] == agent]:
-            del self.receipts[key]
+        if not hasattr(self, 'agent_goods'):
+            self.agent_goods = {}
+            for aa, cid in self.receipts:
+                self.agent_goods.setdefault(aa, set()).add(cid)
+        # Dense starvation used to scan all traders for every dead agent.
+        for cid in self.agent_goods.pop(int(agent), ()):
+            key = (int(agent), cid)
+            self.receipts.pop(key, None)
+            getattr(self, 'receipt_lots', {}).pop(key, None)
 
     def seize(self, tick, attacker, victim, loot, nonlethal=True, success=False):
         pair = (int(attacker), int(victim))
@@ -309,17 +348,30 @@ class ExchangeAudit:
         tick, _, aa, bb, cc, qq, dd, rr = trade
         # Settle outgoing provenance before recording either receipt.
         for agent, cid, qty in ((aa, cc, qq), (bb, dd, rr)):
-            amount, received = self.receipts.get((int(agent), int(cid)), (0, tick))
-            sold = min(amount, qty) if received < tick else 0.0
+            key = (int(agent), int(cid))
+            # FIFO provenance: a new same-tick top-up must not erase an older
+            # eligible receipt, nor turn same-tick churn into money evidence.
+            sold = min(sum(q for q, t in self._lots(key) if t < tick), qty)
             if sold > 0:
                 self.resales[int(cid)] = self.resales.get(int(cid), 0) + sold
                 self.resale_window.append((int(tick), int(cid), float(sold)))
+                # Fixed, nonoverlapping intervals make stability independent
+                # of how frequently a viewer requests a snapshot.
+                if not hasattr(self, 'resale_buckets'):
+                    self.resale_buckets = {}
+                bucket = self.resale_buckets.setdefault(int(tick) // 256, {})
+                bucket[int(cid)] = bucket.get(int(cid), 0) + sold
             self.discard(agent, cid, qty)
+            if key not in self.receipts:
+                self.receipt_lots.pop(key, None)
         for sender, receiver, cid, qty in ((aa, bb, cc, qq), (bb, aa, dd, rr)):
             key = (int(receiver), int(cid))
-            amount, _ = self.receipts.get(key, (0, tick))
-            # Latest receipt timestamp is conservative about same-tick churn.
-            self.receipts[key] = (amount + float(qty), int(tick))
+            lots = self._lots(key)
+            if lots and lots[-1][1] == tick:
+                lots[-1] = (lots[-1][0] + float(qty), int(tick))
+            else:
+                lots.append((float(qty), int(tick)))
+            self._sync_receipt(key)
             self.received[int(cid)] = self.received.get(int(cid), 0) + float(qty)
             pair = (int(receiver), int(sender))  # previous attacker, now donor's recipient
             if pair in self.seize_pairs and 0 < tick - self.seize_pairs[pair][1] <= 256:
@@ -337,21 +389,33 @@ class ExchangeAudit:
             agent, cid = key
             i = index.get(agent)
             available = 0 if i is None else float(a['inv_qty'][i, a['inv_cid'][i] == cid].sum())
-            remaining = min(available, amount * (rates[cid] if rates is not None else 1))
-            if remaining > 1e-9:
-                self.receipts[key] = (remaining, tick)
-            else:
-                del self.receipts[key]
+            rate = rates[cid] if rates is not None else 1
+            self.receipt_lots[key] = [(q * rate, t) for q, t in self._lots(key)]
+            self._sync_receipt(key)
+            self.discard(agent, cid, max(0.0, amount * rate - available))
 
     def snapshot(self, tick, window=256):
         self.resale_window = [r for r in self.resale_window if r[0] > tick - window]
         volumes = {}
         for _, cid, qty in self.resale_window:
             volumes[cid] = volumes.get(cid, 0) + qty
-        leader = max(volumes, key=lambda c: (volumes[c], -c)) if volumes else -1
+        recent_leader = max(volumes, key=lambda c: (volumes[c], -c)) if volumes else -1
         total = sum(volumes.values())
-        return dict(most_traded_share=volumes.get(leader, 0) / total if total else 0.0,
+        # A quiet recent interval used to erase an already observed medium of
+        # exchange. Report the cumulative receipt-then-resale leader, alongside
+        # the explicitly recent measurements; never substitute barter volume.
+        leader = max(self.resales, key=lambda c: (self.resales[c], -c)) if self.resales else -1
+        cumulative = sum(self.resales.values())
+        leaders = [max(v, key=lambda c: (v[c], -c))
+                   for b, v in getattr(self, 'resale_buckets', {}).items()
+                   if b < tick // 256 and v]
+        return dict(most_traded_share=self.resales.get(leader, 0) / cumulative if cumulative else 0.0,
                     marketable_good_cid=leader, retraded_volume=total,
+                    retraded_volume_cumulative=cumulative,
+                    marketable_good_recent_cid=recent_leader,
+                    most_traded_recent_share=volumes.get(recent_leader, 0) / total if total else 0.0,
+                    marketable_good_windows=len(leaders),
+                    marketable_good_stability=sum(c == leader for c in leaders) / len(leaders) if leaders else 0.0,
                     marketable_good_retrade_rate=self.resales.get(leader, 0) / max(1e-12, self.received.get(leader, 0)),
                     repeat_seize_pairs=sum(count > 1 for count, _ in self.seize_pairs.values()),
                     transfer_without_force=self.transfers,

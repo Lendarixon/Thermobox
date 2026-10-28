@@ -121,6 +121,7 @@ class Ecology:
         self.diffusion_rate = 0.12
         self.sunlight = 4.0  # energy per cell per step, including unused sunlight
         self.reaction_stride = 1
+        self.mineral_contact = 0.0
         # Each element requires both cyclic successors; neither is consumed.
         e = np.arange(self.n_elements)
         self.limiting_elements = np.column_stack(((e + 1) % self.n_elements,
@@ -271,6 +272,16 @@ class Ecology:
         for cell in range(self.n_cells) if cells is None else cells:
             contents = {int(c): float(q) for c, q in zip(
                 self.waste_cid[cell], self.waste_qty[cell]) if c >= 0 and q >= 0.05}
+            # A sampled dissolved mineral can meet deposited molecules under
+            # the remaining sunlight. It stays in stock until actually used;
+            # unused contact is neither an emission nor new matter.
+            dissolved = -1
+            contact = getattr(self, 'mineral_contact', 0.0)
+            if contact > 0 and self.rng.random() < contact:
+                dissolved = int(self.rng.integers(self.n_elements))
+                available = min(2.0, float(self.stock[cell, dissolved]))
+                if available >= .05:
+                    contents[dissolved] = contents.get(dissolved, 0.0) + available
             if not contents:
                 continue
             candidates = self.chem.candidate_reactions(sorted(contents), self.rng)
@@ -292,10 +303,18 @@ class Ecology:
                 if not result.ok:
                     continue
                 for cid, qty in result.consumed.items():
-                    slot = int(np.flatnonzero(self.waste_cid[cell] == cid)[0])
-                    self.waste_qty[cell, slot] = max(0, float(self.waste_qty[cell, slot]) - qty * extent)
-                    if self.waste_qty[cell, slot] <= 0:
-                        self.waste_cid[cell, slot] = -1
+                    needed = qty * extent
+                    slots = np.flatnonzero(self.waste_cid[cell] == cid)
+                    if slots.size:
+                        slot = int(slots[0])
+                        taken = min(needed, float(self.waste_qty[cell, slot]))
+                        self.waste_qty[cell, slot] = max(0, float(self.waste_qty[cell, slot]) - taken)
+                        needed -= taken
+                        if self.waste_qty[cell, slot] <= 0:
+                            self.waste_cid[cell, slot] = -1
+                    if needed > 0:
+                        assert cid == dissolved and needed <= float(self.stock[cell, cid]) + 1e-6
+                        self.stock[cell, cid] = max(0, float(self.stock[cell, cid]) - needed)
                 for cid, qty in result.produced.items():
                     self._store(cell, cid, qty * extent)
                 break  # at most one batch uses this cell's sunlight budget

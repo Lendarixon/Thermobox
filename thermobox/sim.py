@@ -240,6 +240,9 @@ class Sim:
         # Ambient contact is slower than digestion: stagger illuminated cells
         # without accumulating or reusing the unspent sunlight from past ticks.
         self.eco.reaction_stride = 64
+        # Mineral/organic contact opens chemistry beyond the selected edible
+        # dimer. Existing local stock and unused sunlight fund each reaction.
+        self.eco.mineral_contact = .25
         self.a = alloc_agents(cfg.max_agents)
         n = cfg.n_agents
         self.a["alive"][:n] = True
@@ -760,8 +763,12 @@ class Sim:
             living = [id_index[k] for k in sorted(contributors) if k in id_index]
             if living:
                 cost = repo.upkeep_cost() / len(living)
-                for i in living:
-                    self._pay(i, cost)
+                # One repository charges distinct agents independently. Round
+                # each store to float32 exactly as scalar _pay does, and keep
+                # repository order for agents contributing to multiple repos.
+                before = a['energy'][living].astype(np.float64)
+                a['energy'][living] = np.maximum(0.0, before - max(0.0, cost))
+                self.energy_heat += float(np.sum(before - a['energy'][living].astype(np.float64)))
 
     def _clear_market(self, members):
         a = self.a
@@ -958,12 +965,16 @@ class Sim:
         alive = np.flatnonzero(a["alive"])
         free = iter(np.flatnonzero(~a["alive"] & ~a["is_player"]))
         room = max(0, self.active_limit - len(alive))
-        fertile = alive[(a["energy"][alive] > 75 * self.cfg.base_metab)
+        # Parents can invest a surplus below the feeding target (80). With a
+        # 75-unit gate, low-yield foods rarely opened a reproductive window:
+        # adults died of age faster than they could replace themselves even
+        # beside productive patches. Endowment and birth heat are still paid.
+        fertile = alive[(a["energy"][alive] > 55 * self.cfg.base_metab)
                          & (a["age_ticks"][alive] >= 4 * self.cfg.ticks_per_day)]
         for i in fertile:
             if room <= 0:
                 break
-            if self.rng.random() >= 0.003 * genetics.trait(a["genome"][i], G_FECUND):
+            if self.rng.random() >= 0.006 * genetics.trait(a["genome"][i], G_FECUND):
                 continue
             child = int(next(free))
             mates = [j for j in occupants.get(self._cell(i), ()) if j != i and a["alive"][j]]

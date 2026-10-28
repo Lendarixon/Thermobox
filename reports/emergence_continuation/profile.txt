@@ -1,0 +1,58 @@
+         20646568 function calls (20626711 primitive calls) in 11.525 seconds
+
+   Ordered by: cumulative time
+   List reduced from 393 to 50 due to restriction <50>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+       32    0.648    0.020   11.544    0.361 sim.py:814(step)
+     4501    0.125    0.000    2.843    0.001 sim.py:593(_reaction)
+    30998    0.115    0.000    2.307    0.000 sim.py:766(_clear_market)
+    30998    0.142    0.000    2.134    0.000 market.py:182(clear_cell)
+     5653    0.477    0.000    2.059    0.000 chem.py:295(candidate_reactions)
+     7903    0.096    0.000    1.967    0.000 market.py:121(_pair)
+    45736    0.235    0.000    1.302    0.000 market.py:34(_base_value)
+       32    0.302    0.009    1.281    0.040 sim.py:720(_knowledge)
+       32    0.770    0.024    0.943    0.029 sim.py:410(_choose)
+       32    0.132    0.004    0.786    0.025 ecology.py:303(step)
+   449647    0.168    0.000    0.736    0.000 chem.py:44(_cid)
+    34327    0.205    0.000    0.670    0.000 sim.py:662(_learn_prop)
+    39996    0.166    0.000    0.612    0.000 chem.py:287(_reaction)
+   725683    0.156    0.000    0.560    0.000 {built-in method builtins.isinstance}
+   255943    0.111    0.000    0.501    0.000 {built-in method builtins.sum}
+       32    0.084    0.003    0.493    0.015 sim.py:360(_spoil_and_deaths)
+    12459    0.087    0.000    0.468    0.000 sim.py:673(_consume)
+    45736    0.205    0.000    0.454    0.000 _type_check_impl.py:368(nan_to_num)
+   562408    0.081    0.000    0.404    0.000 <frozen abc>:117(__instancecheck__)
+       32    0.165    0.005    0.392    0.012 metrics.py:363(reconcile)
+   275795    0.365    0.000    0.365    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+    11471    0.028    0.000    0.335    0.000 knowledge.py:373(publish)
+    45860    0.025    0.000    0.332    0.000 dispatcher.py:691(typeof_pyval)
+   562408    0.142    0.000    0.323    0.000 {built-in method _abc._abc_instancecheck}
+       32    0.018    0.001    0.317    0.010 ecology.py:270(_react_waste)
+   181731    0.036    0.000    0.311    0.000 chem.py:179(graph)
+     5645    0.052    0.000    0.304    0.000 chem.py:393(react)
+        1    0.001    0.001    0.292    0.292 sim.py:1004(_snapshot)
+    26173    0.121    0.000    0.287    0.000 knowledge.py:222(mem_write)
+   145746    0.030    0.000    0.276    0.000 chem.py:196(formation_energy)
+    45860    0.025    0.000    0.275    0.000 typeof.py:27(typeof)
+   104711    0.039    0.000    0.263    0.000 chem.py:221(features)
+1074338/1059007    0.148    0.000    0.260    0.000 {built-in method builtins.max}
+    45736    0.151    0.000    0.259    0.000 knowledge.py:304(l2_predict)
+    20247    0.037    0.000    0.257    0.000 sim.py:344(_put)
+     7601    0.012    0.000    0.247    0.000 chem.py:242(properties)
+   107798    0.045    0.000    0.236    0.000 fromnumeric.py:2586(all)
+    66288    0.034    0.000    0.233    0.000 fromnumeric.py:3325(prod)
+     1181    0.006    0.000    0.233    0.000 chem.py:144(intern)
+    45860    0.024    0.000    0.232    0.000 functools.py:907(wrapper)
+   396787    0.081    0.000    0.231    0.000 {built-in method builtins.min}
+    66686    0.075    0.000    0.226    0.000 fromnumeric.py:66(_wrapreduction)
+     2461    0.047    0.000    0.223    0.000 violence.py:91(seize)
+    88225    0.029    0.000    0.216    0.000 {method 'sum' of 'numpy.ndarray' objects}
+  1353255    0.163    0.000    0.205    0.000 {method 'get' of 'dict' objects}
+     1810    0.036    0.000    0.203    0.000 market.py:89(_swap)
+     7601    0.123    0.000    0.202    0.000 chem.py:228(_forward)
+    31612    0.189    0.000    0.198    0.000 market.py:127(quotes)
+   111576    0.093    0.000    0.196    0.000 fromnumeric.py:86(_wrapreduction_any_all)
+     9265    0.089    0.000    0.194    0.000 numeric.py:2320(isclose)
+
+
