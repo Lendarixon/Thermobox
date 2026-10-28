@@ -25,10 +25,16 @@ for seed in args.seeds:
             view = sim.player_view()
             action = next((d for cond,d in sim.player_rules if sim._condition(i,cond)), {'act':12})
             action = sim._resolve_player_rule(i,action)
+            here = next(c for c in view['cells'] if c['x']==view['x'] and c['y']==view['y'])
             rows.append(dict(tick=sim.tick+1, energy=view['energy'], x=view['x'], y=view['y'],
-                inv=view['inv'], action=action, here=next(c['bio'] for c in view['cells'] if c['x']==view['x'] and c['y']==view['y']),
+                inv=view['inv'], action=action, here=here['bio'], visible_competitors=len(here['agents']),
                 visible_max=max(c['bio'][0] for c in view['cells'])))
         sim.step()
+        if rows and rows[-1]['tick']==sim.tick:
+            from thermobox import inventory as inv
+            rows[-1].update(energy_after=float(sim.a['energy'][i]), inventory_after=inv.contents(sim.a,i),
+                actual_action=int(sim.a['last_action'][i]), local_events=[e for e in sim.events if e['tick']==sim.tick
+                    and (e['agent']==identity or e['detail'].get('victim')==identity)])
         if int(sim.a['id'][sim.player]) != identity:
             break
     results.append(dict(seed=seed, lifetime=sim.tick, censored=sim.tick==600, rows=rows,

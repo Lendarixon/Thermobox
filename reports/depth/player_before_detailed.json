@@ -1,0 +1,1076 @@
+[
+  {
+    "seed": 2,
+    "lifetime": 167,
+    "censored": false,
+    "rows": [
+      {
+        "tick": 3,
+        "energy": 75.9510269165039,
+        "x": 11,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          7.0568742752075195,
+          0.7435510158538818
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.790118217468262,
+        "energy_after": 74.7136001586914,
+        "inventory_after": {
+          "19": 7.000100135803223
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 7,
+        "energy": 71.00110626220703,
+        "x": 11,
+        "y": 33,
+        "inv": {
+          "19": 6.274202823638916
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.1797415316104889,
+          0.7360383868217468
+        ],
+        "visible_competitors": 0,
+        "visible_max": 8.38962173461914,
+        "energy_after": 89.90327453613281,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 11,
+        "energy": 86.1337661743164,
+        "x": 11,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 12
+        },
+        "here": [
+          0.5628809928894043,
+          0.6786497831344604
+        ],
+        "visible_competitors": 0,
+        "visible_max": 8.73837947845459,
+        "energy_after": 84.88407135009766,
+        "inventory_after": {},
+        "actual_action": 12,
+        "local_events": []
+      },
+      {
+        "tick": 15,
+        "energy": 81.14997100830078,
+        "x": 11,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 12
+        },
+        "here": [
+          1.2076523303985596,
+          0.6425577402114868
+        ],
+        "visible_competitors": 0,
+        "visible_max": 8.69131851196289,
+        "energy_after": 79.91024780273438,
+        "inventory_after": {},
+        "actual_action": 12,
+        "local_events": []
+      },
+      {
+        "tick": 19,
+        "energy": 76.19796752929688,
+        "x": 11,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            -1,
+            0
+          ]
+        },
+        "here": [
+          2.236337900161743,
+          0.6352454423904419
+        ],
+        "visible_competitors": 0,
+        "visible_max": 8.470602035522461,
+        "energy_after": 74.86050415039062,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 23,
+        "energy": 71.14808654785156,
+        "x": 10,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          8.120033264160156,
+          2.7724928855895996
+        ],
+        "visible_competitors": 0,
+        "visible_max": 8.387749671936035,
+        "energy_after": 69.91060638427734,
+        "inventory_after": {
+          "19": 7.679440498352051
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 27,
+        "energy": 66.19824981689453,
+        "x": 10,
+        "y": 33,
+        "inv": {
+          "19": 6.883096218109131
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.1500851809978485,
+          2.7760231494903564
+        ],
+        "visible_competitors": 1,
+        "visible_max": 7.319770336151123,
+        "energy_after": 87.06310272216797,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 31,
+        "energy": 83.31588745117188,
+        "x": 10,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 12
+        },
+        "here": [
+          0.42855408787727356,
+          2.550112724304199
+        ],
+        "visible_competitors": 1,
+        "visible_max": 6.517357349395752,
+        "energy_after": 82.07180786132812,
+        "inventory_after": {},
+        "actual_action": 12,
+        "local_events": []
+      },
+      {
+        "tick": 35,
+        "energy": 78.35364532470703,
+        "x": 10,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            -1
+          ]
+        },
+        "here": [
+          0.8382424712181091,
+          2.385791301727295
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.243310928344727,
+        "energy_after": 77.01615142822266,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 39,
+        "energy": 73.30369567871094,
+        "x": 10,
+        "y": 32,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          6.859277248382568,
+          1.7311174869537354
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.503264427185059,
+        "energy_after": 72.06621551513672,
+        "inventory_after": {
+          "19": 6.674951076507568
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 43,
+        "energy": 68.35383605957031,
+        "x": 10,
+        "y": 32,
+        "inv": {
+          "19": 5.982770919799805
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.17264552414417267,
+          1.7096956968307495
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.64971923828125,
+        "energy_after": 86.32673645019531,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 47,
+        "energy": 82.58391571044922,
+        "x": 10,
+        "y": 32,
+        "inv": {},
+        "action": {
+          "act": 12
+        },
+        "here": [
+          0.5171769261360168,
+          1.574785828590393
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.4502272605896,
+        "energy_after": 81.34130096435547,
+        "inventory_after": {},
+        "actual_action": 12,
+        "local_events": []
+      },
+      {
+        "tick": 51,
+        "energy": 77.6260757446289,
+        "x": 10,
+        "y": 32,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            -1,
+            0
+          ]
+        },
+        "here": [
+          1.0606874227523804,
+          1.484627604484558
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.510807037353516,
+        "energy_after": 76.28861236572266,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 55,
+        "energy": 72.57623291015625,
+        "x": 9,
+        "y": 32,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          0.5122187733650208,
+          4.0608720779418945
+        ],
+        "visible_competitors": 1,
+        "visible_max": 6.573596000671387,
+        "energy_after": 71.23880767822266,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 59,
+        "energy": 67.52508544921875,
+        "x": 9,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          4.178904056549072,
+          5.312781810760498
+        ],
+        "visible_competitors": 0,
+        "visible_max": 6.461391925811768,
+        "energy_after": 66.28705596923828,
+        "inventory_after": {
+          "19": 3.8694374561309814
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 63,
+        "energy": 62.5734977722168,
+        "x": 9,
+        "y": 33,
+        "inv": {
+          "19": 3.468183994293213
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.12351246923208237,
+          5.083444118499756
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.262840747833252,
+        "energy_after": 72.48011016845703,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 67,
+        "energy": 68.76704406738281,
+        "x": 9,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            -1,
+            0
+          ]
+        },
+        "here": [
+          0.3187315762042999,
+          4.654856204986572
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.880603790283203,
+        "energy_after": 67.42949676513672,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 71,
+        "energy": 63.7169189453125,
+        "x": 8,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          2.5333032608032227,
+          0.21019642055034637
+        ],
+        "visible_competitors": 1,
+        "visible_max": 3.985499382019043,
+        "energy_after": 62.379493713378906,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 75,
+        "energy": 58.66485595703125,
+        "x": 8,
+        "y": 34,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            1,
+            0
+          ]
+        },
+        "here": [
+          1.388062834739685,
+          1.380346655845642
+        ],
+        "visible_competitors": 1,
+        "visible_max": 4.172010898590088,
+        "energy_after": 57.32736587524414,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 79,
+        "energy": 53.61491394042969,
+        "x": 8,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            -1,
+            0
+          ]
+        },
+        "here": [
+          0.8418357968330383,
+          0.21660083532333374
+        ],
+        "visible_competitors": 1,
+        "visible_max": 3.3982322216033936,
+        "energy_after": 52.27743148803711,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 83,
+        "energy": 48.564998626708984,
+        "x": 7,
+        "y": 33,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          3.4214141368865967,
+          0.8125430941581726
+        ],
+        "visible_competitors": 0,
+        "visible_max": 5.3572773933410645,
+        "energy_after": 47.227577209472656,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 87,
+        "energy": 43.515296936035156,
+        "x": 7,
+        "y": 34,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          5.143012523651123,
+          0.047523945569992065
+        ],
+        "visible_competitors": 0,
+        "visible_max": 6.437966823577881,
+        "energy_after": 42.277870178222656,
+        "inventory_after": {
+          "19": 5.253261566162109
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 91,
+        "energy": 38.56557846069336,
+        "x": 7,
+        "y": 34,
+        "inv": {
+          "19": 4.708508014678955
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.18848544359207153,
+          0.046032220125198364
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.447267055511475,
+        "energy_after": 52.458595275878906,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 95,
+        "energy": 48.74630355834961,
+        "x": 7,
+        "y": 34,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          0.6092973947525024,
+          0.04249247908592224
+        ],
+        "visible_competitors": 0,
+        "visible_max": 8.34851360321045,
+        "energy_after": 47.408870697021484,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 99,
+        "energy": 43.696563720703125,
+        "x": 7,
+        "y": 35,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          9.085058212280273,
+          0.8577756285667419
+        ],
+        "visible_competitors": 1,
+        "visible_max": 9.085058212280273,
+        "energy_after": 42.45912551879883,
+        "inventory_after": {
+          "19": 7.713321208953857
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 103,
+        "energy": 38.74681854248047,
+        "x": 7,
+        "y": 35,
+        "inv": {
+          "19": 6.913463592529297
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.026377320289611816,
+          0.9214435815811157
+        ],
+        "visible_competitors": 2,
+        "visible_max": 8.390563011169434,
+        "energy_after": 49.12443923950195,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": [
+          {
+            "tick": 103,
+            "type": "seize",
+            "agent": 449,
+            "detail": {
+              "attacker": 449,
+              "victim": 1501,
+              "cell": 1687,
+              "loot": {
+                "19": 3.298858123088196
+              },
+              "outcome": "success"
+            }
+          }
+        ]
+      },
+      {
+        "tick": 107,
+        "energy": 45.410736083984375,
+        "x": 7,
+        "y": 35,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            1,
+            0
+          ]
+        },
+        "here": [
+          0.3133851885795593,
+          0.8408255577087402
+        ],
+        "visible_competitors": 2,
+        "visible_max": 8.37446117401123,
+        "energy_after": 44.07329177856445,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 111,
+        "energy": 40.36095428466797,
+        "x": 8,
+        "y": 35,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          7.555492877960205,
+          0.7379015684127808
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.555492877960205,
+        "energy_after": 39.12350845336914,
+        "inventory_after": {
+          "19": 7.471958160400391
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 115,
+        "energy": 35.41118240356445,
+        "x": 8,
+        "y": 35,
+        "inv": {
+          "19": 6.697129726409912
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.16943803429603577,
+          0.7343526482582092
+        ],
+        "visible_competitors": 1,
+        "visible_max": 6.193296909332275,
+        "energy_after": 55.69536209106445,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 119,
+        "energy": 51.983036041259766,
+        "x": 8,
+        "y": 35,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          0.5306664705276489,
+          0.6763184070587158
+        ],
+        "visible_competitors": 0,
+        "visible_max": 7.399211883544922,
+        "energy_after": 50.64558792114258,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 123,
+        "energy": 46.93324661254883,
+        "x": 8,
+        "y": 36,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            1,
+            0
+          ]
+        },
+        "here": [
+          0.8579297661781311,
+          0.2813665568828583
+        ],
+        "visible_competitors": 1,
+        "visible_max": 5.62334680557251,
+        "energy_after": 45.59580612182617,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 127,
+        "energy": 41.883487701416016,
+        "x": 9,
+        "y": 36,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          0.39740845561027527,
+          0.8284657001495361
+        ],
+        "visible_competitors": 1,
+        "visible_max": 5.822619915008545,
+        "energy_after": 40.545257568359375,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 131,
+        "energy": 36.83045196533203,
+        "x": 9,
+        "y": 37,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            -1,
+            0
+          ]
+        },
+        "here": [
+          2.8616251945495605,
+          0.5142363905906677
+        ],
+        "visible_competitors": 0,
+        "visible_max": 3.3954977989196777,
+        "energy_after": 35.49217224121094,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 135,
+        "energy": 31.777324676513672,
+        "x": 8,
+        "y": 37,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            -1,
+            0
+          ]
+        },
+        "here": [
+          0.5275666117668152,
+          0.13573697209358215
+        ],
+        "visible_competitors": 1,
+        "visible_max": 6.608782768249512,
+        "energy_after": 30.438127517700195,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 139,
+        "energy": 26.723316192626953,
+        "x": 7,
+        "y": 37,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          1.3211199045181274,
+          0.0
+        ],
+        "visible_competitors": 1,
+        "visible_max": 7.731645107269287,
+        "energy_after": 25.385034561157227,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 143,
+        "energy": 21.670198440551758,
+        "x": 7,
+        "y": 38,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          7.32935094833374,
+          1.9553223848342896
+        ],
+        "visible_competitors": 1,
+        "visible_max": 8.200682640075684,
+        "energy_after": 20.431921005249023,
+        "inventory_after": {
+          "19": 1.0704045295715332
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 147,
+        "energy": 16.717098236083984,
+        "x": 7,
+        "y": 38,
+        "inv": {
+          "19": 0.9594056010246277
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.20325438678264618,
+          1.942854642868042
+        ],
+        "visible_competitors": 1,
+        "visible_max": 8.790504455566406,
+        "energy_after": 18.560138702392578,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 151,
+        "energy": 14.845242500305176,
+        "x": 7,
+        "y": 38,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            0,
+            1
+          ]
+        },
+        "here": [
+          0.6023654341697693,
+          1.79547917842865
+        ],
+        "visible_competitors": 1,
+        "visible_max": 9.658432006835938,
+        "energy_after": 13.506927490234375,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 155,
+        "energy": 9.791952133178711,
+        "x": 7,
+        "y": 39,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          9.804430961608887,
+          1.3751593828201294
+        ],
+        "visible_competitors": 1,
+        "visible_max": 10.892932891845703,
+        "energy_after": 8.552212715148926,
+        "inventory_after": {
+          "19": 1.9531834125518799
+        },
+        "actual_action": 2,
+        "local_events": []
+      },
+      {
+        "tick": 159,
+        "energy": 4.832625389099121,
+        "x": 7,
+        "y": 39,
+        "inv": {
+          "19": 1.7506418228149414
+        },
+        "action": {
+          "act": 7,
+          "cid": 19,
+          "qty": 8
+        },
+        "here": [
+          0.19360530376434326,
+          1.4040008783340454
+        ],
+        "visible_competitors": 1,
+        "visible_max": 7.91016149520874,
+        "energy_after": 9.216803550720215,
+        "inventory_after": {},
+        "actual_action": 7,
+        "local_events": []
+      },
+      {
+        "tick": 163,
+        "energy": 5.496462821960449,
+        "x": 7,
+        "y": 39,
+        "inv": {},
+        "action": {
+          "act": 1,
+          "dir": [
+            1,
+            0
+          ]
+        },
+        "here": [
+          0.5880327224731445,
+          1.2963032722473145
+        ],
+        "visible_competitors": 2,
+        "visible_max": 8.914525985717773,
+        "energy_after": 4.156237602233887,
+        "inventory_after": {},
+        "actual_action": 1,
+        "local_events": []
+      },
+      {
+        "tick": 167,
+        "energy": 0.43556103110313416,
+        "x": 8,
+        "y": 39,
+        "inv": {},
+        "action": {
+          "act": 2,
+          "target": [
+            "bio",
+            0
+          ],
+          "seek_food": true
+        },
+        "here": [
+          7.615775108337402,
+          2.1864545345306396
+        ],
+        "visible_competitors": 0,
+        "visible_max": 8.12885856628418,
+        "energy_after": 0.0,
+        "inventory_after": {},
+        "actual_action": 2,
+        "local_events": [
+          {
+            "tick": 167,
+            "type": "death",
+            "agent": 1501,
+            "detail": {
+              "cause": "starve"
+            },
+            "cause": "starve"
+          }
+        ]
+      }
+    ],
+    "causes": [
+      {
+        "tick": 167,
+        "type": "death",
+        "agent": 1501,
+        "detail": {
+          "cause": "starve"
+        },
+        "cause": "starve"
+      }
+    ],
+    "ledger": {
+      "mass_total": 6219300.402681377,
+      "mass_initial": 4423749.111889601,
+      "mass_influx": 1795551.4034343222,
+      "mass_drift": -1.811177091488305e-08,
+      "mass_drift_absolute": -0.11264254618436098,
+      "energy_in": 1539072.0,
+      "energy_heat": 1579591.557592186,
+      "energy_stored": 139295.90924293303,
+      "energy_balance_err": -0.00013294850941747427
+    }
+  }
+]

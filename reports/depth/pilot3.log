@@ -1,0 +1,8 @@
+seed=2 tick=250 alive=1085 asm=6 classes=223 reactions=599 attempts=609 ge3=1 tps=11.10
+seed=2 tick=500 alive=1350 asm=7 classes=274 reactions=967 attempts=982 ge3=10 tps=14.24
+seed=2 tick=750 alive=1563 asm=7 classes=295 reactions=1538 attempts=1561 ge3=9 tps=15.50
+seed=2 tick=1000 alive=1691 asm=7 classes=316 reactions=2045 attempts=2076 ge3=5 tps=16.15
+seed=2 tick=1250 alive=1840 asm=7 classes=351 reactions=2598 attempts=2640 ge3=13 tps=16.52
+seed=2 tick=1500 alive=1859 asm=7 classes=367 reactions=3167 attempts=3222 ge3=9 tps=16.65
+seed=2 tick=1750 alive=1976 asm=7 classes=377 reactions=3918 attempts=3987 ge3=19 tps=16.62
+seed=2 tick=2000 alive=1998 asm=7 classes=387 reactions=4537 attempts=4618 ge3=21 tps=16.61

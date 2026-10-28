@@ -47,7 +47,7 @@ class Market:
         self.saturation_scale = float(saturation_scale)
         self.tick = 0
 
-    def _base_value(self, a, i, cid, chem, know, tick):
+    def _base_value(self, a, i, cid, chem, know, tick, options=None):
         if chem is None:
             raise ValueError("a chemistry instance is required")
         # Truth is deliberately not queried: even the energy need uses beliefs.
@@ -62,8 +62,9 @@ class Market:
         saturation = float(a['sat'][i, cid]) if elemental else 0.0
         direct = float(_base_value_kernel(props, float(a['energy'][i]), saturation, elemental))
         recipes = getattr(self, 'recipes', ())
-        if recipes and np.any(a['m_kind'][i] == K_RECIPE):
+        if options is None and recipes and np.any(a['m_kind'][i] == K_RECIPE):
             options, _, _ = recipe_options(a, i, chem, recipes, tick, inv.contents(a,i))
+        if options:
             direct += options.get(cid, 0.)
         return direct
 
@@ -134,8 +135,11 @@ class Market:
     def _pair(self, a, i, j, tick, rng, chem, know):
         left, right = inv.contents(a, i), inv.contents(a, j)
         goods = sorted(set(left) | set(right))
-        bases_i = {c: self._base_value(a, i, c, chem, know, tick) for c in goods}
-        bases_j = {c: self._base_value(a, j, c, chem, know, tick) for c in goods}
+        recipes = getattr(self, 'recipes', ())
+        options_i = recipe_options(a,i,chem,recipes,tick,left)[0] if recipes else {}
+        options_j = recipe_options(a,j,chem,recipes,tick,right)[0] if recipes else {}
+        bases_i = {c: self._base_value(a, i, c, chem, know, tick, options_i) for c in goods}
+        bases_j = {c: self._base_value(a, j, c, chem, know, tick, options_j) for c in goods}
 
         def quotes(index, cargo, bases, selling):
             discount = 0.80 + 0.19 * float(a['genome'][index, G_TIMEPREF]) / 255.0

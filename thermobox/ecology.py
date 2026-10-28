@@ -286,7 +286,7 @@ class Ecology:
                     contents[dissolved] = contents.get(dissolved, 0.0) + available
             if not contents:
                 continue
-            candidates = self.chem.candidate_reactions(sorted(contents), self.rng)
+            candidates = self.chem.candidate_reactions(sorted(contents), self.rng, join_trials=4)
             for idx in self.rng.permutation(len(candidates)):
                 rxn = candidates[int(idx)]
                 extent = min(1.0, min(contents.get(c, 0) / q for c, q in rxn.consumes.items()))

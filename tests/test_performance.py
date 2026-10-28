@@ -69,9 +69,10 @@ def test_diffusion_matches_ordered_dictionary_reference_with_evictions():
     sim.eco.waste_qty[:] = reference.waste_qty
     incoming = [{} for _ in range(reference.n_cells)]
     for cell, neighbors in enumerate(reference.neighbors):
-        rate = reference.diffusion_rate if neighbors else 0.0
         for cid, qty in zip(reference.waste_cid[cell], reference.waste_qty[cell]):
             cid, qty = int(cid), float(qty)
+            # Independent scalar mobility law; exact-array assertion unchanged.
+            rate = reference.diffusion_rate / np.sqrt(len(reference.chem.graph(cid)[0])) if neighbors else 0.0
             incoming[cell][cid] = incoming[cell].get(cid, 0.0) + qty * (1 - rate)
             for other in neighbors:
                 incoming[other][cid] = incoming[other].get(cid, 0.0) + qty * rate / len(neighbors)

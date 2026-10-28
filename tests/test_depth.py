@@ -5,7 +5,7 @@ import pytest
 from thermobox.contracts import *
 from thermobox.sim import Sim
 from thermobox import inventory as inv, knowledge
-from thermobox.opportunities import recipe_options
+from thermobox.opportunities import recipe_options, believed_yield
 
 
 def small():
@@ -62,6 +62,8 @@ def test_learned_recipe_changes_subjective_market_input_value():
     assert sim.market.utility(sim.a,i,e,0) > before
     # Social transfer carries the same recipe id through bounded memory.
     sim.a['alive'][1],sim.a['id'][1] = True,2
+    sim.a['genome'][1] = sim.a['genome'][i]
+    sim.a['l2_b'][1,P_ENERGY_YIELD] = 1.
     for _ in range(5):
         knowledge.exchange(sim.a,i,1,sim.tick,sim.rng,trust_ij=1.,lie_prob_i=0.)
     assert np.any(sim.a['m_kind'][1]==K_RECIPE)
@@ -141,7 +143,7 @@ def test_waste_recovery_is_a_transfer_and_observation_stays_local():
     remote = (cell+sim.cfg.width*3) % sim.eco.n_cells
     recovered = sim.eco.harvest_bio(remote,0,10.)
     sim.eco._store(remote,sim.food_cid,recovered)
-    for old,new in zip(sensed[i],sim._seen_waste[i]):
+    for old,new in zip(sensed,sim._seen_waste):
         np.testing.assert_array_equal(old,new)
     before = sim.ledger()['mass_drift']
     sim.set_player_action({'act':A_HARVEST,'target':('waste',sim.food_cid),'qty':1.})
@@ -163,3 +165,67 @@ def test_player_meal_rule_avoids_visible_crowding_and_can_use_second_pool(monkey
     assert sim._resolve_player_rule(i,action)['target'] == ('bio',1)
     literal = {'act':A_HARVEST,'target':('bio',0)}
     assert sim._resolve_player_rule(i,literal) == literal
+
+
+def test_recipe_replay_scores_net_value_instead_of_rewarding_gross_throughput():
+    sim = small()
+    i = sim.add_player()
+    sim.a['genome'][i,G_LEARN] = 0
+    e = int(np.flatnonzero(sim.chem.elem_valence>=2)[0])
+    c = sim.chem.intern((e,)*3,((0,1,1),(1,2,1)))
+    sim.reactions.append(sim.chem._reaction({e:3},[c],()))
+    learned(sim,i,0)
+    _,_,feasible = recipe_options(sim.a,i,sim.chem,sim.reactions,0,{e:3})
+    assert feasible[0][1] < 0  # Same yield prior per molecule makes this a loss.
+
+
+def test_compiled_remembered_yield_keeps_numpy_prediction_and_reference_rounding():
+    sim = small()
+    i = sim.add_player()
+    rng = np.random.default_rng(924)
+    for tick in range(80):
+        sim.a['l2_w'][i] = rng.normal(size=sim.a['l2_w'][i].shape)
+        sim.a['l2_b'][i] = rng.normal(size=PROP_DIM)
+        sim.a['m_kind'][i] = rng.integers(0,9,MEM_SLOTS)
+        sim.a['m_subj'][i] = rng.integers(0,3,MEM_SLOTS)
+        sim.a['m_val'][i] = rng.normal(size=(MEM_SLOTS,3))
+        sim.a['m_val'][i,::2,0] = P_ENERGY_YIELD
+        sim.a['m_conf'][i] = rng.uniform(0,1,MEM_SLOTS)
+        sim.a['m_stamp'][i] = rng.integers(0,200,MEM_SLOTS)
+        for cid in range(3):
+            import math
+            value = max(0.,float(sim.a['l2_w'][i,P_ENERGY_YIELD] @ sim.chem.features(cid)
+                                 + sim.a['l2_b'][i,P_ENERGY_YIELD]))
+            best,observed = 0.,0.
+            for slot in range(MEM_SLOTS):
+                if (sim.a['m_kind'][i,slot]==K_PROP and sim.a['m_subj'][i,slot]==cid
+                        and sim.a['m_val'][i,slot,0]==P_ENERGY_YIELD):
+                    conf = float(sim.a['m_conf'][i,slot])*math.exp(-.002*max(0,tick-int(sim.a['m_stamp'][i,slot])))
+                    if conf>best:
+                        best,observed = conf,max(0.,float(sim.a['m_val'][i,slot,1]))
+            expected = (1-best)*value+best*observed if best else value
+            assert believed_yield(sim.a,i,cid,sim.chem,tick) == expected
+
+
+def test_property_cache_reuses_unchanged_truth_and_invalidates_after_fit():
+    sim = small()
+    cid = sim.food_cid
+    sim._properties.refresh()
+    before = sim._properties.properties(cid)
+    sim.step()
+    assert sim._properties.properties(cid) is before
+    targets = sim.chem.properties(cid)[None,:].copy()
+    targets[0,P_TOXICITY] = 0.
+    sim.chem.fit([cid],targets,lr=.5,steps=2)
+    sim.step()
+    after = sim._properties.properties(cid)
+    assert after is not before
+    np.testing.assert_array_equal(after,sim.chem.properties(cid))
+    detached = sim.chem.properties(cid)
+    detached[:] = -999.
+    assert np.all(sim.chem.properties(cid)>=0)
+    sim.chem.prop_params['b2'][P_TOXICITY] += .5
+    changed = sim.chem.properties(cid)
+    assert changed[P_TOXICITY] != after[P_TOXICITY]
+    sim._properties.refresh()
+    np.testing.assert_array_equal(sim._properties.properties(cid),changed)

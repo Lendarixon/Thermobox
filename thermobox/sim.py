@@ -164,6 +164,17 @@ class _Properties:
     def __init__(self, chem):
         self.chem = chem
         self.cache = {}
+        self._fingerprint = None
+
+    def refresh(self):
+        # Sim does not train property truth during a normal tick. Keep exact
+        # immutable predictions until fit (or an overridden sensor) changes.
+        method = self.chem.properties
+        fingerprint = (getattr(method,'__func__',method),
+                       tuple((k,v.tobytes()) for k,v in sorted(self.chem.prop_params.items())))
+        if fingerprint != self._fingerprint:
+            self.cache.clear()
+            self._fingerprint = fingerprint
 
     def properties(self, cid):
         cid = int(cid)
@@ -413,8 +424,9 @@ class Sim:
                                   self.eco.bio, self.tick, self.rng)
         # Transient, current-cell senses. No remote stock or NPC cargo is read.
         cells = a['y'][indices].astype(int) * self.cfg.width + a['x'][indices]
-        self._seen_waste = {int(i): (self.eco.waste_cid[c].copy(), self.eco.waste_qty[c].copy())
-                            for i,c in zip(indices,cells)}
+        order = np.argsort(indices)
+        self._seen_waste = (indices[order].copy(), self.eco.waste_cid[cells[order]].copy(),
+                            self.eco.waste_qty[cells[order]].copy())
         self._seen_waste_tick = self.tick
 
     def _choose(self, idx):
@@ -434,7 +446,7 @@ class Sim:
         qty = a["inv_qty"][idx]
         # Predict inventory exergy from L2 and strongest remembered K_PROP.
         safe = np.maximum(ids, 0)
-        feats = np.array([self.chem.features(int(c)) for c in np.unique(safe)])
+        feats = np.array([self.chem._features[int(c)] for c in np.unique(safe)])
         unique = np.unique(safe)
         features = feats[np.searchsorted(unique, safe)]
         predicted = np.maximum(0, np.einsum("ni,nsi->ns", a["l2_w"][idx, P_ENERGY_YIELD], features)
@@ -505,24 +517,27 @@ class Sim:
         u[:, A_HARVEST] = np.maximum(u[:, A_HARVEST], np.where(
             (energy > 75 * self.cfg.base_metab) & (room > 3), 1 + genes[:, G_LEARN], -20))
         recovery = {}
-        if getattr(self, '_seen_waste_tick', -1) == self.tick:
-            for row in np.flatnonzero((energy > 65*self.cfg.base_metab) & (room > .5)):
-                sensed = self._seen_waste.get(int(idx[row]))
-                if sensed is None:
-                    continue
-                cids, amounts = sensed
-                best_c, best_value = -1, -1.
-                for c,q in zip(cids,amounts):
-                    if c < self.cfg.n_elements or q < .1:
-                        continue
-                    # Visible graph features plus the individual's yield model.
-                    size = len(self.chem.graph(int(c))[0])
-                    value = min(float(q),2.) * (1. + genes[row,G_LEARN]*np.sqrt(size))
-                    if value > best_value:
-                        best_c, best_value = int(c), value
-                if best_c >= 0 and best_value > u[row,A_HARVEST]:
-                    recovery[row] = best_c
-                    u[row,A_HARVEST] = best_value
+        if getattr(self, '_seen_waste_tick', -1) == self.tick and len(self._seen_waste[0]):
+            sensed_indices, sensed_cids, sensed_qty = self._seen_waste
+            positions = np.minimum(np.searchsorted(sensed_indices,idx),len(sensed_indices)-1)
+            eligible = np.flatnonzero((sensed_indices[positions]==idx) & (energy>65*self.cfg.base_metab)
+                & (room>.5) & np.any((sensed_cids[positions]>=self.cfg.n_elements)
+                                    & (sensed_qty[positions]>=.1),axis=1))
+            if eligible.size:
+                cids, amounts = sensed_cids[positions[eligible]], sensed_qty[positions[eligible]].astype(np.float64)
+                unique_waste = np.unique(np.maximum(0,cids))
+                sizes = np.array([len(self.chem._graphs[int(c)][0]) for c in unique_waste],dtype=np.float64)
+                sizes = sizes[np.searchsorted(unique_waste,np.maximum(0,cids))]
+                scores = np.minimum(amounts,2.) * (1.+genes[eligible,G_LEARN,None].astype(np.float64)*np.sqrt(sizes))
+                held = np.sum(np.where(cids[:,:,None]==ids[eligible,None,:],qty[eligible,None,:],0),axis=2)
+                scores /= 1.+held/2.
+                scores[(cids<self.cfg.n_elements)|(amounts<.1)] = -1.
+                best_slots = scores.argmax(axis=1)
+                best_values = scores[np.arange(len(eligible)),best_slots]
+                for local in np.flatnonzero(best_values>u[eligible,A_HARVEST]):
+                    row = int(eligible[local])
+                    recovery[row] = int(cids[local,best_slots[local]])
+                    u[row,A_HARVEST] = best_values[local]
         # Moving sacrifices a harvest here. Value only the improvement, with
         # two-step discount (move, then harvest/consume), to avoid endless tours
         # of attractive but stale remembered patches.
@@ -541,12 +556,11 @@ class Sim:
         u[:, A_EXPLORE] = np.where((energy > 50 * self.cfg.base_metab) & (qty.sum(axis=1) >= 2),
                                   0.6 + genes[:, G_LEARN] + genes[:, G_RISK], -20)
         recipe = kinds == K_RECIPE
-        expected_dg = np.min(np.where(recipe, values[:, :, 1], 0), axis=1)
         u[:, A_REACT] = np.where((qty.sum(axis=1) >= 2) & (energy > 12),
-                                0.6 + genes[:, G_LEARN] - 0.3 * expected_dg, -20)
+                                0.6 + genes[:, G_LEARN], -20)
         for row, (rid, value) in recipe_choices.items():
             if energy[row] > 55 * self.cfg.base_metab:
-                u[row,A_REACT] = max(u[row,A_REACT], 1. + min(5., value))
+                u[row,A_REACT] = 1. + min(5., value)
         danger = np.max(np.where(kinds == K_DANGER, values[:, :, 0] * confidence, 0), axis=1)
         u[:, A_MOVE] += danger * (1 - genes[:, G_RISK])
         u[:, A_STORE] += danger
@@ -659,14 +673,14 @@ class Sim:
             # truth/dG is not available to the planning agent. Exploration has
             # a structural joining bonus, paid for with actual energy below.
             goods = sorted({c for r in candidates for side in (r.consumes, r.produces) for c in side})
-            features = np.array([self.chem.features(c) for c in goods])
+            features = np.array([self.chem._features[c] for c in goods])
             predicted = (np.maximum(0, features @ a['l2_w'][i, P_ENERGY_YIELD] + a['l2_b'][i, P_ENERGY_YIELD])
                          if goods else np.empty(0))
             estimates = dict(zip(goods, predicted.tolist()))
             def utility(r):
                 def estimate(side):
                     return sum(estimates[c] * q for c, q in side.items())
-                complexity = max(len(self.chem.graph(c)[0]) for c in r.produces)
+                complexity = max(len(self.chem._graphs[c][0]) for c in r.produces)
                 return estimate(r.produces) - estimate(r.consumes) + (1.0 if explore else 0.4) * complexity
             rxn = max(candidates, key=lambda r: utility(r) + self.rng.gumbel() * .5, default=None)
         if rxn is None:
@@ -695,17 +709,18 @@ class Sim:
         draw = min(energy, max(0., free - 45*self.cfg.base_metab))
         needed = energy-draw
         fuels = []
-        _, reserved, _ = recipe_options(a,i,self.chem,self.reactions,self.tick,cargo)
-        for c in sorted(cargo, key=lambda c: believed_yield(a,i,c,self.chem,self.tick)):
-            if c in rxn.consumes or c == catalyst:
-                continue
-            q = max(0., cargo[c]-reserved.get(c,0.))
-            work = .65*self.chem.exergy_value(c)
-            if work > 0 and needed > 1e-9:
-                use = min(q, needed/work)
-                if use > 0:
-                    fuels.append((c,use,work))
-                    needed -= use*work
+        if needed > 1e-9:
+            _, reserved, _ = recipe_options(a,i,self.chem,self.reactions,self.tick,cargo)
+            for c in sorted(cargo, key=lambda c: believed_yield(a,i,c,self.chem,self.tick)):
+                if c in rxn.consumes or c == catalyst:
+                    continue
+                q = max(0., cargo[c]-reserved.get(c,0.))
+                work = .65*self.chem.exergy_value(c)
+                if work > 0 and needed > 1e-9:
+                    use = min(q, needed/work)
+                    if use > 0:
+                        fuels.append((c,use,work))
+                        needed -= use*work
         if needed > 1e-6:
             # No partial fuel destruction on a failed payment.
             fuels = []
@@ -756,14 +771,15 @@ class Sim:
         # The module's formation/exergy signs differ. Account the actual
         # exergy change rather than double-crediting result.released.
         self.energy_heat += before - float(a["energy"][i]) + work_paid - delta
-        self._event("explore" if explore else "react", i, dict(reaction=rid, catalyst=catalyst, extent=extent))
+        self._event("explore" if explore else "react", i, dict(reaction=rid,
+            catalyst=catalyst if catalyzed else None, catalyst_tried=catalyst, extent=extent))
 
     def _chemical_energy_local(self, contents):
         return sum(self.chem.exergy_value(c) * q for c, q in contents.items())
 
     def _learn_prop(self, i, cid):
         props = self._properties.properties(cid)
-        feat = self.chem.features(cid)
+        feat = self.chem._features[int(cid)]
         # A food trial estimates yield and one other property. Attention limits
         # precision; even full attention has sensor error. Never train L2 on
         # the unobserved truth vector (the former oracle leak).
@@ -924,7 +940,7 @@ class Sim:
         started = time.perf_counter()
         self.tick += 1
         a = self.a
-        self._properties.cache.clear()
+        self._properties.refresh()
         # Unused sunlight and environmental reaction losses are dissipated.
         chemical_before = self._chemical_energy_local_ecology()
         self.eco.step(self.tick)

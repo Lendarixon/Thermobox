@@ -25,7 +25,8 @@ from thermobox import inventory as inv
 class FlowSim(Sim):
     def __init__(self, cfg):
         self.flows = {k: Counter() for k in ('reaction_attempts', 'reaction_success',
-            'produced', 'reaction_inputs', 'consumed', 'emitted', 'spoil_live', 'recovered', 'catalyzed')}
+            'produced', 'reaction_inputs', 'consumed', 'emitted', 'spoil_live', 'recovered', 'catalyzed',
+            'traded', 'trade_events', 'food_events', 'input_units', 'output_units')}
         self.causes = Counter()
         super().__init__(cfg)
 
@@ -39,8 +40,12 @@ class FlowSim(Sim):
                 self.flows['catalyzed'][detail['catalyst']] += 1
             for c in r.produces:
                 self.flows['produced'][c] += 1
+                if 'extent' in detail:
+                    self.flows['output_units'][c] += detail['extent']*r.produces[c]
             for c in r.consumes:
                 self.flows['reaction_inputs'][c] += 1
+                if 'extent' in detail:
+                    self.flows['input_units'][c] += detail['extent']*r.consumes[c]
         super()._event(kind, i, detail, **extra)
 
     def _reaction(self, i, action):
@@ -52,6 +57,7 @@ class FlowSim(Sim):
         q = min(inv.total_qty(self.a, i, c), float(d.get('qty', 8)))
         if q > 0:
             self.flows['consumed'][int(c)] += q
+            self.flows['food_events'][int(c)] += 1
         super()._consume(i, d)
 
     def _emit(self, cell, cid, qty):
@@ -62,16 +68,24 @@ class FlowSim(Sim):
         self.causes[cause] += 1
         super()._die(i, cause)
 
+    def _clear_market(self, members):
+        trades = super()._clear_market(members)
+        for trade in trades:
+            for c,q in ((trade.a_cid,trade.a_qty),(trade.b_cid,trade.b_qty)):
+                self.flows['traded'][int(c)] += q
+                self.flows['trade_events'][int(c)] += 1
+        return trades
+
     def _spoil_and_deaths(self, alive, old_death):
         cids = self.a['inv_cid'][alive].copy()
         quantities = self.a['inv_qty'][alive].copy()
         super()._spoil_and_deaths(alive, old_death)
         live = self.a['alive'][alive]
-        for c in np.unique(cids[live]):
-            if c >= self.cfg.n_elements:
-                mask = (cids == c) & live[:, None]
-                after = np.where(self.a['inv_cid'][alive] == c, self.a['inv_qty'][alive], 0)
-                self.flows['spoil_live'][int(c)] += float((quantities[mask] - after[mask]).sum(dtype=np.float64))
+        mask = live[:,None] & (cids>=self.cfg.n_elements)
+        after = np.where(self.a['inv_cid'][alive]==cids,self.a['inv_qty'][alive],0)
+        losses = np.bincount(cids[mask],weights=(quantities-after)[mask],minlength=self.chem.n_compounds)
+        for c in np.flatnonzero(losses):
+            self.flows['spoil_live'][int(c)] += float(losses[c])
 
     def holdings(self):
         alive = np.flatnonzero(self.a['alive'])
@@ -104,7 +118,8 @@ for seed in args.seeds:
                 n_compounds=len(sim._noted), interned=sim.chem.n_compounds, holdings=sim.holdings(),
                 reactions=sum(sim.flows['reaction_success'].values()), attempts=sum(sim.flows['reaction_attempts'].values())))
             graphs = {str(c): dict(atoms=len(sim.chem.graph(c)[0]), assembly=sim.chem.assembly_index(c),
-                exergy=sim.chem.exergy_value(c)) for c in sim._noted | set(sim.flows['consumed'])}
+                exergy=sim.chem.exergy_value(c),atom_elements=sim.chem.graph(c)[0],bonds=sim.chem.graph(c)[1])
+                for c in sim._noted | set(sim.flows['consumed'])}
             data = dict(seed=seed, ticks=sim.tick, alive=alive, minimum=minimum, deaths=sim.deaths,
                 violence=sim.violent_deaths / max(1, sim.deaths), ledger=sim.ledger(),
                 tps=sim.tick/(time.perf_counter()-start), samples=samples, graphs=graphs,
@@ -115,3 +130,5 @@ for seed in args.seeds:
             print('seed=%d tick=%d alive=%d asm=%d classes=%d reactions=%d attempts=%d ge3=%d tps=%.2f' % (
                 seed, sim.tick, alive, samples[-1]['assembly_max'], len(sim._noted), samples[-1]['reactions'],
                 samples[-1]['attempts'], samples[-1]['holdings']['agents_ge3'], data['tps']), flush=True)
+    sim.save(args.out/('seed%d_endpoint.npz'%seed))
+    sim.metrics.to_csv(args.out/('seed%d_metrics.csv'%seed))

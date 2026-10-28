@@ -5,20 +5,28 @@ Costs are noisy measurements stored in K_RECIPE, not thermodynamic queries.
 """
 import math
 from .contracts import *
+from .knowledge import njit
+
+
+@njit(cache=True)
+def _remembered_yield(i,cid,tick,kinds,subjects,values,confidence,stamps):
+    best,observed = 0.,0.
+    for s in range(MEM_SLOTS):
+        if kinds[i,s]!=K_PROP or subjects[i,s]!=cid or values[i,s,0]!=P_ENERGY_YIELD:
+            continue
+        conf = float(confidence[i,s])*math.exp(-.002*max(0,tick-int(stamps[i,s])))
+        if conf>best:
+            best,observed = conf,max(0.,float(values[i,s,1]))
+    return best,observed
 
 
 def believed_yield(a, i, cid, chem, tick):
-    value = max(0., float(a['l2_w'][i, P_ENERGY_YIELD] @ chem.features(cid)
-                         + a['l2_b'][i, P_ENERGY_YIELD]))
-    slots = (a['m_kind'][i] == K_PROP) & (a['m_subj'][i] == cid)
-    slots &= a['m_val'][i, :, 0] == P_ENERGY_YIELD
-    best = 0.
-    for s in np.flatnonzero(slots):
-        conf = float(a['m_conf'][i, s]) * math.exp(-.002 * max(0, tick-int(a['m_stamp'][i,s])))
-        if conf > best:
-            best = conf
-            observed = max(0., float(a['m_val'][i,s,1]))
-    return (1-best)*value + best*observed if best else value
+    feature_table = getattr(chem,'_features',None)
+    feature = feature_table[cid] if feature_table is not None else chem.features(cid)
+    value = max(0.,float(a['l2_w'][i,P_ENERGY_YIELD] @ feature+a['l2_b'][i,P_ENERGY_YIELD]))
+    best,observed = _remembered_yield(int(i),int(cid),int(tick),a['m_kind'],a['m_subj'],
+        a['m_val'],a['m_conf'],a['m_stamp'])
+    return (1-best)*value+best*observed if best else value
 
 
 def recipe_options(a, i, chem, recipes, tick, cargo):
@@ -44,7 +52,8 @@ def recipe_options(a, i, chem, recipes, tick, cargo):
             continue
         possible = all(cargo.get(c,0) >= .1*q for c,q in r.consumes.items())
         if possible:
-            feasible.append((rid, value))
+            inputs = sum(believed_yield(a,i,c,chem,tick)*q for c,q in r.consumes.items())
+            feasible.append((rid, value-inputs))
         for c,q in r.consumes.items():
             other = sum(believed_yield(a,i,k,chem,tick)*n for k,n in r.consumes.items() if k != c)
             option = max(0., (value - other)/q)

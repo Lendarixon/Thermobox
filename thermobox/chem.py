@@ -42,7 +42,7 @@ class Chem(ChemAPI):
         return len(self._graphs)
 
     def _cid(self, cid):
-        if not isinstance(cid, Integral) or not 0 <= cid < self.n_compounds:
+        if (type(cid) is not int and not isinstance(cid, Integral)) or not 0 <= cid < len(self._graphs):
             raise ValueError("unknown compound id")
         return int(cid)
 
@@ -241,7 +241,16 @@ class Chem(ChemAPI):
 
     def properties(self, cid: int) -> np.ndarray:
         cid = self._cid(cid)
-        return self._forward(self.features(cid)[None, :], [cid])[2][0].astype(np.float32)
+        # Return independent arrays as before, but do not rerun the unchanged
+        # network for every root, toxin exposure and decay calculation. Include
+        # public parameter bytes so both fit and direct parameter edits work.
+        signature = tuple((k,v.tobytes()) for k,v in self.prop_params.items())
+        if signature != getattr(self,'_property_signature',None):
+            self._property_signature = signature
+            self._property_cache = {}
+        if cid not in self._property_cache:
+            self._property_cache[cid] = self._forward(self.features(cid)[None,:],[cid])[2][0].astype(np.float32)
+        return self._property_cache[cid].copy()
 
     def fit(self, cids, targets, lr, steps):
         """Full-batch gradient descent; energy is fixed and combat heads derived.
@@ -305,11 +314,11 @@ class Chem(ChemAPI):
         dg, barrier = value
         return Reaction(dict(consumes), produces, float(dg), float(barrier), tuple(catalysts))
 
-    def candidate_reactions(self, cids: list, rng) -> list:
+    def candidate_reactions(self, cids: list, rng, *, join_trials=8) -> list:
         known = sorted({self._cid(c) for c in cids})
         if not known:
             return []
-        pool = sorted(set(known).union(e for c in known for e in self.graph(c)[0]))
+        pool = sorted(set(known).union(e for c in known for e in self._graphs[c][0]))
         selected = [pool[int(k)] for k in rng.permutation(len(pool))[:8]]
         catalysts = (pool[int(rng.integers(len(pool)))],)
         valence_key = self.elem_valence.tobytes()
@@ -351,18 +360,18 @@ class Chem(ChemAPI):
             return bonds
 
         reactions = []
-        for _ in range(8):
+        for _ in range(join_trials):
             # Contact involves supplied compounds, not fictitious free atoms
             # extracted from their graphs. Fragmentation supplies free atoms.
             a, b = (known[int(rng.integers(len(known)))] for _ in range(2))
-            aa, ab = self.graph(a)
-            ba, bb = self.graph(b)
+            aa, ab = self._graphs[a]
+            ba, bb = self._graphs[b]
             limit = getattr(self, 'max_atoms', MAX_ATOMS)
             if limit is not None and len(aa) + len(ba) > limit:
                 continue
             free_a, free_b = free_sites(a, aa, ab), free_sites(b, ba, bb)
             if free_a.size and free_b.size:
-                i, j = int(rng.choice(free_a)), int(rng.choice(free_b))
+                i, j = int(free_a[int(rng.integers(len(free_a)))]), int(free_b[int(rng.integers(len(free_b)))])
                 key = (a, b, i, j)
                 if key not in self._join_cache:
                     bonds = opened(aa, ab, i) + tuple((u + len(aa), v + len(aa), o)
@@ -371,7 +380,7 @@ class Chem(ChemAPI):
                 product = self._join_cache[key]
                 reactions.append(self._reaction(dict(Counter((a, b))), [product], catalysts))
         for cid in selected:
-            atoms, bonds = self.graph(cid)
+            atoms, bonds = self._graphs[cid]
             if not bonds:
                 continue
             index = int(rng.integers(len(bonds)))
