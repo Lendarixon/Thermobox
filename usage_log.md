@@ -30,3 +30,4 @@
 11:00 | prompt codex_social.md written (sexes, expression x biology, mate choice, competence profile, discovery metrics)
 10:41 | gemini x7 pure modules OK (87 tests); channels task failed API 400 (retry)
 11:00 | opencode mimo-v2.6-flash x2: terrain_preview ok (213s, ~0.004 USD, no shell -> lead verified; it created stub contracts/__init__ = scope violation, rejected); channels fix timed out 600s. Go snapshot refreshed: month 34 USD, week 16 USD
+11:05 | codex gaps accepted (456 pass at its end; 2 channels tests failing pending fix); config flags added to WorldConfig
