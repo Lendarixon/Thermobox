@@ -1,0 +1,575 @@
+"""Life mechanics kernel (Taichi). Card G2.
+
+Port from thermobox/sim.py + thermobox/genetics.py:
+- per-tick metabolism (base_metab*metab trait + gene cost + toxicity)
+- ageing and soft senescence death
+- death handling (inventory dropped to cell via emit; slot freed onto a device free-list)
+- births (parent selection by energy > threshold and fecundity draw,
+  child slot from the free-list via atomic pop, endowment energy moved from parent to child,
+  genome crossover+mutation per bit, ~30% knowledge inheritance with conf*0.6/hops+1)
+- bin_agents (counting sort of alive agents by cell into st.cell_start/st.cell_agents)
+- counters: [0]=alive, [1]=births, [2]=deaths, [3]=violent deaths, [4]=trades
+- scalars: [0]=heat dissipated, [1]=mass emitted
+"""
+import numpy as np
+import taichi as ti
+
+from thermobox.contracts import (
+    N_GENES,
+    INV_SLOTS,
+    MEM_SLOTS,
+    PROP_DIM,
+    CELL_WASTE_SLOTS,
+    G_METAB,
+    G_FECUND,
+    G_LONGEV,
+    G_TOXRES,
+    G_PERCEPT,
+)
+from thermobox import genetics
+from gpu import rng
+
+
+# RNG stream IDs for life mechanics
+STREAM_SENESCENCE = 100
+STREAM_FECUND = 101
+STREAM_BIRTH_POS = 102
+STREAM_CROSSOVER = 200  # + g (200..215)
+STREAM_MUT = 300        # + g * 8 + b (300..427)
+STREAM_KNOW = 500       # + s (500..531)
+
+# Precomputed trait tables from thermobox.genetics
+TRAIT_LO = tuple(float(x) for x in genetics.TRAIT_RANGES[:, 0])
+TRAIT_HI = tuple(float(x) for x in genetics.TRAIT_RANGES[:, 1])
+SCALED_WEIGHTS = tuple(float(x) for x in (genetics._COST_WEIGHTS * genetics._COST_SCALE))
+
+MUTATION_RATE = float(genetics.MUTATION_RATE)
+ASEXUAL_MUTATION_RATE = float(genetics.ASEXUAL_MUTATION_RATE)
+CHILD_ENDOWMENT = float(genetics.CHILD_ENDOWMENT)
+BIRTH_COST = float(genetics.BIRTH_COST)
+REPRO_RESERVE = float(genetics.REPRO_RESERVE)
+KNOWLEDGE_FRACTION = float(genetics.KNOWLEDGE_FRACTION)
+
+
+def build(st, cfg, **tables):
+    """Build and return Life engine closing over GpuState `st` and WorldConfig `cfg`."""
+    n_cap = st.n_cap
+    n_cells = st.n_cells
+    width = int(cfg.width)
+    height = int(cfg.height)
+    base_metab = float(cfg.base_metab)
+    ticks_per_day = int(cfg.ticks_per_day)
+
+    # Device free-list: holds inactive agent slots
+    free_list = ti.field(ti.i32, shape=(n_cap,))
+    free_len = ti.field(ti.i32, shape=())
+    next_id = ti.field(ti.i32, shape=())
+
+    # Auxiliary field for bin_agents counting sort
+    cell_offsets = ti.field(ti.i32, shape=(n_cells,))
+
+    # Constant arrays for traits & weights
+    trait_lo_field = ti.field(ti.f32, shape=(16,))
+    trait_hi_field = ti.field(ti.f32, shape=(16,))
+    cost_weights_field = ti.field(ti.f32, shape=(16,))
+    trait_lo_field.from_numpy(np.asarray(TRAIT_LO, dtype=np.float32))
+    trait_hi_field.from_numpy(np.asarray(TRAIT_HI, dtype=np.float32))
+    cost_weights_field.from_numpy(np.asarray(SCALED_WEIGHTS, dtype=np.float32))
+
+    # Property table tox[cid] (if provided in tables, else zero field)
+    tox_table = tables.get("tox")
+    if tox_table is None:
+        tox_len = max(int(st.n_elements * 4), 64)
+        tox = ti.field(ti.f32, shape=(tox_len,))
+    else:
+        tox = tox_table
+        tox_len = tox.shape[0]
+
+    # ---- Device Functions (@ti.func) ----
+
+    @ti.func
+    def emit(cell, cid, qty):
+        """Drop inventory into cell waste or mineral stock with atomics."""
+        if qty > 0.0 and cell >= 0 and cell < n_cells:
+            ti.atomic_add(st.scalars[1], qty)  # total mass emitted
+
+            # 1. Search for existing slot with same cid
+            found_slot = -1
+            for s in ti.static(range(CELL_WASTE_SLOTS)):
+                if st.cells["waste_cid"][cell, s] == cid:
+                    found_slot = s
+
+            if found_slot >= 0:
+                ti.atomic_add(st.cells["waste_qty"][cell, found_slot], qty)
+            else:
+                # 2. Search for empty slot
+                free_slot = -1
+                for s in ti.static(range(CELL_WASTE_SLOTS)):
+                    if free_slot < 0 and (
+                        st.cells["waste_cid"][cell, s] < 0
+                        or st.cells["waste_qty"][cell, s] <= 0.0
+                    ):
+                        free_slot = s
+
+                if free_slot >= 0:
+                    st.cells["waste_cid"][cell, free_slot] = cid
+                    st.cells["waste_qty"][cell, free_slot] = qty
+                else:
+                    # 3. All waste slots full: mineralize elements or replace lowest quantity
+                    if cid < st.n_elements:
+                        ti.atomic_add(st.cells["stock"][cell, cid], qty)
+                    else:
+                        min_s = 0
+                        min_q = st.cells["waste_qty"][cell, 0]
+                        for s in ti.static(range(1, CELL_WASTE_SLOTS)):
+                            if st.cells["waste_qty"][cell, s] < min_q:
+                                min_s = s
+                                min_q = st.cells["waste_qty"][cell, s]
+                        st.cells["waste_cid"][cell, min_s] = cid
+                        st.cells["waste_qty"][cell, min_s] = qty
+
+    @ti.func
+    def handle_death(i):
+        """Execute agent death: emit inventory, dissipate remaining energy, free slot."""
+        cell = st.agents["y"][i] * width + st.agents["x"][i]
+        for s in ti.static(range(INV_SLOTS)):
+            cid = st.agents["inv_cid"][i, s]
+            qty = st.agents["inv_qty"][i, s]
+            if cid >= 0 and qty > 0.0:
+                emit(cell, cid, qty)
+            st.agents["inv_cid"][i, s] = -1
+            st.agents["inv_qty"][i, s] = 0.0
+            st.agents["inv_age"][i, s] = 0.0
+
+        # Dissipate remaining free energy to heat
+        rem_energy = st.agents["energy"][i]
+        if rem_energy > 0.0:
+            ti.atomic_add(st.scalars[0], rem_energy)
+            st.agents["energy"][i] = 0.0
+
+        st.agents["health"][i] = 0.0
+        st.agents["alive"][i] = 0
+        ti.atomic_add(st.counters[2], 1)  # deaths counter
+
+        # Return slot to free list
+        slot_pos = ti.atomic_add(free_len[None], 1)
+        free_list[slot_pos] = i
+
+    @ti.func
+    def init_child(parent_i, mate_j, child, cur_tick):
+        """Initialize all contract fields of the new child agent."""
+        # 1. Neighbor cell selection (within bounds, no wrap)
+        r_dir = rng.randint(st.seed[None], cur_tick, parent_i, STREAM_BIRTH_POS, 5)
+        cx = st.agents["x"][parent_i]
+        cy = st.agents["y"][parent_i]
+        if r_dir == 1:
+            cx -= 1
+        elif r_dir == 2:
+            cx += 1
+        elif r_dir == 3:
+            cy -= 1
+        elif r_dir == 4:
+            cy += 1
+        cx = ti.max(0, ti.min(width - 1, cx))
+        cy = ti.max(0, ti.min(height - 1, cy))
+        st.agents["x"][child] = cx
+        st.agents["y"][child] = cy
+
+        # 2. Vital & identity fields
+        st.agents["alive"][child] = 1
+        st.agents["is_player"][child] = 0
+        new_child_id = ti.atomic_add(next_id[None], 1)
+        st.agents["id"][child] = new_child_id
+        st.agents["parent"][child] = st.agents["id"][parent_i]
+        st.agents["born"][child] = cur_tick
+        st.agents["health"][child] = 1.0
+        endowment = CHILD_ENDOWMENT * base_metab
+        st.agents["energy"][child] = endowment
+        st.agents["wealth_peak"][child] = endowment
+        st.agents["age_ticks"][child] = 0
+        st.agents["kills"][child] = 0
+        st.agents["last_action"][child] = 0
+        st.agents["attacked_by"][child] = -1
+
+        # 3. Clean inventory & satiety
+        for s in ti.static(range(INV_SLOTS)):
+            st.agents["inv_cid"][child, s] = -1
+            st.agents["inv_qty"][child, s] = 0.0
+            st.agents["inv_age"][child, s] = 0.0
+        for el in ti.static(range(16)):
+            st.agents["sat"][child, el] = 0.0
+
+        # 4. Genome crossover & bit mutation
+        p_mut = MUTATION_RATE if mate_j >= 0 else ASEXUAL_MUTATION_RATE
+        for g in range(N_GENES):
+            base_gene = ti.u32(0)
+            if mate_j >= 0:
+                g1 = ti.cast(st.agents["genome"][parent_i, g], ti.u32)
+                g2 = ti.cast(st.agents["genome"][mate_j, g], ti.u32)
+                mask = rng.mix(st.seed[None], cur_tick, parent_i, STREAM_CROSSOVER + g) & ti.u32(0xFF)
+                base_gene = (g1 & mask) | (g2 & (~mask & ti.u32(0xFF)))
+            else:
+                base_gene = ti.cast(st.agents["genome"][parent_i, g], ti.u32)
+
+            for b in range(8):
+                r_bit = rng.uniform(st.seed[None], cur_tick, parent_i, STREAM_MUT + g * 8 + b)
+                if r_bit < p_mut:
+                    base_gene = base_gene ^ (ti.u32(1) << b)
+
+            st.agents["genome"][child, g] = ti.cast(base_gene, ti.i32)
+
+        # 5. Knowledge inheritance (~30% of valid slots, conf*0.6, hops+1)
+        for s in range(MEM_SLOTS):
+            k = st.agents["m_kind"][parent_i, s]
+            conf = st.agents["m_conf"][parent_i, s]
+            if k != 0 and conf > 0.0:
+                r_know = rng.uniform(st.seed[None], cur_tick, parent_i, STREAM_KNOW + s)
+                if r_know < KNOWLEDGE_FRACTION:
+                    st.agents["m_kind"][child, s] = k
+                    st.agents["m_subj"][child, s] = st.agents["m_subj"][parent_i, s]
+                    st.agents["m_val"][child, s, 0] = st.agents["m_val"][parent_i, s, 0]
+                    st.agents["m_val"][child, s, 1] = st.agents["m_val"][parent_i, s, 1]
+                    st.agents["m_val"][child, s, 2] = st.agents["m_val"][parent_i, s, 2]
+                    st.agents["m_stamp"][child, s] = st.agents["m_stamp"][parent_i, s]
+                    st.agents["m_conf"][child, s] = conf * 0.6
+                    st.agents["m_hops"][child, s] = ti.min(st.agents["m_hops"][parent_i, s] + 1, 127)
+                    st.agents["m_src"][child, s] = st.agents["id"][parent_i]
+                else:
+                    st.agents["m_kind"][child, s] = 0
+                    st.agents["m_subj"][child, s] = 0
+                    st.agents["m_val"][child, s, 0] = 0.0
+                    st.agents["m_val"][child, s, 1] = 0.0
+                    st.agents["m_val"][child, s, 2] = 0.0
+                    st.agents["m_stamp"][child, s] = 0
+                    st.agents["m_conf"][child, s] = 0.0
+                    st.agents["m_hops"][child, s] = 0
+                    st.agents["m_src"][child, s] = -1
+            else:
+                st.agents["m_kind"][child, s] = 0
+                st.agents["m_subj"][child, s] = 0
+                st.agents["m_val"][child, s, 0] = 0.0
+                st.agents["m_val"][child, s, 1] = 0.0
+                st.agents["m_val"][child, s, 2] = 0.0
+                st.agents["m_stamp"][child, s] = 0
+                st.agents["m_conf"][child, s] = 0.0
+                st.agents["m_hops"][child, s] = 0
+                st.agents["m_src"][child, s] = -1
+
+        # 6. L2 linear model inheritance
+        for d in range(PROP_DIM):
+            if mate_j < 0:
+                st.agents["l2_b"][child, d] = 0.5 * st.agents["l2_b"][parent_i, d]
+                for f in range(8):
+                    st.agents["l2_w"][child, d, f] = 0.5 * st.agents["l2_w"][parent_i, d, f]
+            else:
+                st.agents["l2_b"][child, d] = (
+                    0.25 * st.agents["l2_b"][parent_i, d] + 0.25 * st.agents["l2_b"][mate_j, d]
+                )
+                for f in range(8):
+                    st.agents["l2_w"][child, d, f] = (
+                        0.25 * st.agents["l2_w"][parent_i, d, f] + 0.25 * st.agents["l2_w"][mate_j, d, f]
+                    )
+
+        ti.atomic_add(st.counters[1], 1)  # births counter
+
+    # ---- Kernels (@ti.kernel) ----
+
+    @ti.kernel
+    def _k_init_free_list():
+        free_len[None] = 0
+        for i in range(n_cap):
+            if st.agents["alive"][i] == 0:
+                idx = ti.atomic_add(free_len[None], 1)
+                free_list[idx] = i
+
+    @ti.kernel
+    def _k_init_next_id():
+        m = 0
+        for i in range(n_cap):
+            if st.agents["alive"][i] != 0:
+                ti.atomic_max(m, st.agents["id"][i])
+        next_id[None] = m + 1
+
+    @ti.kernel
+    def _k_bin_clear():
+        for c in range(n_cells + 1):
+            st.cell_start[c] = 0
+
+    @ti.kernel
+    def _k_bin_count():
+        for i in range(n_cap):
+            if st.agents["alive"][i] != 0:
+                cell = st.agents["y"][i] * width + st.agents["x"][i]
+                if cell >= 0 and cell < n_cells:
+                    ti.atomic_add(st.cell_start[cell + 1], 1)
+
+    @ti.kernel
+    def _k_bin_prefix_sum():
+        for _ in range(1):
+            for c in range(1, n_cells + 1):
+                st.cell_start[c] += st.cell_start[c - 1]
+            st.counters[0] = st.cell_start[n_cells]  # total alive
+
+    @ti.kernel
+    def _k_bin_init_offsets():
+        for c in range(n_cells):
+            cell_offsets[c] = st.cell_start[c]
+
+    @ti.kernel
+    def _k_bin_scatter():
+        for i in range(n_cap):
+            if st.agents["alive"][i] != 0:
+                cell = st.agents["y"][i] * width + st.agents["x"][i]
+                if cell >= 0 and cell < n_cells:
+                    slot = ti.atomic_add(cell_offsets[cell], 1)
+                    st.cell_agents[slot] = i
+
+    @ti.kernel
+    def _k_metabolism(cur_tick: ti.i32):
+        for i in range(n_cap):
+            if st.agents["alive"][i] != 0:
+                x = st.agents["x"][i]
+                y = st.agents["y"][i]
+                cell = y * width + x
+
+                # 1. Genome traits
+                byte_metab = ti.cast(st.agents["genome"][i, G_METAB], ti.f32)
+                metab_trait = 0.7 + 0.6 * (byte_metab / 255.0)
+
+                byte_toxres = ti.cast(st.agents["genome"][i, G_TOXRES], ti.f32)
+                toxres_val = byte_toxres / 255.0
+
+                byte_longev = ti.cast(st.agents["genome"][i, G_LONGEV], ti.f32)
+                longev_trait = 0.6 + 1.0 * (byte_longev / 255.0)
+
+                # 2. Gene cost
+                g_cost = 0.0
+                for g in ti.static(range(N_GENES)):
+                    byte_val = ti.cast(st.agents["genome"][i, g], ti.f32)
+                    norm = byte_val * (1.0 / 255.0)
+                    norm_2_5 = norm * norm * ti.sqrt(norm)
+                    g_cost += norm_2_5 * SCALED_WEIGHTS[g]
+
+                # 3. Toxicity in cell
+                waste_tot = 0.0
+                tox_sum = 0.0
+                for s in ti.static(range(CELL_WASTE_SLOTS)):
+                    cid = st.cells["waste_cid"][cell, s]
+                    w_qty = st.cells["waste_qty"][cell, s]
+                    if cid >= 0 and w_qty > 0.0:
+                        waste_tot += w_qty
+                        tox_val = tox[cid] if cid < tox_len else 0.0
+                        tox_sum += tox_val * w_qty
+                cell_tox = 0.0
+                if waste_tot > 0.0:
+                    cell_tox = tox_sum / waste_tot
+                exposure = cell_tox * (1.0 - toxres_val)
+
+                # 4. Total metabolic cost
+                cur_energy = st.agents["energy"][i]
+                surplus = ti.max(0.0, cur_energy - 80.0 * base_metab)
+                cost = (
+                    base_metab * metab_trait
+                    + g_cost
+                    + 0.1 * exposure
+                    + 0.002 * surplus
+                )
+
+                # 5. Apply cost & update energy
+                new_energy = ti.max(0.0, cur_energy - cost)
+                paid = cur_energy - new_energy
+                ti.atomic_add(st.scalars[0], paid)
+                st.agents["energy"][i] = new_energy
+
+                # 6. Update health, age_ticks, sat, wealth_peak
+                cur_health = st.agents["health"][i]
+                new_health = ti.max(0.0, cur_health - 0.0005 * exposure)
+                st.agents["health"][i] = new_health
+
+                age = st.agents["age_ticks"][i] + 1
+                st.agents["age_ticks"][i] = age
+
+                for el in ti.static(range(16)):
+                    st.agents["sat"][i, el] *= 0.99
+
+                st.agents["wealth_peak"][i] = ti.max(st.agents["wealth_peak"][i], new_energy)
+
+                # 7. Senescence hazard
+                lifespan = ti.cast(ticks_per_day * 50, ti.f32) * longev_trait
+                hazard = 0.0
+                x0 = ti.cast(age, ti.f32) / lifespan
+                x1 = ti.cast(age + 1, ti.f32) / lifespan
+                if x0 > 10.0:
+                    hazard = 1.0
+                else:
+                    x0_2 = x0 * x0
+                    x0_6 = x0_2 * x0_2 * x0_2
+                    x1_2 = x1 * x1
+                    x1_6 = x1_2 * x1_2 * x1_2
+                    delta = ti.max(0.0, x1_6 - x0_6)
+                    hazard = 1.0 - ti.exp(-delta)
+
+                r_sen = rng.uniform(st.seed[None], cur_tick, i, STREAM_SENESCENCE)
+                old_death = r_sen < hazard
+
+                # 8. Check death
+                if new_energy <= 0.0 or new_health <= 0.0 or old_death:
+                    handle_death(i)
+
+    @ti.kernel
+    def _k_births(cur_tick: ti.i32):
+        for i in range(n_cap):
+            if st.agents["alive"][i] != 0 and st.agents["health"][i] > 0.0:
+                if st.agents["age_ticks"][i] >= 4 * ticks_per_day:
+                    byte_fecund = ti.cast(st.agents["genome"][i, G_FECUND], ti.f32)
+                    fecund_trait = 0.5 + 1.5 * (byte_fecund / 255.0)
+                    endowment = CHILD_ENDOWMENT * base_metab
+                    cost = BIRTH_COST * base_metab
+                    repro_reserve = REPRO_RESERVE * base_metab / fecund_trait
+                    threshold = endowment + cost + repro_reserve
+                    cur_energy = st.agents["energy"][i]
+
+                    if cur_energy > threshold and cur_energy > 55.0 * base_metab:
+                        r_fecund = rng.uniform(st.seed[None], cur_tick, i, STREAM_FECUND)
+                        if r_fecund < 0.006 * fecund_trait:
+                            # Attempt birth: atomic pop from device free-list
+                            prev = ti.atomic_add(free_len[None], -1)
+                            if prev > 0:
+                                child = free_list[prev - 1]
+                                # Parent pays endowment + birth heat
+                                st.agents["energy"][i] -= (endowment + cost)
+                                ti.atomic_add(st.scalars[0], cost)
+
+                                # Find living mate in same cell
+                                cell = st.agents["y"][i] * width + st.agents["x"][i]
+                                mate = -1
+                                c_start = st.cell_start[cell]
+                                c_end = st.cell_start[cell + 1]
+                                for idx in range(c_start, c_end):
+                                    cand = st.cell_agents[idx]
+                                    if mate < 0 and cand != i and st.agents["alive"][cand] != 0:
+                                        mate = cand
+
+                                # Initialize child
+                                init_child(i, mate, child, cur_tick)
+                            else:
+                                # Free-list empty: revert atomic pop
+                                ti.atomic_add(free_len[None], 1)
+
+    # ---- Life Engine Interface ----
+
+    class LifeEngine:
+        def __init__(self):
+            self.st = st
+            self.cfg = cfg
+            self.free_list = free_list
+            self.free_len = free_len
+            self.next_id = next_id
+            self.cell_offsets = cell_offsets
+            self.trait_lo = trait_lo_field
+            self.trait_hi = trait_hi_field
+            self.cost_weights = cost_weights_field
+            self.tox = tox
+            self.init_free_list()
+
+        def init_free_list(self):
+            """Scan current agents table and populate device free-list and next_id."""
+            _k_init_free_list()
+            _k_init_next_id()
+
+        def free_count(self) -> int:
+            """Return current number of free slots on device free-list."""
+            return int(self.free_len[None])
+
+        def bin_agents(self):
+            """Counting sort alive agents into st.cell_start and st.cell_agents."""
+            _k_bin_clear()
+            _k_bin_count()
+            _k_bin_prefix_sum()
+            _k_bin_init_offsets()
+            _k_bin_scatter()
+
+        def metabolism(self, tick: int | None = None):
+            """Run metabolism, gene cost, cell toxicity, ageing, and senescence deaths."""
+            if tick is not None:
+                st.tick[None] = int(tick)
+            _k_metabolism(int(st.tick[None]))
+
+        def births(self, tick: int | None = None):
+            """Run parent selection, mate finding, atomic free-list pop, and child creation."""
+            if tick is not None:
+                st.tick[None] = int(tick)
+            _k_births(int(st.tick[None]))
+
+        def step(self, tick: int | None = None):
+            """Full life step: bin_agents -> metabolism -> births -> bin_agents."""
+            if tick is not None:
+                st.tick[None] = int(tick)
+            else:
+                st.tick[None] += 1
+            cur_tick = int(st.tick[None])
+            self.bin_agents()
+            self.metabolism(cur_tick)
+            self.births(cur_tick)
+            self.bin_agents()
+
+    return LifeEngine()
+
+
+# ---- Host Reference Utilities ----
+
+def trait(genome_row: np.ndarray, g: int) -> float | int:
+    """Linearly map byte gene to its trait range."""
+    lo, hi = TRAIT_LO[g], TRAIT_HI[g]
+    val = lo + (hi - lo) * float(genome_row[g]) / 255.0
+    return int(np.floor(val + 0.5)) if g == G_PERCEPT else float(val)
+
+
+def gene_cost(genome_rows: np.ndarray) -> np.ndarray:
+    """Host evaluation of gene cost for a batch of genomes."""
+    rows = np.asarray(genome_rows, dtype=np.float64) / 255.0
+    weights = np.asarray(SCALED_WEIGHTS, dtype=np.float64)
+    return (rows ** 2.5 @ weights).astype(np.float32)
+
+
+def crossover_batch(g1: np.ndarray, g2: np.ndarray, n: int, seed: int = 1, tick: int = 1) -> np.ndarray:
+    """Device crossover across n trials for statistical verification."""
+    out = ti.field(ti.i32, shape=(n, N_GENES))
+    g1_f = ti.field(ti.i32, shape=(N_GENES,))
+    g2_f = ti.field(ti.i32, shape=(N_GENES,))
+    g1_f.from_numpy(np.asarray(g1, dtype=np.int32))
+    g2_f.from_numpy(np.asarray(g2, dtype=np.int32))
+
+    @ti.kernel
+    def _k_co(seed_val: ti.i32, tick_val: ti.i32):
+        for i in range(n):
+            for g in range(N_GENES):
+                u1 = ti.cast(g1_f[g], ti.u32)
+                u2 = ti.cast(g2_f[g], ti.u32)
+                mask = rng.mix(seed_val, tick_val, i, STREAM_CROSSOVER + g) & ti.u32(0xFF)
+                out[i, g] = ti.cast((u1 & mask) | (u2 & (~mask & ti.u32(0xFF))), ti.i32)
+
+    _k_co(int(seed), int(tick))
+    return out.to_numpy().astype(np.uint8)
+
+
+def mutate_batch(g: np.ndarray, p: float, n: int, seed: int = 1, tick: int = 1) -> np.ndarray:
+    """Device per-bit mutation across n trials for statistical verification."""
+    out = ti.field(ti.i32, shape=(n, N_GENES))
+    g_f = ti.field(ti.i32, shape=(N_GENES,))
+    g_f.from_numpy(np.asarray(g, dtype=np.int32))
+    p_f = float(p)
+
+    @ti.kernel
+    def _k_mut(seed_val: ti.i32, tick_val: ti.i32):
+        for i in range(n):
+            for g_idx in range(N_GENES):
+                base = ti.cast(g_f[g_idx], ti.u32)
+                for b in range(8):
+                    r_bit = rng.uniform(seed_val, tick_val, i, STREAM_MUT + g_idx * 8 + b)
+                    if r_bit < p_f:
+                        base = base ^ (ti.u32(1) << b)
+                out[i, g_idx] = ti.cast(base, ti.i32)
+
+    _k_mut(int(seed), int(tick))
+    return out.to_numpy().astype(np.uint8)

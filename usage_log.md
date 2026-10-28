@@ -42,3 +42,5 @@
 12:53 | agy direct: stories11 started. FINDING: all layers together -> pop 700->73 by t250, recovers to 240 at t2500 (each alone viable) -> all-on not viable; ship flags OFF default
 13:02 | gates: baseline seeds 1-3 alive 1958/2000/1862 (flags off); pair geography+matter collapses (121 alive), all flags together collapse (73 at t250, 240 at t2500) -> all layer flags default OFF; liar wiring done by agy; stories done
 13:10 | MORNING_REPORT written; final commit
+13:50 | agy direct flash-high x5: GPU cards G1-G5 started (cpu-backend only)
+13:52 | local:coder x2 (Q1 taichi metrics REJECTED garbage, Q2 tables draft buggy: tox unfilled, ValueError path dead, wrong intern call) -> reassigned as card G6 to a 6th Gemini agent
