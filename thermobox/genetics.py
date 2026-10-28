@@ -1,0 +1,183 @@
+"""Byte genomes, costly traits, and conservative reproduction.
+
+All random choices use the caller's numpy Generator. Lifespan is a reference
+age, not a hard death deadline; age_hazard supplies a soft per-tick hazard.
+"""
+from .contracts import *
+from . import inventory as inv
+
+
+TRAIT_RANGES = np.array([
+    (0.5, 1.5), (1, 5), (0.4, 1.0), (0.2, 2.0),
+    (0.80, 0.99), (0, 1), (0, 1), (0, 1),
+    (0.5, 2.0), (0.5, 2.0), (0.7, 1.3), (1, 3),
+    (0, 1), (4, 20), (0, 1), (0.6, 1.6),
+], dtype=np.float64)
+
+# Capability genes cost more than preference genes. Costs are energy/tick in
+# default base_metab=1 units; the caller may scale by cfg.base_metab.
+_COST_WEIGHTS = np.array([
+    2.0, 1.5, 1.5, 2.0, 0.4, 0.3, 0.3, 0.4,
+    2.0, 1.5, 1.0, 1.8, 1.5, 1.5, 0.5, 1.8,
+], dtype=np.float64)
+_COST_SCALE = 0.08 / (np.mean((np.arange(256) / 255.0) ** 2.5) * _COST_WEIGHTS.sum())
+MUTATION_RATE = 0.004
+ASEXUAL_MUTATION_RATE = 0.008
+CHILD_ENDOWMENT = 10.0
+BIRTH_COST = 2.0
+REPRO_RESERVE = 5.0
+KNOWLEDGE_FRACTION = 0.3
+
+
+def gene(a, i, g):
+    """Return one byte gene normalized to [0, 1]."""
+    return float(a["genome"][i, g]) / 255.0
+
+
+def trait(genome_row, g):
+    """Linearly map a byte to its range; perception rounds to nearest cell."""
+    lo, hi = TRAIT_RANGES[g]
+    value = lo + (hi - lo) * float(genome_row[g]) / 255.0
+    return int(np.floor(value + 0.5)) if g == G_PERCEPT else float(value)
+
+
+def gene_cost(genome_rows):
+    """Convex sum c[g]*(byte/255)**2.5, returned as float32[N].
+
+    Uniform random bytes average 0.08 energy/tick (8% of default metabolism).
+    A midpoint genome costs about 0.05; all-max costs about 0.28. This
+    penalizes redundant capabilities even when their ecological benefit caps.
+    """
+    rows = np.asarray(genome_rows)
+    if rows.ndim != 2 or rows.shape[1] != N_GENES:
+        raise ValueError("genome_rows must have shape [N, N_GENES]")
+    normalized = rows.astype(np.float64) / 255.0
+    return np.asarray((normalized ** 2.5 @ _COST_WEIGHTS) * _COST_SCALE,
+                      dtype=np.float32)
+
+
+def crossover(g1, g2, rng):
+    """Return a new genome with independent fair parental choice per bit."""
+    g1, g2 = np.asarray(g1, dtype=np.uint8), np.asarray(g2, dtype=np.uint8)
+    if g1.shape != (N_GENES,) or g2.shape != (N_GENES,):
+        raise ValueError("parents must be N_GENES byte vectors")
+    mask = rng.integers(0, 256, size=N_GENES, dtype=np.uint8)
+    return (g1 & mask) | (g2 & np.bitwise_not(mask))
+
+
+def mutate(g, rng, p=MUTATION_RATE):
+    """Return a copy, independently flipping every bit with probability p."""
+    if not np.isfinite(p) or not 0 <= p <= 1:
+        raise ValueError("mutation probability must be in [0, 1]")
+    genome = np.asarray(g, dtype=np.uint8)
+    if genome.shape != (N_GENES,):
+        raise ValueError("genome must be an N_GENES byte vector")
+    flips = rng.random((N_GENES, GENE_BITS)) < p
+    mask = np.packbits(flips, axis=1, bitorder="little")[:, 0]
+    return genome ^ mask
+
+
+def reproduce(a, i, j_or_none, child, rng, tick, cfg):
+    """Create a child in an inactive, energy-free, inventory-free slot.
+
+    Parent i alone pays (CHILD_ENDOWMENT+BIRTH_COST)*base_metab; the optional
+    living partner donates genes and half the L2 model. Energy must exceed
+    that payment plus REPRO_RESERVE*base_metab/fecundity. Birth cost is heat
+    for the caller's accounting. No inventory is created, moved, or erased.
+
+    Randomly inherit 30% of i's occupied slots (stochastic rounding), keeping
+    their associative positions and original timestamps, conf*0.6, hops+1.
+    Transmission source becomes i's id. L2 is the parental mean times 0.5.
+    Refused births leave both arrays and the RNG unchanged.
+    """
+    n = len(a["alive"])
+    j = j_or_none
+    indices = (i, child) if j is None else (i, j, child)
+    if any(not isinstance(k, (int, np.integer)) or not 0 <= k < n for k in indices):
+        return False
+    if child == i or (j is not None and (j == i or child == j)):
+        return False
+    if not a["alive"][i] or a["alive"][child] or (j is not None and not a["alive"][j]):
+        return False
+    if (a["energy"][child] != 0 or np.any(a["inv_qty"][child] != 0)):
+        return False
+    base = float(cfg.base_metab)
+    if not np.isfinite(base) or base <= 0 or cfg.width <= 0 or cfg.height <= 0:
+        raise ValueError("positive metabolism and world dimensions required")
+    endowment, cost = CHILD_ENDOWMENT * base, BIRTH_COST * base
+    threshold = endowment + cost + REPRO_RESERVE * base / trait(a["genome"][i], G_FECUND)
+    energy = float(a["energy"][i])
+    if not np.isfinite(energy) or energy <= threshold or a["health"][i] <= 0:
+        return False
+    x, y = int(a["x"][i]), int(a["y"][i])
+    if not 0 <= x < cfg.width or not 0 <= y < cfg.height:
+        return False
+    new_id = int(np.max(a["id"])) + 1
+    if new_id > np.iinfo(a["id"].dtype).max:
+        return False
+
+    genome = (mutate(a["genome"][i], rng, ASEXUAL_MUTATION_RATE) if j is None
+              else mutate(crossover(a["genome"][i], a["genome"][j], rng), rng))
+    slots = np.flatnonzero((a["m_kind"][i] != K_EMPTY) & (a["m_conf"][i] > 0))
+    expected = KNOWLEDGE_FRACTION * len(slots)
+    count = int(np.floor(expected)) + int(rng.random() < expected % 1)
+    inherited = rng.choice(slots, size=count, replace=False)
+    # Sample only real neighboring cells: no wrapping across world edges.
+    neighbors = [(u, v) for u, v in ((x, y), (x-1, y), (x+1, y), (x, y-1), (x, y+1))
+                 if 0 <= u < cfg.width and 0 <= v < cfg.height]
+    x, y = neighbors[int(rng.integers(len(neighbors)))]
+
+    # Reset every contract-owned field, including stale state in recycled slots.
+    for key in AGENT_FIELDS:
+        a[key][child] = 0
+    for key in ("inv_cid", "parent", "attacked_by", "m_src"):
+        a[key][child] = -1
+    a["alive"][child] = True
+    a["id"][child], a["parent"][child] = new_id, a["id"][i]
+    a["born"][child] = tick
+    a["x"][child], a["y"][child] = x, y
+    a["health"][child] = 1.0
+    a["genome"][child] = genome
+    a["energy"][child] = endowment
+    a["energy"][i] = energy - endowment - cost
+    a["wealth_peak"][child] = a["energy"][child]
+    for key in ("m_kind", "m_subj", "m_val", "m_stamp"):
+        a[key][child, inherited] = a[key][i, inherited]
+    a["m_conf"][child, inherited] = a["m_conf"][i, inherited] * 0.6
+    a["m_hops"][child, inherited] = np.minimum(
+        a["m_hops"][i, inherited].astype(np.int16) + 1, 127)
+    a["m_src"][child, inherited] = a["id"][i]
+    for key in ("l2_w", "l2_b"):
+        a[key][child] = (0.5 * a[key][i] if j is None
+                         else 0.25 * a[key][i] + 0.25 * a[key][j])
+    return True
+
+
+def lifespan_ticks(genome_row, cfg):
+    """Reference age in ticks: 50 days times the longevity trait."""
+    return float(cfg.ticks_per_day * 50 * trait(genome_row, G_LONGEV))
+
+
+def age_hazard(genome_row, age_ticks, cfg):
+    """Soft senescence probability per tick, to be sampled by the caller.
+
+    A Weibull survival curve exp(-(age/lifespan)**6) gives little juvenile
+    mortality and increasing risk near the reference lifespan, without a cliff.
+    """
+    lifespan = lifespan_ticks(genome_row, cfg)
+    if not np.isfinite(lifespan) or lifespan <= 0:
+        raise ValueError("lifespan must be positive")
+    age = max(0.0, float(age_ticks))
+    # Stable difference ((age+1)**6-age**6), capped before overflow.
+    x, step = min(age / lifespan, 1e6), min(1.0 / lifespan, 1e6)
+    delta = sum(coefficient * x**k * step**(6-k)
+                for k, coefficient in enumerate((1, 6, 15, 20, 15, 6)))
+    return float(-np.expm1(-delta))
+
+
+def gene_diversity(a, alive_idx):
+    """Mean byte variance / (255**2/4), so balanced endpoints give one."""
+    rows = np.asarray(a["genome"][alive_idx], dtype=np.float64)
+    if rows.size == 0 or len(rows) < 2:
+        return 0.0
+    return float(np.clip(4.0 * np.var(rows / 255.0, axis=0).mean(), 0, 1))

@@ -1,0 +1,230 @@
+"""Open, mass-accounted ecology with reflecting (non-wrapping) boundaries.
+
+Stock and biomass quantities count molecules, not mass. Biomass of both kinds
+has the composition of bio_cids[kind], a food dimer of food_element. Growth
+imports mineral matter from the environment; influx_total records its mass.
+Biological transfers, diffusion and reactions conserve each element, up to
+float32 storage roundoff. Sunlight supplies energy, never matter.
+
+A full waste row cannot represent an arbitrary mixture exactly. The lowest
+relevance slot (elements before compounds, smallest quantity within a class)
+is mineralized into stock before merging the incoming material into the row.
+This conservative coarse graining preserves atoms instead of relabeling them.
+"""
+from .contracts import *
+from . import inventory as inv
+
+
+class Ecology:
+    def __init__(self, cfg: WorldConfig, chem, rng):
+        if (int(cfg.width) != cfg.width or int(cfg.height) != cfg.height
+                or cfg.width <= 0 or cfg.height <= 0):
+            raise ValueError("world dimensions must be positive integers")
+        if cfg.n_elements != chem.n_elements:
+            raise ValueError("configuration and chemistry element counts differ")
+        self.cfg, self.chem, self.rng = cfg, chem, rng
+        self.width, self.height = int(cfg.width), int(cfg.height)
+        self.n_cells = self.width * self.height
+        self.n_elements = chem.n_elements
+        self.influx_total = 0.0
+        self.energy_in_total = 0.0
+        self.regrowth_rate = 0.025
+        self.seed_rate = 1e-6
+        self.diffusion_rate = 0.12
+        self.sunlight = 4.0  # energy per cell per step, including unused sunlight
+        # Each element requires both cyclic successors; neither is consumed.
+        e = np.arange(self.n_elements)
+        self.limiting_elements = np.column_stack(((e + 1) % self.n_elements,
+                                                  (e + 2) % self.n_elements))
+        field = rng.random((self.height, self.width, self.n_elements))
+        # Local smoothing, with edge replication rather than toroidal patches.
+        for _ in range(4):
+            pad = np.pad(field, ((1, 1), (1, 1), (0, 0)), mode="edge")
+            field = (pad[1:-1, 1:-1] + pad[:-2, 1:-1] + pad[2:, 1:-1]
+                     + pad[1:-1, :-2] + pad[1:-1, 2:]) / 5.0
+        abundance = np.asarray(chem.elem_rarity, dtype=np.float64)
+        self.cap = (40.0 * abundance * (0.2 + 1.6 * field)).reshape(
+            self.n_cells, self.n_elements).astype(np.float32)
+        self.stock = (0.7 * self.cap).astype(np.float32)
+        self.terrain = np.minimum(3, (field.mean(axis=2) * 4).astype(np.int8)).ravel()
+        self.waste_cid = np.full((self.n_cells, CELL_WASTE_SLOTS), -1, dtype=np.int32)
+        self.waste_qty = np.zeros((self.n_cells, CELL_WASTE_SLOTS), dtype=np.float32)
+        self.food_element = int(np.argmax(abundance))
+        food = chem.intern((self.food_element,) * 2, ((0, 1, 1),))
+        self.bio_cids = np.array([food, food], dtype=np.int32)
+        self.bio_mass = np.array([chem.mass(food)] * 2, dtype=np.float64)
+        self.bio = np.column_stack((0.02 * self.cap[:, self.food_element],
+                                    0.002 * self.cap[:, self.food_element])).astype(np.float32)
+        self.neighbors = []
+        for cell in range(self.n_cells):
+            y, x = divmod(cell, self.width)
+            self.neighbors.append(tuple(n for yes, n in (
+                (x > 0, cell - 1), (x + 1 < self.width, cell + 1),
+                (y > 0, cell - self.width), (y + 1 < self.height, cell + self.width)) if yes))
+
+    @staticmethod
+    def _index(value, size, name):
+        if not isinstance(value, (int, np.integer)) or not 0 <= value < size:
+            raise ValueError("invalid " + name)
+        return int(value)
+
+    @staticmethod
+    def _amount(amount):
+        amount = float(amount)
+        if not np.isfinite(amount) or amount < 0:
+            raise ValueError("amount must be finite and nonnegative")
+        return amount
+
+    def harvest(self, cell, elem, amount):
+        cell = self._index(cell, self.n_cells, "cell")
+        elem = self._index(elem, self.n_elements, "element")
+        taken = min(self._amount(amount), float(self.stock[cell, elem]))
+        self.stock[cell, elem] -= taken
+        return taken
+
+    def harvest_bio(self, cell, kind, amount):
+        """Return food quantity removed; its compound id is bio_cids[kind]."""
+        cell = self._index(cell, self.n_cells, "cell")
+        kind = self._index(kind, 2, "biomass kind")
+        taken = min(self._amount(amount), float(self.bio[cell, kind]))
+        self.bio[cell, kind] -= taken
+        return taken
+
+    def _mineralize(self, cell, cid, qty):
+        counts = np.bincount(self.chem.graph(cid)[0], minlength=self.n_elements)
+        self.stock[cell] += counts * qty
+
+    def _store(self, cell, cid, qty):
+        if qty == 0:
+            return
+        row = self.waste_cid[cell]
+        hit = np.flatnonzero(row == cid)
+        if hit.size:
+            slot = int(hit[0])
+        else:
+            free = np.flatnonzero((row < 0) | (self.waste_qty[cell] == 0))
+            if free.size:
+                slot = int(free[0])
+            else:
+                slot = min(range(CELL_WASTE_SLOTS), key=lambda s: (
+                    int(row[s] >= self.n_elements), float(self.waste_qty[cell, s]), s))
+                self._mineralize(cell, int(row[slot]), float(self.waste_qty[cell, slot]))
+            self.waste_qty[cell, slot] = 0
+            row[slot] = cid
+        self.waste_qty[cell, slot] += qty
+
+    def emit(self, cell, cid, qty):
+        cell = self._index(cell, self.n_cells, "cell")
+        cid = self._index(cid, self.chem.n_compounds, "compound")
+        qty = self._amount(qty)
+        self._store(cell, cid, qty)
+        return qty
+
+    def _regrow(self):
+        stock = self.stock.astype(np.float64)
+        ratio = np.divide(stock, self.cap, out=np.zeros_like(stock), where=self.cap > 0)
+        ratio = np.clip(ratio, 0, 1)
+        limit = np.min(ratio[:, self.limiting_elements], axis=2)
+        # Over-cap deposits are retained rather than silently destroyed.
+        growth = (self.regrowth_rate * stock * (1 - ratio) * limit
+                  + self.seed_rate * self.cap * (1 - ratio))
+        after = (stock + growth).astype(np.float32)
+        self.influx_total += float(np.sum((after.astype(np.float64) - stock)
+                                         * self.chem.elem_mass))
+        self.stock[:] = after
+
+    def _biology(self):
+        """Bounded Euler Lotka-Volterra fluxes, with nutrient recycling.
+
+        dp = .08*p*(1-p/K) - .02*p*g; dg = .6*.02*p*g - .025*g.
+        Plants require two food-element atoms per food molecule. Predation's
+        unassimilated 40 percent and grazer mortality return those atoms.
+        """
+        p, g = self.bio[:, 0].astype(np.float64), self.bio[:, 1].astype(np.float64)
+        nutrient = self.stock[:, self.food_element].astype(np.float64)
+        capacity = np.maximum(0.1, 0.2 * self.cap[:, self.food_element])
+        growth = 0.08 * p * (1 - p / capacity)
+        growth = np.maximum(-p, np.minimum(growth, nutrient / 2))
+        p += growth
+        nutrient -= 2 * growth
+        eaten = np.minimum(p, 0.02 * p * g)
+        died = np.minimum(g, 0.025 * g)
+        p -= eaten
+        g += 0.6 * eaten - died
+        nutrient += 2 * (0.4 * eaten + died)
+        self.bio[:, 0], self.bio[:, 1] = p, g
+        self.stock[:, self.food_element] = nutrient
+
+    def _diffuse(self):
+        # Snapshot all transfers before writing, so no material moves twice.
+        incoming = [{} for _ in range(self.n_cells)]
+        for cell in range(self.n_cells):
+            neighbors = self.neighbors[cell]
+            rate = self.diffusion_rate if neighbors else 0.0
+            for cid, qty in zip(self.waste_cid[cell], self.waste_qty[cell]):
+                if cid < 0 or qty <= 0:
+                    continue
+                cid, qty = int(cid), float(qty)
+                incoming[cell][cid] = incoming[cell].get(cid, 0.0) + qty * (1 - rate)
+                for other in neighbors:
+                    incoming[other][cid] = incoming[other].get(cid, 0.0) + qty * rate / len(neighbors)
+        self.waste_cid.fill(-1)
+        self.waste_qty.fill(0)
+        for cell, compounds in enumerate(incoming):
+            for cid, qty in sorted(compounds.items()):
+                self._store(cell, cid, qty)
+
+    def _react_waste(self):
+        for cell in range(self.n_cells):
+            contents = {int(c): float(q) for c, q in zip(
+                self.waste_cid[cell], self.waste_qty[cell]) if c >= 0 and q >= 1}
+            if not contents:
+                continue
+            candidates = self.chem.candidate_reactions(sorted(contents), self.rng)
+            for idx in self.rng.permutation(len(candidates)):
+                rxn = candidates[int(idx)]
+                if any(contents.get(c, 0) < q for c, q in rxn.consumes.items()):
+                    continue
+                result = self.chem.react(contents, rxn, energy_in=self.sunlight, catalyst=None)
+                if not result.ok:
+                    continue
+                for cid, qty in result.consumed.items():
+                    slot = int(np.flatnonzero(self.waste_cid[cell] == cid)[0])
+                    self.waste_qty[cell, slot] -= qty
+                    if self.waste_qty[cell, slot] == 0:
+                        self.waste_cid[cell, slot] = -1
+                for cid, qty in result.produced.items():
+                    self._store(cell, cid, qty)
+                break  # at most one batch uses this cell's sunlight budget
+
+    def step(self, tick):
+        """Advance one tick; tick is a caller label, not a random seed."""
+        self._regrow()
+        self._biology()
+        self._diffuse()
+        self.energy_in_total += self.n_cells * self.sunlight
+        self._react_waste()
+
+    def toxicity(self, cell):
+        """Quantity-weighted mean toxicity; an empty cell has toxicity zero."""
+        cell = self._index(cell, self.n_cells, "cell")
+        weighted, total = 0.0, 0.0
+        for cid, qty in zip(self.waste_cid[cell], self.waste_qty[cell]):
+            if cid >= 0 and qty > 0:
+                weighted += float(self.chem.properties(int(cid))[P_TOXICITY]) * float(qty)
+                total += float(qty)
+        return weighted / total if total else 0.0
+
+    def pollution_index(self):
+        """Mean toxic waste load per cell (quantity times toxicity)."""
+        return sum(self.toxicity(c) * float(self.waste_qty[c].sum(dtype=np.float64))
+                   for c in range(self.n_cells)) / self.n_cells
+
+    def total_mass(self):
+        mass = float(np.sum(self.stock.astype(np.float64) * self.chem.elem_mass))
+        mass += float(np.sum(self.bio.astype(np.float64) * self.bio_mass))
+        for cid in np.unique(self.waste_cid):
+            if cid >= 0:
+                mass += self.chem.mass(int(cid)) * float(
+                    self.waste_qty[self.waste_cid == cid].sum(dtype=np.float64))
+        return mass
