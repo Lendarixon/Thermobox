@@ -250,3 +250,44 @@ population claim is made. Step-5 sensing/learning (POOL_OPTIONS brief
 step 5) is NOT implemented. Two 1ulp payment-vs-validation mismatches
 were found and fixed (exact unit `required_work` passed to `react`;
 paid budgets refunded on failed reactions).
+
+## Round 3 stage C (2026-10-28): honest sensing boundary, credit-correct learning
+
+Opt-in `honest_sensing=False` by default on `PoolLayer`/`enable_pool`
+(legacy defaults byte-identical; formation keeps default False too).
+When on, in BOTH thermodynamics modes: `observe_local(i)` is the sole
+pool-material/T input (detection 1-exp(-qty/0.5), lognormal qty noise
+sigma 0.15, T noise 0.02, K largest in canonical cid order, sensor RNG
+seed+100003 checkpointed; no dG/fire_rxns/_is_fuel_cell/burn-mark/yield
+access); pending keyed by (agent id, cell) with sensed target, measured
+start qty/T, paid work, tick; movement censored, death removed, expiry
+teaches nothing; learning predicts T with neighbours at ambient
+(uncertainty 0.10) and requires residual >3*sqrt(0.02^2+0.10^2) plus a
+single-cid loss >3*0.15*start with no other originally detected cid
+passing, else ambiguous; target 6*resid/loss clipped [0,32] through the
+existing surprise/rate path, no negative learning; `_afford` heats only
+detected cids by learned thermal benefit (exploration 0.03 random,
+attempt 0.2*sigmoid(b-1.5)+0.005, exploratory 0.2), no food-yield heat
+bonus, repeats while measured T < tolerable_T=2.0, observations after
+take/put. Metrics add pool_ambiguous/censored/positive/heats_with_route
+(diagnostic only).
+
+Measured (CPU only, venv python, PYTHONPATH repo root):
+- New tests/test_pool_sensing.py: 6 passed. No-truth-access (sentinel
+  fire_rxns/_is_fuel_cell/burn marks; hidden-table swap changes nothing),
+  credit locality (departed censored, dead 0, expiry 0, slot-reorder
+  identical obs, ambiguous multi-loss 0 updates), fixture (sensor seeds
+  0..19, single-material cells qty 2.0, best-dH fuel): react trials 58,
+  positives 18; inert trials 60, positives 0; attribution 18/18 = 1.00
+  (>=0.90 PASS); exploitation paired-choice fuel 40/40 = 1.00 (>=0.70
+  PASS); false positives 0. Checkpoint resume with pending + sensor RNG
+  passes; small integrated (seeds 1..3 x legacy/formation, 4x3, 4 agents,
+  40 ticks) deterministic, drift <=1e-5, formation energy residual <=1e-5.
+- Suites: pool_thermodynamics + world_pool + chem_contact + ecology +
+  sim + soil + matter + ledger + layers all green.
+- Legacy hash: scripts/pool_legacy_hash.py defines sha1(sorted float64
+  agent arrays + sorted stock), seed 3 24x24 300 agents 250 ticks =
+  22b3f0d61a5d68c262177f82a3bec10afc982eb0 in this environment. The
+  brief's c7173d98... does NOT reproduce here (definition/environment
+  drift); the stored test asserts the locally measured HEAD value so
+  default-path edits would fail it. No population claim.

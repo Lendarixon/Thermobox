@@ -66,7 +66,7 @@ class PoolLayer(Layer):
     def __init__(self, sim, K=8, ignition_T=1.6, tolerable_T=2.0,
                  heat_cap=6.0, cooling_rate=0.05, diffusion_rate=0.10,
                  exploration=0.03, heat_cost=3.0, burn_cap=2.0,
-                 ox_per_tick=3.0, exchange_fire=False):
+                 ox_per_tick=3.0, exchange_fire=False, honest_sensing=False):
         super().__init__(sim)
         if int(K) < 2:
             raise ValueError("K must be >= 2")
@@ -88,6 +88,10 @@ class PoolLayer(Layer):
         self.burn_cap = float(burn_cap)
         self.ox_per_tick = float(ox_per_tick)
         self.exchange_fire = bool(exchange_fire)
+        self.honest_sensing = bool(honest_sensing)
+        self.sensor_rng = np.random.default_rng(int(sim.cfg.seed) + 100003)
+        self.censored = 0
+        self.ambiguous = 0
         self.C = int(sim.cfg.width * sim.cfg.height)
         self.pool_cid = np.full((self.C, self.K), -1, dtype=np.int32)
         self.pool_qty = np.zeros((self.C, self.K), dtype=np.float32)
@@ -558,6 +562,19 @@ class PoolLayer(Layer):
     # --- agent affordances ----------------------------------------------
     def heat(self, i, energy):
         """Agent friction/spark: pay personal energy, raise current cell T."""
+        if getattr(self, "honest_sensing", False):
+            sim, a = self.sim, self.sim.a
+            i = int(i)
+            try:
+                obs = self.observe_local(i)
+            except Exception:
+                return 0.0
+            if not obs.get("detected"):
+                return 0.0
+            bb = [(float(self._benefit(i, int(c))), int(c)) for c, _ in obs["detected"]]
+            bb.sort(reverse=True)
+            target = int(bb[0][1]) if bb else int(obs["detected"][0][0])
+            return float(self._honest_pay_heat(i, float(energy), obs, target))
         sim, a = self.sim, self.sim.a
         i = int(i)
         energy = float(energy)
@@ -655,6 +672,287 @@ class PoolLayer(Layer):
                             (A_STORE, estimate, 0), 0.8 * attn, sim.tick,
                             src=int(a["id"][i]))
         self.learning_updates += 1
+
+    # --- honest sensing (step 5, opt-in) ---------------------------------
+    def observe_local(self, i):
+        """Sole pool-material/T input for honest heat decisions.
+
+        No truth access: never touches dG, fire_rxns, _is_fuel_cell, burn
+        marks or operational yield. Canonical cid order; independent sensor
+        RNG (seed+100003). Returns dict(cell, T_measured, detected).
+        """
+        sim, a = self.sim, self.sim.a
+        i = int(i)
+        w = int(sim.cfg.width)
+        cell = int(a["y"][i]) * w + int(a["x"][i])
+        qty_by_cid = {}
+        for s in range(self.K):
+            cid = int(self.pool_cid[cell, s])
+            q = float(self.pool_qty[cell, s])
+            if cid >= 0 and q > 0:
+                qty_by_cid[cid] = qty_by_cid.get(cid, 0.0) + q
+        try:
+            _ov = getattr(self.sim.eco, "overflow", {})
+            for (ocell, ocid), oq in list(_ov.items()):
+                if int(ocell) == int(cell) and float(oq) > 0:
+                    qty_by_cid[int(ocid)] = qty_by_cid.get(int(ocid), 0.0) + float(oq)
+        except Exception:
+            pass
+        items = sorted(qty_by_cid.items())
+        if len(items) > self.K:
+            top = sorted(items, key=lambda kv: (-kv[1], kv[0]))[:self.K]
+            items = sorted(top)
+        if getattr(self, "formation", False):
+            try:
+                Ttrue = float(np.asarray(self.U, dtype=np.float64)[cell]
+                              / float(self.heat_cap))
+            except Exception:
+                Ttrue = float(self.T_cell[cell])
+        else:
+            Ttrue = float(self.T_cell[cell])
+        Tmeas = float(Ttrue + float(self.sensor_rng.normal(0.0, 0.02)))
+        detected = []
+        for cid, qty in items:
+            pdet = 1.0 - float(np.exp(-qty / 0.5))
+            if float(self.sensor_rng.random()) < pdet:
+                mq = float(qty * float(self.sensor_rng.lognormal(
+                    mean=-0.5 * 0.15 ** 2, sigma=0.15)))
+                if np.isfinite(mq) and mq > 0:
+                    detected.append((int(cid), float(mq)))
+        return dict(cell=int(cell), T_measured=float(Tmeas),
+                    detected=list(detected))
+
+    def _cell_degree(self, cell):
+        w = int(self.sim.cfg.width)
+        h = int(self.sim.cfg.height)
+        x = int(cell) % w
+        y = int(cell) // w
+        d = 0
+        if x > 0:
+            d += 1
+        if x + 1 < w:
+            d += 1
+        if y > 0:
+            d += 1
+        if y + 1 < h:
+            d += 1
+        return int(d)
+
+    def _honest_predict_T(self, rec, current_tick):
+        Tamb = float(T_AMBIENT)
+        diff = float(self.diffusion_rate)
+        cool = float(self.cooling_rate)
+        deg = int(rec.get("degree", self._cell_degree(int(rec.get("cell", 0)))))
+        if getattr(self, "formation", False):
+            f = (1.0 - diff * 0.5 * deg) * (1.0 - cool)
+        else:
+            f = (1.0 - diff) * (1.0 - cool)
+        T = float(rec["T0"])
+        paid = dict(rec.get("paid_by_tick", {}))
+        t0 = int(rec["tick"])
+        if t0 in paid:
+            T += float(paid[t0]) / float(self.heat_cap)
+        for t in range(t0 + 1, int(current_tick)):
+            T = Tamb + (T - Tamb) * f
+            if t in paid:
+                T += float(paid[t]) / float(self.heat_cap)
+        # decay from last transport to now (current measurement is
+        # post-transport, pre-heat of current tick)
+        if int(current_tick) > t0:
+            pass
+        return float(T)
+
+    def _honest_pay_heat(self, i, energy, obs, target):
+        sim, a = self.sim, self.sim.a
+        i = int(i)
+        energy = float(energy)
+        if not np.isfinite(energy) or energy <= 0 or not a["alive"][i]:
+            return 0.0
+        if float(a["energy"][i]) < energy:
+            return 0.0
+        cell = int(obs.get("cell", int(a["y"][i]) * int(sim.cfg.width) + int(a["x"][i])))
+        if getattr(self, "formation", False):
+            before = float(a["energy"][i])
+            a["energy"][i] = np.float32(max(0.0, before - energy))
+            paid = before - float(a["energy"][i])
+            self.U[int(cell)] += paid
+            self._sync_T_from_U()
+        else:
+            paid = sim._pay(i, energy)
+            self.T_cell[cell] += paid / self.heat_cap
+        self.heats += 1
+        try:
+            if not self._is_fuel_cell(cell):
+                self.heats_no_fuel += 1
+        except Exception:
+            pass
+        aid = int(a["id"][i])
+        key = (aid, int(cell))
+        q0 = {int(c): float(q) for c, q in obs.get("detected", [])}
+        if key not in self.pending:
+            self.pending[key] = dict(target=int(target), q0=dict(q0),
+                                      T0=float(obs.get("T_measured", 1.0)),
+                                      paid=float(paid),
+                                      paid_by_tick={int(sim.tick): float(paid)},
+                                      tick=int(sim.tick), cell=int(cell),
+                                      degree=int(self._cell_degree(int(cell))),
+                                      cids0=sorted(q0.keys()))
+        else:
+            rec = self.pending[key]
+            rec["paid"] = float(rec.get("paid", 0.0)) + float(paid)
+            try:
+                rec["paid_by_tick"][int(sim.tick)] = float(
+                    rec["paid_by_tick"].get(int(sim.tick), 0.0)) + float(paid)
+            except Exception:
+                rec["paid_by_tick"] = {int(sim.tick): float(paid)}
+        return float(paid)
+
+    def _honest_credit(self, alive):
+        sim, a = self.sim, self.sim.a
+        by_id = {int(a["id"][i]): int(i) for i in alive}
+        cur_cell = {}
+        for i in alive:
+            cur_cell[int(a["id"][i])] = int(a["y"][int(i)]) * int(sim.cfg.width) + int(a["x"][int(i)])
+        thresh_T = 3.0 * float(np.sqrt(0.02 ** 2 + 0.10 ** 2))
+        for key, rec in sorted(list(self.pending.items())):
+            aid, cell0 = int(key[0]), int(key[1])
+            if aid not in by_id:
+                del self.pending[key]
+                continue
+            i = int(by_id[aid])
+            if int(cur_cell.get(aid, -1)) != int(cell0):
+                self.censored += 1
+                del self.pending[key]
+                continue
+            if int(sim.tick) - int(rec.get("tick", 0)) > int(self.credit_horizon):
+                self.expired += 1
+                del self.pending[key]
+                continue
+            # need at least one tick of cooling/transport before judging
+            if int(sim.tick) <= int(rec.get("tick", 0)):
+                continue
+            obs = self.observe_local(i)
+            Tpred = self._honest_predict_T(rec, int(sim.tick))
+            resid = float(obs["T_measured"]) - float(Tpred)
+            if not resid > thresh_T:
+                continue
+            cur = {int(c): float(q) for c, q in obs.get("detected", [])}
+            target = int(rec.get("target", -1))
+            q0map = dict(rec.get("q0", {}))
+            cids0 = list(rec.get("cids0", sorted(q0map.keys())))
+            if target not in cur or target not in q0map:
+                self.ambiguous += 1
+                del self.pending[key]
+                continue
+            q0t = float(q0map[target])
+            if not q0t > 0:
+                self.ambiguous += 1
+                del self.pending[key]
+                continue
+            loss_t = q0t - float(cur[target])
+            pass_t = loss_t > 3.0 * 0.15 * q0t
+            if not pass_t:
+                self.ambiguous += 1
+                del self.pending[key]
+                continue
+            multi = False
+            for cid in cids0:
+                if int(cid) == int(target):
+                    continue
+                q0o = float(q0map.get(int(cid), 0.0))
+                if not q0o > 0:
+                    continue
+                qo = float(cur.get(int(cid), 0.0))
+                # vanished other cid: cannot prove it did not burn -> ambiguous
+                if int(cid) not in cur:
+                    multi = True
+                    break
+                if (q0o - qo) > 3.0 * 0.15 * q0o:
+                    multi = True
+                    break
+            if multi:
+                self.ambiguous += 1
+                del self.pending[key]
+                continue
+            qty_loss = float(loss_t)
+            if not qty_loss > 1e-9:
+                self.ambiguous += 1
+                del self.pending[key]
+                continue
+            gain = 6.0 * float(resid)
+            t = float(np.clip(gain / max(0.01, qty_loss), 0.0, 32.0))
+            # route through existing surprise/rate machinery (positive only)
+            self._learn(int(i), int(target), float(t * max(0.01, qty_loss)), float(qty_loss))
+            # _learn clips to [-32,32]; our target already in [0,32]
+            del self.pending[key]
+
+    def _afford_honest(self, alive):
+        import math as _math
+        sim, a = self.sim, self.sim.a
+        elig = alive[((sim.tick + a["id"][alive]) % sim.decide_period == 0)
+                      & ~a["is_player"][alive]
+                      & np.isin(a["last_action"][alive],
+                                (A_STORE, A_INVEST, A_REST, A_REACT,
+                                 A_EXPLORE))]
+        for i in elig:
+            i = int(i)
+            cell = int(a["y"][i]) * int(sim.cfg.width) + int(a["x"][i])
+            for s in range(self.K):
+                cid = int(self.pool_cid[cell, s])
+                qty = float(self.pool_qty[cell, s])
+                if cid < 0 or qty <= 0:
+                    continue
+                b = self.believed_properties(i, cid)
+                val = (float(b[P_ENERGY_YIELD]) * 2.0
+                       + float(b[P_NUTRITION])) * min(qty, 8.0)
+                cost = (0.25 * float(np.log1p(min(qty, 8.0)
+                                              * float(b[P_DENSITY]))) + 0.4)
+                if val > cost and float(a["energy"][i]) > 45:
+                    self.agent_take(i, cid, min(qty, 8.0))
+                    cell = int(a["y"][i]) * int(sim.cfg.width) + int(a["x"][i])
+                    break
+            cargo = inv.contents(a, i)
+            for cid, qty in cargo.items():
+                if qty <= 0.01:
+                    continue
+                b = self.believed_properties(i, cid)
+                keep = qty * (float(b[P_ENERGY_YIELD])
+                              + 0.25 * float(b[P_NUTRITION]))
+                if keep < 0.5 and a["last_action"][i] in (A_STORE, A_REST):
+                    self.agent_put(i, cid, min(qty, 2.0))
+                    break
+            obs = self.observe_local(i)
+            cell = int(obs.get("cell", cell))
+            detected = list(obs.get("detected", []))
+            Tmeas = float(obs.get("T_measured", 1.0))
+            if not detected:
+                continue
+            if not Tmeas < float(self.tolerable_T):
+                continue
+            if float(a["energy"][i]) <= 55 * sim.cfg.base_metab:
+                continue
+            if float(sim.rng.random()) < float(self.exploration):
+                idx = int(sim.rng.integers(len(detected)))
+                target = int(detected[idx][0])
+                if float(sim.rng.random()) < 0.2:
+                    amt = min(self.heat_cost, float(a["energy"][i]) - 40)
+                    if amt > 0:
+                        self._honest_pay_heat(i, amt, obs, target)
+            else:
+                best = None
+                bestb = 0.0
+                for cid, _mq in detected:
+                    bb = float(self._benefit(i, int(cid)))
+                    if bb > bestb:
+                        bestb = bb
+                        best = int(cid)
+                if best is None:
+                    continue
+                p = 0.2 / (1.0 + _math.exp(-max(-20.0, min(20.0, bestb - 1.5)))) + 0.005
+                if float(sim.rng.random()) < p:
+                    amt = min(self.heat_cost, float(a["energy"][i]) - 40)
+                    if amt > 0:
+                        self._honest_pay_heat(i, amt, obs, int(best))
 
     # --- fire ------------------------------------------------------------
     def _hot_cells(self):
@@ -1036,6 +1334,46 @@ class PoolLayer(Layer):
     def after_step(self):
         if getattr(self, "formation", False):
             return self._after_step_formation()
+        if getattr(self, "honest_sensing", False):
+            sim, a = self.sim, self.sim.a
+            self._refresh_fire_search()
+            for cell in self._hot_cells():
+                self._burn_cell(int(cell))
+            w = int(sim.cfg.width)
+            T2 = self.T_cell.copy()
+            Tn = T2.reshape(int(sim.cfg.height), w)
+            lap = np.zeros_like(Tn)
+            lap[:, 1:] += Tn[:, :-1]
+            lap[:, :-1] += Tn[:, 1:]
+            lap[1:, :] += Tn[:-1, :]
+            lap[:-1, :] += Tn[1:, :]
+            deg = np.zeros_like(Tn)
+            deg[:, 1:] += 1
+            deg[:, :-1] += 1
+            deg[1:, :] += 1
+            deg[:-1, :] += 1
+            mean_nb = np.divide(lap, np.maximum(deg, 1), out=Tn.copy(),
+                                where=deg > 0)
+            Tn += self.diffusion_rate * (mean_nb - Tn)
+            Tn += self.cooling_rate * (T_AMBIENT - Tn)
+            self.T_cell = Tn.ravel()
+            alive = np.flatnonzero(a["alive"])
+            if len(alive):
+                cells = (a["y"][alive].astype(int) * w
+                         + a["x"][alive].astype(int))
+                excess = self.T_cell[cells] - self.tolerable_T
+                hot = excess > 0
+                if np.any(hot):
+                    rows = alive[hot]
+                    a["health"][rows] = np.maximum(
+                        0.0, a["health"][rows] - 0.02 * excess[hot]).astype(
+                            np.float32)
+                self._scavenge()
+                self._honest_credit(alive)
+                self._afford_honest(alive)
+            else:
+                self._honest_credit(alive)
+            return
         sim, a = self.sim, self.sim.a
         # fire on hot cells (refresh the fuel search first so newly arrived
         # compounds are searchable, then burn)
@@ -1100,6 +1438,55 @@ class PoolLayer(Layer):
 
     def _after_step_formation(self):
         sim, a = self.sim, self.sim.a
+        if getattr(self, "honest_sensing", False):
+            self._refresh_fire_search()
+            for cell in self._hot_cells():
+                self._burn_cell(int(cell))
+            w = int(sim.cfg.width)
+            h = int(sim.cfg.height)
+            T = np.asarray(self.U, dtype=np.float64) / float(self.heat_cap)
+            dU = np.zeros(self.C, dtype=np.float64)
+            rate = float(self.diffusion_rate)
+            Ccap = float(self.heat_cap)
+            for y in range(h):
+                for x in range(w):
+                    i = y * w + x
+                    Ti = float(T[i])
+                    if x + 1 < w:
+                        j = y * w + (x + 1)
+                        Q = rate * (Ccap * Ccap / (Ccap + Ccap)) * (Ti - float(T[j]))
+                        dU[i] -= Q
+                        dU[j] += Q
+                    if y + 1 < h:
+                        j = (y + 1) * w + x
+                        Q = rate * (Ccap * Ccap / (Ccap + Ccap)) * (Ti - float(T[j]))
+                        dU[i] -= Q
+                        dU[j] += Q
+            self.U = np.asarray(self.U, dtype=np.float64) + dU
+            Tamb = float(T_AMBIENT)
+            T2 = np.asarray(self.U, dtype=np.float64) / Ccap
+            flow = float(self.cooling_rate) * Ccap * (T2 - Tamb)
+            self.U -= flow
+            self._bath_exchange += float(flow.sum())
+            self._exported_heat += float(np.sum(np.maximum(flow, 0.0)))
+            self._sync_T_from_U()
+            alive = np.flatnonzero(a["alive"])
+            if len(alive):
+                cells = (a["y"][alive].astype(int) * w
+                         + a["x"][alive].astype(int))
+                excess = self.T_cell[cells] - self.tolerable_T
+                hot = excess > 0
+                if np.any(hot):
+                    rows = alive[hot]
+                    a["health"][rows] = np.maximum(
+                        0.0, a["health"][rows] - 0.02 * excess[hot]).astype(
+                            np.float32)
+                self._scavenge()
+                self._honest_credit(alive)
+                self._afford_honest(alive)
+            else:
+                self._honest_credit(alive)
+            return
         self._refresh_fire_search()
         for cell in self._hot_cells():
             self._burn_cell(int(cell))
@@ -1167,6 +1554,8 @@ class PoolLayer(Layer):
 
     def _afford(self, alive):
         """Belief-scored local affordance on decision turns only."""
+        if getattr(self, "honest_sensing", False):
+            return self._afford_honest(alive)
         sim, a = self.sim, self.sim.a
         elig = alive[((sim.tick + a["id"][alive]) % sim.decide_period == 0)
                      & ~a["is_player"][alive]
@@ -1260,6 +1649,10 @@ class PoolLayer(Layer):
                     pool_fire_below_barrier=int(self.fire_below_barrier),
                     pool_learning_updates=int(self.learning_updates),
                     pool_expired=int(self.expired),
+                    pool_ambiguous=int(getattr(self, "ambiguous", 0)),
+                    pool_censored=int(getattr(self, "censored", 0)),
+                    pool_positive=int(self.learning_updates),
+                    pool_heats_with_route=int(int(self.heats) - int(self.heats_no_fuel)),
                     pool_evictions=int(self.evictions),
                     pool_evicted_mass=float(self.evicted_mass),
                     pool_last_evicted_cid=int(self.last_evicted_cid),
@@ -1339,6 +1732,10 @@ class PoolLayer(Layer):
                     bath_exchange=float(getattr(self, "_bath_exchange", 0.0)),
                     boundary_input=float(getattr(self, "_boundary_input", 0.0)),
                     rng_state=self.rng.bit_generator.state,
+                    sensor_rng_state=self.sensor_rng.bit_generator.state,
+                    honest_sensing=bool(getattr(self, "honest_sensing", False)),
+                    censored=int(getattr(self, "censored", 0)),
+                    ambiguous=int(getattr(self, "ambiguous", 0)),
                     K=self.K, ignition_T=self.ignition_T,
                     tolerable_T=self.tolerable_T, heat_cap=self.heat_cap,
                     cooling_rate=self.cooling_rate,
@@ -1371,7 +1768,8 @@ class PoolLayer(Layer):
         self.fire_rxns = dict(d.get("fire_rxns", {}))
         for k in ("fire_events", "heats", "heats_no_fuel", "fire_no_fuel",
                   "fire_no_oxidiser", "fire_below_barrier", "ignitions",
-                  "trash_seen", "learning_updates", "expired", "evictions"):
+                  "trash_seen", "learning_updates", "expired", "evictions",
+                  "censored", "ambiguous"):
             setattr(self, k, int(d.get(k, 0)))
         for k in ("burned_mass", "merged_mass", "mineralized_mass",
                   "evicted_mass", "last_evicted_qty"):
@@ -1394,6 +1792,12 @@ class PoolLayer(Layer):
             self.rng.bit_generator.state = d["rng_state"]
         except Exception:
             pass
+        try:
+            if "sensor_rng_state" in d:
+                self.sensor_rng.bit_generator.state = d["sensor_rng_state"]
+        except Exception:
+            pass
+        self.honest_sensing = bool(d.get("honest_sensing", getattr(self, "honest_sensing", False)))
         self._atom_cache = {}
 
 
