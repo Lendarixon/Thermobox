@@ -1,3 +1,6 @@
+# HANDOFF
+**New agent: read docs/START_HERE.md first** (entry point: how to run, reading order, state, prioritized tasks, rules). Older dated sections below.
+
 # HANDOFF (updated 13:10)
 State: everything committed locally (no push). 521 tests pass (1 xfail by design). Read MORNING_REPORT.md first.
 Run: `venv\Scripts\python.exe play.py` (baseline, layers OFF). Layers opt-in: `--flags geography,sexes,...` (play.py and headless.py).
