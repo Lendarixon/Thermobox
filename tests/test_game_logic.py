@@ -27,6 +27,7 @@ def test_game_initialization():
     with tempfile.TemporaryDirectory() as tmp_path:
 
         game = Game(sim, save_dir=tmp_path)
+        game.welcome()
 
         assert game.paused is True
 

@@ -19,3 +19,4 @@
 07:55 | gemini-3.8-flash-medium | research note OK (104s, docs/LITERATURE.md); ARCHITECTURE.md task failed 'no tool evidence' but produced file in workspace
 08:20 | gemini-3.8-flash-medium x8 | extra tests x7 + ARCHITECTURE.md | all OK, patches applied; 289 pass 1 xfail
 08:35 | gemini x5 wave2 | analyze_events, sim_extra, headless_cli, assembly_probe, PLAYER_GUIDE | applied (cli task flagged failed: read_file err, but tests pass per own run)
+08:45 | local:coder | test_game_logic.py (25s; 7/9 ok first pass, 2 fixed by lead)
