@@ -23,3 +23,8 @@
 08:32 | codex | depth (material scarcity/assembly) | started; gemini circuit open until 08:34 (audits retry later)
 08:50 | gemini x3 audits OK -> docs/AUDIT_*.md
 10:03 | codex | depth accepted pending seeds chk_d1-3 (339 tests); gaps worker started
+10:27 | gemini | story mining OK (docs/STORIES_seed7.md)
+10:35 | prompt codex_geo.md written (emergent infrastructure + base x multipliers + geography); launches after gaps worker
+10:40 | prompt codex_lang.md written (emergent language/norms/prestige); launch with geo after gaps
+10:55 | language prompt replaced by general information-channel prompt (codex_info.md) per owner: language = form of info exchange
+11:00 | prompt codex_social.md written (sexes, expression x biology, mate choice, competence profile, discovery metrics)

@@ -1,5 +1,6 @@
 """Sequential, reproducible spec-gap acceptance runs (ASCII output)."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,9 @@ def main():
     args = parser.parse_args()
     out = ROOT / 'reports' / ('gaps_' + args.phase)
     out.mkdir(parents=True, exist_ok=True)
+    (out / 'source_sha256.json').write_text(json.dumps({
+        p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted((ROOT / 'thermobox').glob('*.py'))}, indent=2), encoding='ascii')
     # Compile on a separate small world; the measured world starts untouched.
     warm = Sim(WorldConfig(n_agents=32, max_agents=64, width=6, height=6))
     for _ in range(8):
@@ -43,15 +47,22 @@ def main():
         summary = dict(initial=agents, capacity=capacity, seed=seed, ticks=ticks,
                        alive=int(sim.a['alive'].sum()), minimum=minimum,
                        seconds=elapsed, tps=ticks / elapsed, ledger=sim.ledger(),
-                       actions=sim.action_counts.tolist(), latest=sim.metrics.history[-1])
+                       actions=sim.action_counts.tolist(),
+                       folded_primitives=len(sim.chem._folded),
+                       latest=sim.metrics.history[-1])
         summaries[name] = summary
         (out / (name + '.json')).write_text(json.dumps(summary, indent=2), encoding='ascii')
         print('DONE %s tps=%.3f alive=%d minimum=%d' %
               (name, summary['tps'], summary['alive'], minimum), flush=True)
+        if args.phase == 'after' and name == 'scale_20000':
+            assert summary['tps'] >= 5, '20k speed gate failed'
     (out / 'summary.json').write_text(json.dumps(summaries, indent=2), encoding='ascii')
     if args.phase == 'after':
         assert summaries['scale_20000']['tps'] >= 5
         assert all(summaries['seed%d_3000' % s]['alive'] >= 300 for s in (1, 2, 3))
+        for summary in summaries.values():
+            assert abs(summary['ledger']['mass_drift']) < 1e-3
+            assert abs(summary['ledger']['energy_balance_err']) / max(1, summary['ledger']['energy_in']) < 1e-6
 
 
 if __name__ == '__main__':

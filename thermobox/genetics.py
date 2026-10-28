@@ -47,6 +47,8 @@ def vigilance(genome_rows):
     Accepts a single genome or a batch, without adding another heritable byte.
     """
     rows = np.asarray(genome_rows)
+    if rows.ndim == 1:
+        return (int(rows[G_PERCEPT]) + 255 - int(rows[G_RISK])) / 510.0
     return (rows[..., G_PERCEPT].astype(np.float64)
             + 255.0 - rows[..., G_RISK].astype(np.float64)) / 510.0
 

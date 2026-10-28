@@ -49,6 +49,17 @@ def _learn_property_kernel(i, cid, props, feat, genome, l2_w, l2_b, kinds, subje
 
 
 @knowledge.njit(cache=True)
+def _learn_properties_kernel(pairs, lookup, props, feats, genome, l2_w, l2_b,
+                             kinds, subjects, values, confidence, stamps,
+                             sources, hops, ids, tick, rng, energy, health, base_metab):
+    """Keep the scalar observation/RNG order with one dispatcher call per batch."""
+    for row in range(len(pairs)):
+        _learn_property_kernel(pairs[row, 0], pairs[row, 1], props[lookup[row]],
+            feats[lookup[row]], genome, l2_w, l2_b, kinds, subjects, values,
+            confidence, stamps, sources, hops, ids, tick, rng, energy, health, base_metab)
+
+
+@knowledge.njit(cache=True)
 def _spoil_until_death(alive, start, dead, cids, quantities, ages, x, y, width,
                        rates, exergy, waste_cids, waste_qty, stock, atom_counts):
     heat = 0.0
@@ -826,7 +837,21 @@ class Sim:
             self._learn_prop(i, int(cid))
         self._event('invest', i, dict(cid=int(cid), energy_cost=cost))
 
-    def _consume(self, i, d):
+    def _learn_props(self, pairs):
+        """Batch independent harvest sensors without changing observations."""
+        if not pairs:
+            return
+        pairs = np.asarray(pairs, dtype=np.int64)
+        unique, lookup = np.unique(pairs[:, 1], return_inverse=True)
+        props = np.array([self._properties.properties(int(c)) for c in unique])
+        feats = np.array([self.chem._features[int(c)] for c in unique])
+        a = self.a
+        _learn_properties_kernel(pairs, lookup, props, feats, a['genome'],
+            a['l2_w'], a['l2_b'], a['m_kind'], a['m_subj'], a['m_val'],
+            a['m_conf'], a['m_stamp'], a['m_src'], a['m_hops'], a['id'],
+            self.tick, self.rng, a['energy'], a['health'], self.cfg.base_metab)
+
+    def _consume(self, i, d, *, learn=True):
         cid = d.get("cid", self.food_cid)
         qty = float(d.get("qty", 8))
         if (not isinstance(cid, (int, np.integer)) or not 0 <= cid < self.chem.n_compounds
@@ -853,7 +878,9 @@ class Sim:
         for elem, count in self._consumed_atoms[cid]:
             self._emit(self._cell(i), int(elem), q * int(count))
             self.a["sat"][i, elem] += q * count
-        self._learn_prop(i, cid)
+        if learn:
+            self._learn_prop(i, cid)
+        return int(cid)
 
     def _die(self, i, cause):
         a = self.a
@@ -878,12 +905,14 @@ class Sim:
 
     def _knowledge(self, idx, occupants):
         a = self.a
-        offsets = np.zeros(self.eco.n_cells + 1, dtype=np.int64)
-        grouped = []
-        for cell in range(self.eco.n_cells):
-            grouped.extend(j for j in occupants.get(cell, ()) if a['alive'][j])
-            offsets[cell + 1] = len(grouped)
-        members = np.asarray(grouped, dtype=np.int64)
+        # Keep the same cell/member order, filtering deaths with one array read.
+        occupied = sorted(occupants)
+        groups = [occupants[cell] for cell in occupied]
+        members = np.asarray([j for group in groups for j in group], dtype=np.int64)
+        live = a['alive'][members]
+        cells = np.repeat(np.asarray(occupied, dtype=np.int64), [len(g) for g in groups])[live]
+        members = members[live]
+        offsets = np.r_[0, np.cumsum(np.bincount(cells, minlength=self.eco.n_cells))]
         start = 0
         while start < len(idx):
             start, i, repository, compress, sender, count = _knowledge_chunk(idx, start,
@@ -1033,6 +1062,7 @@ class Sim:
         locations = a['y'][alive].astype(np.int32) * self.cfg.width + a['x'][alive]
         for i, cell in zip(alive.tolist(), locations.tolist()):
             occupants.setdefault(cell, []).append(i)
+        harvest_observations = []
         for i, d in actions.items():
             if d["act"] != A_HARVEST:
                 continue
@@ -1063,9 +1093,10 @@ class Sim:
                 continue
             self._put(i, cid, q)
             if q:
-                self._learn_prop(i, cid)
+                harvest_observations.append((i, cid))
                 if kind == 'waste':
                     self._event('recover', i, dict(cid=cid, qty=q))
+        self._learn_props(harvest_observations)
         for i, d in actions.items():
             if d["act"] in (A_REACT, A_EXPLORE):
                 self._reaction(i, d)
@@ -1097,15 +1128,22 @@ class Sim:
             for k, dead in ((i, result["att_dead"]), (j, result["vic_dead"])):
                 if dead:
                     self._die(k, "violence")
+        consumption_observations = []
         for i, d in actions.items():
             if not a["alive"][i]:
                 continue
             if d["act"] == A_CONSUME:
-                self._consume(i, d)
+                cid = self._consume(i, d, learn=False)
+                if cid is not None:
+                    consumption_observations.append((i, cid))
             elif d['act'] == A_INVEST:
+                # Study draws from the same RNG: flush meals before its trials.
+                self._learn_props(consumption_observations)
+                consumption_observations = []
                 self._invest(i, d)
             elif d["act"] in (A_REST, A_STORE):
                 a["health"][i] = min(1, float(a["health"][i]) + 0.003)
+        self._learn_props(consumption_observations)
         alive = np.flatnonzero(a["alive"])
         if alive.size:
             genome = a["genome"][alive].astype(np.float64) / 255
