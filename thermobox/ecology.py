@@ -237,7 +237,14 @@ class Ecology:
         # recolonize a stripped patch using mineral matter, never free food.
         exergy = self.chem.exergy_value(int(self.bio_cids[0]))
         if exergy > 0:
-            growth = np.minimum(growth, self.sunlight / exergy)
+            # Finite conversion efficiency and local toxic load limit carrying
+            # capacity through food flux, independently of the agent slot cap.
+            load = np.zeros(self.n_cells)
+            for cid in np.unique(self.waste_cid):
+                if cid >= 0:
+                    load += (np.where(self.waste_cid == cid, self.waste_qty, 0).sum(axis=1)
+                             * self.chem.properties(int(cid))[P_TOXICITY])
+            growth = np.minimum(growth, 0.32 * self.sunlight / exergy / (1 + 0.025 * load))
         growth = np.maximum(-p, np.minimum(growth, nutrient / 2))
         p += growth
         nutrient -= 2 * growth
@@ -296,6 +303,19 @@ class Ecology:
     def step(self, tick):
         """Advance one tick; tick is a caller label, not a random seed."""
         self._regrow()
+        # Hydrolysis/weathering returns each compound's actual atoms to stock.
+        # The Sim's ecology exergy difference accounts for the released heat.
+        # Compute each loss from its actual float32 before/after difference.
+        for cid in np.unique(self.waste_cid):
+            if cid < self.n_elements:
+                continue
+            mask = self.waste_cid == cid
+            before_qty = np.where(mask, self.waste_qty, 0).astype(np.float64)
+            stability = max(0, float(self.chem.properties(int(cid))[P_STABILITY]))
+            self.waste_qty[mask] *= np.exp(-0.0002 - 0.0004 / (0.1 + stability))
+            lost = (before_qty - np.where(mask, self.waste_qty, 0)).sum(axis=1)
+            counts = np.bincount(self.chem.graph(int(cid))[0], minlength=self.n_elements)
+            self.stock += (lost[:, None] * counts).astype(np.float32)
         # Mineral waste is available to roots again after weathering. Without
         # this transfer, food atoms accumulate in an inaccessible waste pool.
         for elem in range(self.n_elements):

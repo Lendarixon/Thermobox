@@ -10,3 +10,5 @@
 01:47 | codex | sim.py+headless | started; wave1b 4 modules OK (135 tests)
 02:25 | codex | balance + ui | started; sim done (147 tests; extinct in smoke, 13 tps)
 03:03 | codex | perf | started; balance accepted (158 tests)
+03:55 | codex | perf accepted (166 tests, 5.9tps@20k); emerge worker started
+04:20 | codex | emerge | LIMIT HIT (resets 06:13); partial edits in tree

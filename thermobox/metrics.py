@@ -84,6 +84,9 @@ class Metrics:
         cid, tick = int(cid), int(tick)
         self._created[cid] = min(tick, self._created.get(cid, tick))
 
+    def _assembly_max(self, chem):
+        return max((chem.assembly_index(c) for c in range(chem.n_compounds)), default=0)
+
     def note_adoption(self, cid, agent_id, tick):
         cid, agent_id, tick = int(cid), int(agent_id), int(tick)
         records = self._adoptions.setdefault(cid, {})
@@ -162,7 +165,7 @@ class Metrics:
             mass_drift=float(mass - m0 - (mi - mo - mf0)), energy_total=energy,
             energy_balance_err=float(energy - e0 - (ei - eo - ef0)),
             n_compounds=int(chem.n_compounds),
-            assembly_max=max((chem.assembly_index(c) for c in range(chem.n_compounds)), default=0),
+            assembly_max=self._assembly_max(chem),
             new_classes_window=sum((self._last_tick is None or t > self._last_tick) and t <= tick
                                    for t in self._created.values()),
             gini_energy=_gini(a["energy"][alive]), price_cv_cells=cv,
@@ -189,3 +192,189 @@ class Metrics:
             lines += ["| Metric | Latest value |", "| --- | ---: |"]
             lines += ["| " + key + " | " + str(self.history[-1][key]) + " |" for key in METRIC_KEYS]
         Path(path).write_text("\n".join(lines) + "\n", encoding="ascii")
+
+
+def property_belief_metrics(a, alive, chem, tick):
+    """Audit current held/remembered goods, never the whole chemical catalogue.
+
+    All ten L2 properties are scored once per (agent, good). A remembered
+    K_PROP replaces its property's prediction in proportion to lazy confidence,
+    exactly as in the Sim decider. Normalized absolute error is clipped at one;
+    scale is max(1, abs(truth)). The random baseline is the *expected* error
+    of uniform [0,1] for bounded properties and [0,2*scale] for energy, using
+    deterministic midpoint quadrature (no simulation RNG draws).
+    """
+    result = dict(belief_accuracy=0.0, belief_error=0.0,
+                  belief_accuracy_confidence=0.0, belief_random_error=0.0,
+                  belief_l2_accuracy=0.0, belief_kprop_accuracy=0.0,
+                  belief_samples=0, belief_kprop_samples=0)
+    alive = np.asarray(alive, dtype=np.intp)
+    cids, qty = a['inv_cid'][alive], a['inv_qty'][alive]
+    rr, ss = np.nonzero((cids >= 0) & (qty > 0))
+    mk, ms = a['m_kind'][alive], a['m_subj'][alive]
+    valid = ((mk == K_PROP) & (ms >= 0) & (ms < chem.n_compounds)
+             & (a['m_stamp'][alive] <= tick) & (a['m_conf'][alive] > 0))
+    mr, mt = np.nonzero(valid)
+    pairs = np.unique(np.concatenate((np.column_stack((alive[rr], cids[rr, ss])),
+                                     np.column_stack((alive[mr], ms[mr, mt])))), axis=0)
+    if not len(pairs):
+        return result
+    ii, cc = pairs[:, 0], pairs[:, 1]
+    goods, inverse = np.unique(cc, return_inverse=True)
+    truth = np.array([chem.properties(int(c)) for c in goods], dtype=float)[inverse]
+    feat = np.array([chem.features(int(c)) for c in goods])[inverse]
+    pred = np.einsum('npi,ni->np', a['l2_w'][ii], feat) + a['l2_b'][ii]
+    scale = np.maximum(1.0, np.abs(truth))
+    score = lambda x: 1 - np.minimum(1, np.abs(x - truth) / scale)
+    result['belief_l2_accuracy'] = float(score(pred).mean())
+    weights = np.full(pred.shape, 0.1)
+    # Bounded 32-slot scan, vectorized over the evaluation corpus.
+    strongest = np.zeros(pred.shape)
+    observed = np.zeros(pred.shape)
+    for slot in range(MEM_SLOTS):
+        prop = a['m_val'][ii, slot, 0]
+        good = ((a['m_kind'][ii, slot] == K_PROP) & (a['m_subj'][ii, slot] == cc)
+                & (prop >= 0) & (prop < PROP_DIM) & (prop == np.floor(prop))
+                & (a['m_stamp'][ii, slot] <= tick))
+        rows = np.flatnonzero(good)
+        pp = prop[rows].astype(int)
+        confidence = a['m_conf'][ii[rows], slot] * np.exp(
+            -knowledge.DEFAULT_DECAY * np.maximum(0, tick - a['m_stamp'][ii[rows], slot]))
+        better = confidence > strongest[rows, pp]
+        rows, pp, confidence = rows[better], pp[better], confidence[better]
+        strongest[rows, pp] = confidence
+        observed[rows, pp] = a['m_val'][ii[rows], slot, 1]
+    direct = strongest > 0
+    result['belief_kprop_samples'] = int(direct.sum())
+    if direct.any():
+        result['belief_kprop_accuracy'] = float(score(observed)[direct].mean())
+    pred = (1 - strongest) * pred + strongest * observed
+    weights = np.maximum(weights, strongest)
+    accuracy = score(pred)
+    result['belief_accuracy'] = float(accuracy.mean())
+    result['belief_error'] = 1 - result['belief_accuracy']
+    result['belief_accuracy_confidence'] = float(np.average(accuracy, weights=weights))
+    upper = np.ones_like(truth)
+    upper[:, P_ENERGY_YIELD] = 2 * scale[:, P_ENERGY_YIELD]
+    error = np.zeros_like(truth)
+    for k in range(64):
+        error += np.minimum(1, np.abs(upper * ((k + .5) / 64) - truth) / scale) / 64
+    result['belief_random_error'] = float(error.mean())
+    result['belief_samples'] = int(truth.size)
+    return result
+
+
+class ExchangeAudit:
+    """Passive provenance and pair counters; never decides or transfers goods.
+
+    Traded receipts are debited first on use/loss/resale (a declared fungible
+    attribution convention). Resale means received in an earlier trade, then
+    given in another trade, before consumption/reaction/loss. Same-tick resale
+    is excluded. Pair proxies count ordinary barter legs, not proven tribute.
+    """
+    def __init__(self):
+        self.receipts = {}
+        self.resales = {}
+        self.received = {}
+        self.resale_window = []
+        self.seize_pairs = {}
+        self.after_seize = {}
+        self.seizures = self.successes = self.nonlethal = self.transfers = 0
+
+    def discard(self, agent, cid, qty):
+        key = (int(agent), int(cid))
+        if key in self.receipts:
+            amount, tick = self.receipts[key]
+            remaining = max(0.0, amount - qty)
+            if remaining > 1e-9:
+                self.receipts[key] = (remaining, tick)
+            else:
+                del self.receipts[key]
+
+    def death(self, agent):
+        for key in [k for k in self.receipts if k[0] == agent]:
+            del self.receipts[key]
+
+    def seize(self, tick, attacker, victim, loot, nonlethal=True, success=False):
+        pair = (int(attacker), int(victim))
+        count, _ = self.seize_pairs.get(pair, (0, tick))
+        self.seize_pairs[pair] = (count + 1, tick)
+        self.seizures += 1
+        self.successes += int(success)
+        self.nonlethal += int(nonlethal)
+        for cid, qty in loot.items():
+            self.discard(victim, cid, qty)
+
+    def trade(self, trade):
+        tick, _, aa, bb, cc, qq, dd, rr = trade
+        # Settle outgoing provenance before recording either receipt.
+        for agent, cid, qty in ((aa, cc, qq), (bb, dd, rr)):
+            amount, received = self.receipts.get((int(agent), int(cid)), (0, tick))
+            sold = min(amount, qty) if received < tick else 0.0
+            if sold > 0:
+                self.resales[int(cid)] = self.resales.get(int(cid), 0) + sold
+                self.resale_window.append((int(tick), int(cid), float(sold)))
+            self.discard(agent, cid, qty)
+        for sender, receiver, cid, qty in ((aa, bb, cc, qq), (bb, aa, dd, rr)):
+            key = (int(receiver), int(cid))
+            amount, _ = self.receipts.get(key, (0, tick))
+            # Latest receipt timestamp is conservative about same-tick churn.
+            self.receipts[key] = (amount + float(qty), int(tick))
+            self.received[int(cid)] = self.received.get(int(cid), 0) + float(qty)
+            pair = (int(receiver), int(sender))  # previous attacker, now donor's recipient
+            if pair in self.seize_pairs and 0 < tick - self.seize_pairs[pair][1] <= 256:
+                self.after_seize[pair] = self.after_seize.get(pair, 0) + 1
+                self.transfers += 1
+
+    def reconcile(self, a, rates=None):
+        # Spoilage is proportional to traced receipts; all other withdrawals
+        # call discard explicitly. Reconciliation also clears dead/reused ids.
+        if not self.receipts:
+            return
+        alive = np.flatnonzero(a['alive'])
+        index = dict(zip(a['id'][alive].tolist(), alive.tolist()))
+        for key, (amount, tick) in list(self.receipts.items()):
+            agent, cid = key
+            i = index.get(agent)
+            available = 0 if i is None else float(a['inv_qty'][i, a['inv_cid'][i] == cid].sum())
+            remaining = min(available, amount * (rates[cid] if rates is not None else 1))
+            if remaining > 1e-9:
+                self.receipts[key] = (remaining, tick)
+            else:
+                del self.receipts[key]
+
+    def snapshot(self, tick, window=256):
+        self.resale_window = [r for r in self.resale_window if r[0] > tick - window]
+        volumes = {}
+        for _, cid, qty in self.resale_window:
+            volumes[cid] = volumes.get(cid, 0) + qty
+        leader = max(volumes, key=lambda c: (volumes[c], -c)) if volumes else -1
+        total = sum(volumes.values())
+        return dict(most_traded_share=volumes.get(leader, 0) / total if total else 0.0,
+                    marketable_good_cid=leader, retraded_volume=total,
+                    marketable_good_retrade_rate=self.resales.get(leader, 0) / max(1e-12, self.received.get(leader, 0)),
+                    repeat_seize_pairs=sum(count > 1 for count, _ in self.seize_pairs.values()),
+                    transfer_without_force=self.transfers,
+                    repeat_transfer_pairs=sum(count > 1 for count in self.after_seize.values()),
+                    seizures=self.seizures, successful_seizures=self.successes,
+                    nonlethal_seizures=self.nonlethal)
+
+
+class EmergenceMetrics(Metrics):
+    """Sim's extended audit; standalone legacy Metrics contract is preserved."""
+    def _assembly_max(self, chem):
+        return max((chem.assembly_index(c) for c in self._created), default=0)
+
+    def to_csv(self, path):
+        keys = list(self.history[-1]) if self.history else METRIC_KEYS
+        with Path(path).open('w', encoding='ascii', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=keys)
+            writer.writeheader()
+            writer.writerows(self.history)
+
+    def report_md(self, path):
+        lines = ['# Thermobox metrics', '', 'Snapshots: ' + str(len(self.history)), '',
+                 '| Metric | Latest value |', '| --- | ---: |']
+        if self.history:
+            lines += ['| %s | %s |' % item for item in self.history[-1].items()]
+        Path(path).write_text('\n'.join(lines) + '\n', encoding='ascii')

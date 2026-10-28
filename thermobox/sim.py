@@ -15,7 +15,34 @@ from . import inventory as inv, genetics, knowledge, violence
 from .chem import Chem
 from .ecology import Ecology, _store_kernel
 from .market import Market
-from .metrics import Metrics
+from .metrics import Metrics, EmergenceMetrics, ExchangeAudit, property_belief_metrics
+
+
+@knowledge.njit(cache=True)
+def _learn_property_kernel(i, cid, props, feat, genome, l2_w, l2_b, kinds, subjects,
+                           values, confidence, stamps, sources, hops, ids, tick, rng):
+    """Two noisy sensor heads, bounded writes and SGD without Python arrays."""
+    attention = .45 + .4 * float(genome[i, G_MEMCAP]) / 255
+    learn = .2 + 1.8 * float(genome[i, G_LEARN]) / 255
+    norm = 0.0
+    for k in range(8):
+        norm += float(feat[k]) * float(feat[k])
+    lr = np.float32(.08 * learn / (1 + norm))
+    other = int(rng.integers(1, PROP_DIM))
+    for head in range(2):
+        prop = P_ENERGY_YIELD if head == 0 else other
+        observed = float(props[prop]) + rng.normal(0, .08 + .2 * (1 - attention)) * max(.1, abs(float(props[prop])))
+        predicted = float(l2_b[i, prop])
+        for k in range(8):
+            predicted += float(l2_w[i, prop, k]) * float(feat[k])
+        step = float(lr) * (observed - predicted)
+        for k in range(8):
+            l2_w[i, prop, k] += step * float(feat[k])
+        l2_b[i, prop] += step
+        value = np.array([float(prop), observed, 0.0], dtype=np.float32)
+        knowledge._write_slot(kinds, subjects, values, confidence, stamps, sources,
+            hops, i, (hash((cid, K_PROP)) % MEM_SETS) * MEM_WAYS, K_PROP, cid,
+            value, attention, tick, ids[i], 0)
 
 
 @knowledge.njit(cache=True)
@@ -147,7 +174,7 @@ class _Properties:
         return getattr(object.__getattribute__(self, "chem"), name)
 
 
-class _SimMetrics(Metrics):
+class _SimMetrics(EmergenceMetrics):
     """Same adoption definition as Metrics, with batched population scans."""
     def _novelty(self, tick, a, alive):
         agent_ids = a['id'][alive]
@@ -187,7 +214,9 @@ class Sim:
         self.decide_period = max(1, int(getattr(cfg, "decide_period", 4)))
         self.metric_every = max(1, int(getattr(cfg, "metric_every", 24)))
         self.rng = np.random.default_rng(cfg.seed)
-        self.chem = Chem(cfg.seed, cfg.n_elements)
+        # Keep the standalone 12-atom default for existing callers. Sim's
+        # graph size is constrained by matter, valence and paid energy flows.
+        self.chem = Chem(cfg.seed, cfg.n_elements, max_atoms=None)
         self.eco = Ecology(cfg, self.chem, self.rng)
         # The ecology's abundance-selected dimer can have ZERO exergy (seed 1).
         # Select edible homodimers and keep its two-atom nutrient stoichiometry.
@@ -226,6 +255,7 @@ class Sim:
         self.a["l2_b"][:n, P_NUTRITION] = 0.5
         self.market = Market(self.chem, knowledge, self.rng, cfg.width)
         self.metrics = _SimMetrics(cfg)
+        self.exchange_audit = ExchangeAudit()
         self.repos = [knowledge.Repo(64, 0.001)
                       for _ in range(((cfg.width + 7) // 8) * ((cfg.height + 7) // 8))]
         self.tick = 0
@@ -348,6 +378,7 @@ class Sim:
             if dead[start - 1]:
                 i = alive[start - 1]
                 self._die(i, 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age')
+        self.exchange_audit.reconcile(a, rates)
 
     def _observe(self, i):
         a = self.a
@@ -407,10 +438,23 @@ class Sim:
             best = weights.argmax(axis=1)
             rows = np.arange(n)
             conf = weights[rows, best]
-            predicted[:, slot] = np.where(conf > 0, np.maximum(0, values[rows, best, 1]), predicted[:, slot])
+            weight = np.maximum(0, conf)
+            predicted[:, slot] = ((1 - weight) * predicted[:, slot]
+                                  + weight * np.maximum(0, values[rows, best, 1]))
         food_value = predicted * np.minimum(qty, 8) * (ids >= self.cfg.n_elements)
         food_slot = food_value.argmax(axis=1)
         food = food_value[np.arange(n), food_slot]
+        # A scarce plant unit can still be worth harvesting when believed
+        # yield is high. Quantity alone formerly undervalued rich-seed food.
+        plant_feat = self.chem.features(self.food_cid)
+        plant_yield = np.maximum(.1, a['l2_w'][idx, P_ENERGY_YIELD] @ plant_feat
+                                  + a['l2_b'][idx, P_ENERGY_YIELD])
+        match = ((kinds == K_PROP) & (subjects == self.food_cid)
+                 & (values[:, :, 0] == P_ENERGY_YIELD))
+        weights = np.where(match, confidence, -1)
+        best = weights.argmax(axis=1)
+        conf = np.maximum(0, weights[np.arange(n), best])
+        plant_yield = (1 - conf) * plant_yield + conf * np.maximum(0, values[np.arange(n), best, 1])
         cells = a["y"][idx].astype(np.int32) * self.cfg.width + a["x"][idx]
         places = (kinds == K_PLACE) & (values[:, :, 0] < 0)
         richness = np.maximum(0, values[:, :, 1]) * confidence
@@ -434,7 +478,7 @@ class Sim:
         u[:, A_CONSUME] = np.where(food > 0.01, 2 * hunger * np.minimum(food, 24) - 0.5, -30)
         # Two-step harvest then consume, valued through an energy-yield prior.
         u[:, A_HARVEST] = np.where(room > 0.1, (0.15 + 2 * hunger)
-                                  * np.minimum(np.minimum(current, room), 8) * discount - 1, -20)
+                                  * np.minimum(np.minimum(current, room), 8) * plant_yield * discount - 1, -20)
         # With a food reserve, raw materials have experimental option value.
         u[:, A_HARVEST] = np.maximum(u[:, A_HARVEST], np.where(
             (energy > 75 * self.cfg.base_metab) & (room > 3), 1 + genes[:, G_LEARN], -20))
@@ -467,23 +511,49 @@ class Sim:
         rows = np.flatnonzero(episodes.any(axis=1))
         remembered_acts = values[rows, learned[rows], 0].astype(int)
         u[rows, remembered_acts] += 0.4 * genes[rows, G_LEARN] * confidence[rows, learned[rows]]
-        # Only visible cell-mates enter combat estimates; hidden cargo does not.
+        # One sampled cell-mate, with a noisy silhouette of cargo quantity.
+        # No victim property truth/precise cargo or energy enters valuation.
+        # Every temperament can consider force; aggression changes preferences,
+        # rather than preventing generation of an otherwise profitable option.
         victims = np.full(n, -1, dtype=np.int32)
-        aggressive = np.flatnonzero((genes[:, G_AGGR] > 0.5) & (self.rng.random(n) < 0.08))
-        if aggressive.size:
-            neighbors = {}
-            present = np.flatnonzero(a['alive'])
-            locations = a['y'][present].astype(np.int32) * self.cfg.width + a['x'][present]
-            for j, cell in zip(present.tolist(), locations.tolist()):
-                neighbors.setdefault(cell, []).append(j)
-            for row in aggressive:
-                i = int(idx[row])
-                others = [j for j in neighbors.get(int(cells[row]), ()) if j != i]
-                if others:
-                    j = others[int(self.rng.integers(len(others)))]
-                    victims[row] = j
-                    gain = violence.expected_gain(a, i, j, self._properties)
-                    u[row, A_SEIZE] = gain * (1 + hunger[row]) + genes[row, G_AGGR] - danger[row]
+        loot_reports = np.zeros(n)
+        present = np.flatnonzero(a['alive'])
+        locations = a['y'][present].astype(np.int32) * self.cfg.width + a['x'][present]
+        order = np.argsort(locations, kind='stable')
+        members = present[order]
+        counts = np.bincount(locations, minlength=self.eco.n_cells)
+        offsets = np.r_[0, np.cumsum(counts)]
+        ranks = np.empty(len(a['alive']), dtype=int)
+        ranks[members] = np.arange(len(members))
+        available = counts[cells] - 1
+        rows = np.flatnonzero(available > 0)
+        if rows.size:
+            picks = offsets[cells[rows]] + (self.rng.random(len(rows)) * available[rows]).astype(int)
+            picks += picks >= ranks[idx[rows]]
+            jj = members[picks]
+            victims[rows] = jj
+            # Four-unit visual bins plus lognormal noise are observations,
+            # not a read of hidden compound identities or their true worth.
+            silhouette = 4 * np.ceil(a['inv_qty'][jj].sum(axis=1) / 4)
+            silhouette *= self.rng.lognormal(-.5 * .45**2, .45, len(rows))
+            # Empty-handed agents still have L2 priors about a possible meal.
+            own_value = np.maximum(0.5, np.max(predicted[rows], axis=1))
+            estimated_value = silhouette * own_value
+            loot_reports[rows] = estimated_value
+            strength = 0.5 + 1.5 * genes[rows, G_STRENGTH]
+            rough_guard = 1.3 * (0.5 + 1.5 * np.round(a['genome'][jj, G_STRENGTH] / 255 * 4) / 4
+                                  + .25 * (a['last_action'][jj] == A_STORE))
+            # Estimate own gear from L2, which can itself be mistaken.
+            power_est = np.maximum(0, np.einsum('ni,nsi->ns',
+                a['l2_w'][idx[rows], P_POWER], features[rows]) + a['l2_b'][idx[rows], P_POWER, None])
+            power = strength * (1 + np.max(power_est * (qty[rows] > 0), axis=1))
+            probability = 1 / (1 + np.exp((rough_guard - power) / np.maximum(.5, .5 * (rough_guard + power))))
+            loot = np.minimum(room[rows], .4 * silhouette) * own_value
+            injury_cost = (1 - probability) * (2 + 4 * (1 - genes[rows, G_RISK]))
+            injury_cost += .008 * energy[rows]  # expected loss of own free store on fatal combat
+            gain = 2 * (.3 + hunger[rows]) * probability * loot * discount[rows] - .7 - injury_cost
+            gain -= (1 - a['health'][idx[rows]]) * 8 + danger[rows]
+            u[rows, A_SEIZE] = np.where(room[rows] > .1, gain + genes[rows, G_AGGR], -30)
         # Gumbel-max samples softmax without exponentiating large hunger values.
         noise = self.rng.gumbel(size=u.shape) * (0.35 + 0.4 * genes[:, G_RISK, None])
         acts = np.argmax(u + noise, axis=1)
@@ -513,6 +583,8 @@ class Sim:
                     d["qty"] = max(0.01, min(8, estimate * 0.9))
             elif act == A_SEIZE and victims[row] >= 0:
                 d["target_id"] = int(a["id"][victims[row]])
+                knowledge.mem_write(a, int(i), K_PRICE, d['target_id'], (loot_reports[row], 0, 0),
+                                    .55, self.tick, src=int(a['id'][i]))
             actions[int(i)] = d
         self.decisions_total += n
         self.decision_seconds += time.perf_counter() - started
@@ -529,29 +601,41 @@ class Sim:
             if not isinstance(selected, (int, np.integer)) or not 0 <= selected < len(self.reactions):
                 return
             rxn = self.reactions[selected]
-        elif explore:
-            rxn = self.chem.explore_random(sorted(cargo), self.rng)
         else:
             candidates = self.chem.candidate_reactions(sorted(cargo), self.rng)
-            candidates = [r for r in candidates if all(cargo.get(c, 0) >= q for c, q in r.consumes.items())]
-            rxn = min(candidates, key=lambda r: r.dG, default=None)
+            candidates = [r for r in candidates if all(cargo.get(c, 0) > .05 for c in r.consumes)]
+            # Structural features and L2 predictions are available; reaction
+            # truth/dG is not available to the planning agent. Exploration has
+            # a structural joining bonus, paid for with actual energy below.
+            goods = sorted({c for r in candidates for side in (r.consumes, r.produces) for c in side})
+            features = np.array([self.chem.features(c) for c in goods])
+            predicted = (np.maximum(0, features @ a['l2_w'][i, P_ENERGY_YIELD] + a['l2_b'][i, P_ENERGY_YIELD])
+                         if goods else np.empty(0))
+            estimates = dict(zip(goods, predicted.tolist()))
+            def utility(r):
+                def estimate(side):
+                    return sum(estimates[c] * q for c, q in side.items())
+                complexity = max(len(self.chem.graph(c)[0]) for c in r.produces)
+                return estimate(r.produces) - estimate(r.consumes) + (0.4 if explore else 0.05) * complexity
+            rxn = max(candidates, key=lambda r: utility(r) + self.rng.gumbel() * .5, default=None)
         if rxn is None:
             return
         self.reactions.append(rxn)
         rid = len(self.reactions) - 1
-        knowledge.mem_write(a, i, K_RECIPE, next(iter(rxn.produces)), (rid, rxn.dG, 0),
-                            0.8, self.tick)
         if explore:
             self._pay(i, 0.5 * self.cfg.base_metab)
             self._learn_prop(i, next(iter(cargo)))
+        extent = min(1.0, min(cargo.get(c, 0) / q for c, q in rxn.consumes.items()))
+        if extent <= .05:
+            return
         delta = (self._chemical_energy_local(rxn.produces)
-                 - self._chemical_energy_local(rxn.consumes))
+                 - self._chemical_energy_local(rxn.consumes)) * extent
         # Cover product exergy as well as the module's activation requirement.
         # This adapter prevents its formation-sign convention creating free fuel.
-        energy = max(rxn.barrier, rxn.dG, delta, 0) + (0.5 if explore else 0)
+        energy = max(rxn.barrier * extent, rxn.dG * extent, delta, 0) + (0.5 if explore else 0)
         if float(a["energy"][i]) < energy:
             return
-        result = self.chem.react(cargo, rxn, energy, catalyst=None)
+        result = self.chem.react({c: q / extent for c, q in cargo.items()}, rxn, energy / extent, catalyst=None)
         if not result.ok:
             return
         # Only consumption charges the free store. Reaction release is heat;
@@ -559,10 +643,14 @@ class Sim:
         before = float(a["energy"][i])
         a["energy"][i] = max(0, float(a["energy"][i]) - energy)
         for cid, qty in result.consumed.items():
-            inv.remove(a, i, cid, qty)
+            removed = inv.remove(a, i, cid, qty * extent)
+            self.exchange_audit.discard(int(a['id'][i]), cid, removed)
         for cid, qty in result.produced.items():
-            self._put(i, cid, qty)
+            self._put(i, cid, qty * extent)
             self._learn_prop(i, cid)
+        noisy_dg = rxn.dG + self.rng.normal(0, .15 * max(1, abs(rxn.dG)))
+        knowledge.mem_write(a, i, K_RECIPE, next(iter(rxn.produces)), (rid, noisy_dg, 0),
+                            .65, self.tick)
         # The module's formation/exergy signs differ. Account the actual
         # exergy change rather than double-crediting result.released.
         self.energy_heat += before - float(a["energy"][i]) - delta
@@ -574,16 +662,13 @@ class Sim:
     def _learn_prop(self, i, cid):
         props = self._properties.properties(cid)
         feat = self.chem.features(cid)
-        learn = genetics.trait(self.a["genome"][i], G_LEARN)
-        lr = 0.08 * learn / (1 + float(np.dot(feat, feat)))
-        # Internal observations are finite, fully observed chemistry vectors;
-        # retain the same float32 SGD without revalidating a full mask.
-        predicted = self.a['l2_w'][i] @ feat + self.a['l2_b'][i]
-        step = np.float32(lr) * (props - predicted)
-        self.a['l2_w'][i] += np.outer(step, feat)
-        self.a['l2_b'][i] += step
-        knowledge.mem_write(self.a, i, K_PROP, cid, (P_ENERGY_YIELD, props[P_ENERGY_YIELD], 0),
-                            1, self.tick)
+        # A food trial estimates yield and one other property. Attention limits
+        # precision; even full attention has sensor error. Never train L2 on
+        # the unobserved truth vector (the former oracle leak).
+        a = self.a
+        _learn_property_kernel(int(i), int(cid), props, feat, a['genome'], a['l2_w'], a['l2_b'],
+            a['m_kind'], a['m_subj'], a['m_val'], a['m_conf'], a['m_stamp'], a['m_src'],
+            a['m_hops'], a['id'], self.tick, self.rng)
 
     def _consume(self, i, d):
         cid = d.get("cid", self.food_cid)
@@ -594,6 +679,7 @@ class Sim:
         q = inv.remove(self.a, i, cid, qty)
         if q <= 0:
             return
+        self.exchange_audit.discard(int(self.a['id'][i]), cid, q)
         available = self.chem.exergy_value(cid) * q
         # Saturation caps assimilation at unity; the rest is waste heat.
         efficiency = min(0.95, 0.8 * genetics.trait(self.a["genome"][i], G_ASSIM))
@@ -612,6 +698,7 @@ class Sim:
 
     def _die(self, i, cause):
         a = self.a
+        self.exchange_audit.death(int(a['id'][i]))
         if a["is_player"][i]:
             self._player_dead = (int(a["id"][i]), int(a["x"][i]), int(a["y"][i]),
                                  genetics.trait(a["genome"][i], G_PERCEPT))
@@ -809,6 +896,8 @@ class Sim:
             trades = self._clear_market(members)
             self.trades_window.extend(trades)
             self.trades_total += len(trades)
+            for trade in trades:
+                self.exchange_audit.trade(trade)
         for i, d in actions.items():
             if not a["alive"][i] or d["act"] != A_SEIZE:
                 continue
@@ -819,6 +908,8 @@ class Sim:
                 continue
             j = victims[0]
             result = violence.seize(a, i, j, self.tick, self.rng, self._properties, knowledge, self.cfg)
+            self.exchange_audit.seize(self.tick, int(a['id'][i]), int(a['id'][j]), result['loot'],
+                nonlethal=not (result['att_dead'] or result['vic_dead']), success=result['outcome'] == 'success')
             self.energy_heat += result["energy_cost"]
             for cid, qty in result["drop"].items():
                 self._emit(self._cell(i), cid, qty)
@@ -848,7 +939,9 @@ class Sim:
             toxins = np.divide((toxicity[np.maximum(0, waste)] * amounts).sum(axis=1), totals,
                                out=np.zeros_like(totals), where=totals > 0)
             exposure = toxins[cells] * (1 - genome[:, G_TOXRES])
-            cost = self.cfg.base_metab * (0.7 + 0.6 * genome[:, G_METAB]) + genetics.gene_cost(a["genome"][alive]) + 0.1 * exposure
+            cost = (self.cfg.base_metab * (0.7 + 0.6 * genome[:, G_METAB])
+                    + genetics.gene_cost(a["genome"][alive]) + 0.1 * exposure
+                    + .002 * np.maximum(0, a['energy'][alive] - 80 * self.cfg.base_metab))
             before = a["energy"][alive].copy()
             a["energy"][alive] = np.maximum(0, before - cost)
             self.energy_heat += float(np.sum(before.astype(np.float64) - a["energy"][alive]))
@@ -866,11 +959,11 @@ class Sim:
         free = iter(np.flatnonzero(~a["alive"] & ~a["is_player"]))
         room = max(0, self.active_limit - len(alive))
         fertile = alive[(a["energy"][alive] > 75 * self.cfg.base_metab)
-                         & (a["age_ticks"][alive] >= self.decide_period)]
+                         & (a["age_ticks"][alive] >= 4 * self.cfg.ticks_per_day)]
         for i in fertile:
             if room <= 0:
                 break
-            if self.rng.random() >= 0.012 * genetics.trait(a["genome"][i], G_FECUND):
+            if self.rng.random() >= 0.003 * genetics.trait(a["genome"][i], G_FECUND):
                 continue
             child = int(next(free))
             mates = [j for j in occupants.get(self._cell(i), ()) if j != i and a["alive"][j]]
@@ -914,6 +1007,19 @@ class Sim:
         ledger = self.ledger()
         row["energy_total"] = ledger["energy_stored"]
         row["energy_balance_err"] = ledger["energy_balance_err"]
+        row['energy_agent'] = float(self.a['energy'].sum(dtype=np.float64))
+        row['energy_biomass'] = float(np.sum(self.eco.bio.astype(np.float64) * np.array(
+            [self.chem.exergy_value(int(c)) for c in self.eco.bio_cids])))
+        row['energy_inventory_waste'] = row['energy_total'] - row['energy_agent'] - row['energy_biomass']
+        row['interned_compounds'] = self.chem.n_compounds
+        row['n_compounds'] = len(self.metrics._created)
+        row['assembly_max'] = max((self.chem.assembly_index(c) for c in self.metrics._created), default=0)
+        row['new_classes_window'] = sum(self.tick - 256 < t <= self.tick for t in self.metrics._created.values())
+        row['trade_volume_share'] = row['most_traded_share']
+        row.update(property_belief_metrics(self.a, np.flatnonzero(self.a['alive']), self.chem, self.tick))
+        row.update(self.exchange_audit.snapshot(self.tick))
+        row['deaths_cumulative'] = self.deaths
+        row['deaths_violence_cumulative_frac'] = self.violent_deaths / max(1, self.deaths)
         self.metrics.history[-1].update(row)
         self._window_births = self._window_deaths = self._window_violent = 0
         self.trades_window.clear()
@@ -1070,6 +1176,12 @@ class Sim:
         obj.market = Market(obj.chem, knowledge, obj.rng, obj.cfg.width)
         obj.market.__dict__.update(obj.__dict__.pop("_market_state"))
         obj._properties = _Properties(obj.chem)
+        if not hasattr(obj, 'exchange_audit'):
+            # Old checkpoints have no receipt provenance. Start an explicitly
+            # empty audit; never infer historical trades from current cargo.
+            obj.exchange_audit = ExchangeAudit()
+        if not hasattr(obj.chem, 'max_atoms'):
+            obj.chem.max_atoms = None
         obj._budget_elapsed = 0.0
         obj._budget_ticks = 0
         return obj

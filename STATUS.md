@@ -6,3 +6,4 @@
 02:25 balance (sim tuning) + ui (play.py) codex running
 03:03 perf codex running; balance+ui committed; independent headless seed2 3000t running (reports/run_seed2)
 03:31 seed2 independent check OK (alive 1997, drift -7e-7, 1154 compounds); issues noted in HANDOFF
+03:55 emerge worker running

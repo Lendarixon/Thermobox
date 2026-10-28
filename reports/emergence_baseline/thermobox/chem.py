@@ -1,0 +1,471 @@
+"""Deterministic graph chemistry with a trainable smooth property model."""
+from __future__ import annotations
+
+from collections import Counter
+from hashlib import blake2b
+from numbers import Integral
+
+import numpy as np
+
+from .contracts import *
+from . import inventory as inv
+
+
+class Chem(ChemAPI):
+    def __init__(self, seed: int, n_elements: int):
+        if not isinstance(n_elements, Integral) or not MIN_ELEMENTS <= n_elements <= MAX_ELEMENTS:
+            raise ValueError("n_elements must be in 8..16")
+        self.n_elements = int(n_elements)
+        rng = np.random.default_rng(seed)
+        self.elem_mass = rng.integers(1, 31, n_elements).astype(np.float32)
+        self.elem_valence = rng.integers(1, 5, n_elements).astype(np.int8)
+        self.elem_eneg = rng.uniform(0.5, 4.0, n_elements).astype(np.float32)
+        self.elem_rarity = rng.uniform(0.05, 1.0, n_elements).astype(np.float32)
+        self.prop_params = {
+            "W1": rng.normal(0, 0.6, (8, 16)).astype(np.float32),
+            "b1": np.zeros(16, dtype=np.float32),
+            "W2": rng.normal(0, 0.5, (16, PROP_DIM)).astype(np.float32),
+            "b2": np.zeros(PROP_DIM, dtype=np.float32),
+        }
+        self._graphs, self._masses, self._energies, self._features = [], [], [], []
+        self._interned = {}
+        self._input_cache = {}
+        self._assembly = {}
+        for e in range(n_elements):
+            self.intern((e,), ())
+
+    @property
+    def n_compounds(self):
+        return len(self._graphs)
+
+    def _cid(self, cid):
+        if not isinstance(cid, Integral) or not 0 <= cid < self.n_compounds:
+            raise ValueError("unknown compound id")
+        return int(cid)
+
+    def _validate(self, atoms, bonds):
+        atoms = tuple(atoms)
+        if not 1 <= len(atoms) <= MAX_ATOMS:
+            raise ValueError("invalid atom count")
+        if any(not isinstance(e, Integral) or not 0 <= e < self.n_elements for e in atoms):
+            raise ValueError("unknown element")
+        atoms = tuple(map(int, atoms))
+        adj = np.zeros((len(atoms), len(atoms)), dtype=np.int8)
+        for bond in bonds:
+            if len(bond) != 3 or any(not isinstance(v, Integral) for v in bond):
+                raise ValueError("bonds must be integer triples")
+            i, j, order = map(int, bond)
+            if not (0 <= i < len(atoms) and 0 <= j < len(atoms)) or i == j:
+                raise ValueError("invalid bond endpoints")
+            if not 1 <= order <= 3 or adj[i, j]:
+                raise ValueError("invalid or duplicate bond")
+            adj[i, j] = adj[j, i] = order
+        if np.any(adj.sum(axis=1) > self.elem_valence[list(atoms)]):
+            raise ValueError("valence exceeded")
+        if len(self._components(adj)) != 1:
+            raise ValueError("compound must be connected")
+        return atoms, adj
+
+    @staticmethod
+    def _components(adj):
+        unseen, parts = set(range(len(adj))), []
+        while unseen:
+            todo, part = [min(unseen)], []
+            unseen.remove(todo[0])
+            while todo:
+                i = todo.pop()
+                part.append(i)
+                for j in np.flatnonzero(adj[i]):
+                    j = int(j)
+                    if j in unseen:
+                        unseen.remove(j)
+                        todo.append(j)
+            parts.append(sorted(part))
+        return parts
+
+    @staticmethod
+    def _canonical(atoms, adj):
+        """WL refinement followed by exact individualization/canonical search.
+
+        True twin branches are equivalent by an explicit transposition and may
+        be pruned. WL collisions are resolved by the full canonical graph.
+        """
+        n = len(atoms)
+
+        def refine(colors):
+            while True:
+                signatures = [(colors[i], tuple(sorted((int(adj[i, j]), colors[j])
+                              for j in range(n) if adj[i, j]))) for i in range(n)]
+                ids = {s: k for k, s in enumerate(sorted(set(signatures)))}
+                new = tuple(ids[s] for s in signatures)
+                if len(set(new)) == len(set(colors)):
+                    return new
+                colors = new
+
+        initial = refine(tuple(atoms))
+        wl = (tuple(sorted((initial[i], atoms[i]) for i in range(n))),
+              tuple(sorted((min(initial[i], initial[j]), max(initial[i], initial[j]),
+                            int(adj[i, j])) for i in range(n) for j in range(i + 1, n)
+                           if adj[i, j])))
+        digest = blake2b(repr(wl).encode("ascii"), digest_size=16).digest()
+
+        def search(colors):
+            colors = refine(colors)
+            cells = {}
+            for i, color in enumerate(colors):
+                cells.setdefault(color, []).append(i)
+            ambiguous = [v for v in cells.values() if len(v) > 1]
+            if not ambiguous:
+                order = sorted(range(n), key=lambda i: colors[i])
+                return (tuple(atoms[i] for i in order),
+                        tuple((i, j, int(adj[order[i], order[j]]))
+                              for i in range(n) for j in range(i + 1, n)
+                              if adj[order[i], order[j]]))
+            cell = min(ambiguous, key=lambda v: (len(v), colors[v[0]]))
+            best, tried = None, []
+            for i in cell:
+                if any(all(adj[i, k] == adj[j, k] for k in range(n) if k not in (i, j))
+                       for j in tried):
+                    continue
+                tried.append(i)
+                branch = list(colors)
+                branch[i] = max(colors) + 1
+                form = search(tuple(branch))
+                if best is None or form < best:
+                    best = form
+            return best
+
+        return digest, search(initial)
+
+    def intern(self, atoms: tuple, bonds: tuple) -> int:
+        # Cache exact validated inputs, not just canonical graphs. Include the
+        # public valence table, and restrict hits to integer tuples so invalid
+        # float ids cannot alias a previously validated integer graph.
+        atoms, bonds = tuple(atoms), tuple(tuple(b) for b in bonds)
+        cacheable = (all(isinstance(e, Integral) for e in atoms)
+                     and all(len(b) == 3 and all(isinstance(v, Integral) for v in b) for b in bonds))
+        cache_key = (atoms, bonds, self.elem_valence.tobytes())
+        cache = getattr(self, '_input_cache', None)
+        if cache is None:
+            cache = self._input_cache = {}
+        if cacheable and cache_key in cache:
+            return cache[cache_key]
+        atoms, adj = self._validate(atoms, bonds)
+        key = self._canonical(atoms, adj)
+        if key in self._interned:
+            cid = self._interned[key]
+            if cacheable:
+                if len(cache) >= 65536:
+                    cache.clear()
+                cache[cache_key] = cid
+            return cid
+        atoms, bonds = key[1]
+        cid = self.n_compounds
+        self._interned[key] = cid
+        self._graphs.append((atoms, bonds))
+        self._masses.append(float(sum(float(self.elem_mass[e]) for e in atoms)))
+        self._energies.append(self._energy(atoms, bonds))
+        self._features.append(self._make_features(atoms, bonds))
+        if cacheable:
+            if len(cache) >= 65536:
+                cache.clear()
+            cache[cache_key] = cid
+        return cid
+
+    def graph(self, cid: int) -> tuple:
+        return self._graphs[self._cid(cid)]
+
+    def mass(self, cid: int) -> float:
+        return self._masses[self._cid(cid)]
+
+    def _energy(self, atoms, bonds):
+        if len(atoms) == 1:
+            return 0.0
+        energy = 0.0
+        for i, j, order in bonds:
+            a, b = atoms[i], atoms[j]
+            delta = float(self.elem_eneg[a]) - float(self.elem_eneg[b])
+            energy += order * (0.08 * np.sqrt(float(self.elem_mass[a]) *
+                                              float(self.elem_mass[b])) - 1.6 - 0.6 * delta**2)
+        return float(energy - 0.18 * len(atoms) * np.log(len(atoms)))
+
+    def formation_energy(self, cid: int) -> float:
+        """Fixed energy: sum_b order*(.08*sqrt(m_i*m_j)-1.6-.6*(en_i-en_j)^2)
+        minus the atom entropy term .18*n*log(n). Single elements have zero.
+        Model training never changes these energies.
+        """
+        return self._energies[self._cid(cid)]
+
+    def exergy_value(self, cid):
+        """Available consumption exergy in the simulation's -formation convention."""
+        return max(0.0, -self.formation_energy(cid))
+
+    def _make_features(self, atoms, bonds):
+        n = len(atoms)
+        en = self.elem_eneg[list(atoms)].astype(np.float64)
+        used = np.zeros(n)
+        for i, j, order in bonds:
+            used[i] += order
+            used[j] += order
+        polarity = np.mean([abs(en[i] - en[j]) / 4.0 for i, j, _ in bonds]) if bonds else 0
+        return np.array([n / MAX_ATOMS, en.mean() / 4, en.var() / 4,
+                         self.elem_mass[list(atoms)].mean() / 30,
+                         len(bonds) / (MAX_ATOMS * MAX_VALENCE / 2),
+                         (len(bonds) - n + 1) / MAX_ATOMS,
+                         np.mean(used / self.elem_valence[list(atoms)]), polarity], dtype=np.float32)
+
+    def features(self, cid: int) -> np.ndarray:
+        return self._features[self._cid(cid)].copy()
+
+    @staticmethod
+    def _sigmoid(x):
+        return 1.0 / (1.0 + np.exp(-np.clip(x, -60, 60)))
+
+    def _forward(self, x, cids):
+        p = self.prop_params
+        hidden = np.tanh(x @ p["W1"] + p["b1"])
+        raw = self._sigmoid(hidden @ p["W2"] + p["b2"])
+        props = raw.copy()
+        energy = np.array([self.exergy_value(c) for c in cids], dtype=np.float32)
+        props[:, P_ENERGY_YIELD] = energy
+        props[:, P_THRESHOLD] = 0.05 + 0.9 * raw[:, P_THRESHOLD]
+        props[:, P_RETENTION] = 0.98 * raw[:, P_RETENTION]
+        hard, dense = raw[:, P_HARDNESS], raw[:, P_DENSITY]
+        props[:, P_POWER] = hard * (0.25 + 0.5 * dense) + 0.25 * energy / (1 + energy)
+        props[:, P_DEFENSE] = hard * (0.4 + 0.6 * dense)
+        return hidden, raw, props
+
+    def properties(self, cid: int) -> np.ndarray:
+        cid = self._cid(cid)
+        return self._forward(self.features(cid)[None, :], [cid])[2][0].astype(np.float32)
+
+    def fit(self, cids, targets, lr, steps):
+        """Full-batch gradient descent; energy is fixed and combat heads derived.
+
+        Inconsistent targets for those constrained heads cannot be fit exactly.
+        """
+        cids = [self._cid(c) for c in cids]
+        target = np.asarray(targets, dtype=np.float32)
+        if not cids or target.shape != (len(cids), PROP_DIM) or not np.all(np.isfinite(target)):
+            raise ValueError("targets must be finite [n, PROP_DIM]")
+        if not np.isfinite(lr) or lr < 0 or not isinstance(steps, Integral) or steps < 0:
+            raise ValueError("invalid training parameters")
+        x = np.stack([self.features(c) for c in cids])
+        p = self.prop_params
+        for _ in range(steps):
+            hidden, raw, props = self._forward(x, cids)
+            grad = 2 * (props - target) / (len(cids) * PROP_DIM)
+            dr = grad.copy()
+            dr[:, P_ENERGY_YIELD] = 0
+            dr[:, P_POWER] = dr[:, P_DEFENSE] = 0
+            dr[:, P_THRESHOLD] *= 0.9
+            dr[:, P_RETENTION] *= 0.98
+            dr[:, P_HARDNESS] += (grad[:, P_POWER] * (0.25 + 0.5 * raw[:, P_DENSITY])
+                                        + grad[:, P_DEFENSE] * (0.4 + 0.6 * raw[:, P_DENSITY]))
+            dr[:, P_DENSITY] += (grad[:, P_POWER] * 0.5 + grad[:, P_DEFENSE] * 0.6) * raw[:, P_HARDNESS]
+            dz = dr * raw * (1 - raw)
+            dh = (dz @ p["W2"].T) * (1 - hidden**2)
+            dw2, db2 = hidden.T @ dz, dz.sum(axis=0)
+            dw1, db1 = x.T @ dh, dh.sum(axis=0)
+            for name, gradient in (("W1", dw1), ("b1", db1), ("W2", dw2), ("b2", db2)):
+                p[name] -= lr * gradient
+
+    def threshold_gate(self, cid, x):
+        props = self.properties(cid)
+        sharp = 4.0 + 12.0 * float(props[P_HARDNESS])
+        return self._sigmoid((np.asarray(x) - float(props[P_THRESHOLD])) * sharp)
+
+    def retained_state(self, cid, prev, x):
+        """Leaky hold: retention*previous + (1-retention)*threshold_gate(input)."""
+        hold = float(self.properties(cid)[P_RETENTION])
+        return hold * np.asarray(prev) + (1 - hold) * self.threshold_gate(cid, x)
+
+    def _reaction(self, consumes, products, catalysts):
+        produces = dict(Counter(products))
+        dg = (sum(self.formation_energy(c) * q for c, q in produces.items())
+              - sum(self.formation_energy(c) * q for c, q in consumes.items()))
+        n = sum(len(self.graph(c)[0]) * q for c, q in consumes.items())
+        barrier = 0.1 + 0.15 * np.sqrt(n) + 0.25 * abs(dg)
+        return Reaction(dict(consumes), produces, float(dg), float(barrier), tuple(catalysts))
+
+    def candidate_reactions(self, cids: list, rng) -> list:
+        known = sorted({self._cid(c) for c in cids})
+        if not known:
+            return []
+        pool = sorted(set(known).union(e for c in known for e in self.graph(c)[0]))
+        selected = [pool[int(k)] for k in rng.permutation(len(pool))[:8]]
+        catalysts = (pool[int(rng.integers(len(pool)))],)
+        valence_key = self.elem_valence.tobytes()
+        if getattr(self, '_candidate_valence', None) != valence_key:
+            self._candidate_valence = valence_key
+            self._free_cache, self._join_cache, self._split_cache, self._rewrite_cache = {}, {}, {}, {}
+        # Reuse deterministic graph work only. Every random draw and candidate
+        # ordering below remains owned by the caller's Generator.
+        for cache in (self._join_cache, self._split_cache, self._rewrite_cache):
+            if len(cache) >= 65536:
+                cache.clear()
+
+        def free_sites(cid, atoms, bonds):
+            if cid not in self._free_cache:
+                used = np.zeros(len(atoms), int)
+                for i, j, order in bonds:
+                    used[i] += order
+                    used[j] += order
+                self._free_cache[cid] = np.flatnonzero(used < self.elem_valence[list(atoms)])
+            return self._free_cache[cid]
+
+        reactions = []
+        for _ in range(8):
+            a, b = (pool[int(rng.integers(len(pool)))] for _ in range(2))
+            aa, ab = self.graph(a)
+            ba, bb = self.graph(b)
+            if len(aa) + len(ba) > MAX_ATOMS:
+                continue
+            free_a, free_b = free_sites(a, aa, ab), free_sites(b, ba, bb)
+            if free_a.size and free_b.size:
+                i, j = int(rng.choice(free_a)), int(rng.choice(free_b))
+                key = (a, b, i, j)
+                if key not in self._join_cache:
+                    bonds = ab + tuple((u + len(aa), v + len(aa), o) for u, v, o in bb)
+                    self._join_cache[key] = self.intern(aa + ba, bonds + ((i, j + len(aa), 1),))
+                product = self._join_cache[key]
+                reactions.append(self._reaction(dict(Counter((a, b))), [product], catalysts))
+        for cid in selected:
+            atoms, bonds = self.graph(cid)
+            if not bonds:
+                continue
+            index = int(rng.integers(len(bonds)))
+            i, j, order = bonds[index]
+            remaining = bonds[:index] + bonds[index + 1:]
+            key = (cid, index)
+            if key not in self._split_cache:
+                adj = np.zeros((len(atoms), len(atoms)), dtype=np.int8)
+                for u, v, o in remaining:
+                    adj[u, v] = adj[v, u] = o
+                products = []
+                for part in self._components(adj):
+                    remap = {old: new for new, old in enumerate(part)}
+                    products.append(self.intern(tuple(atoms[u] for u in part),
+                                    tuple((remap[u], remap[v], o) for u, v, o in remaining
+                                          if u in remap and v in remap)))
+                self._split_cache[key] = products
+            products = self._split_cache[key]
+            reactions.append(self._reaction({cid: 1}, products, catalysts))
+            # Bond-order rewrites conserve every element, including on rings.
+            for new_order in (order - 1, order + 1):
+                if not 1 <= new_order <= 3:
+                    continue
+                key = (cid, index, new_order)
+                if key not in self._rewrite_cache:
+                    try:
+                        product = self.intern(atoms, remaining + ((i, j, new_order),))
+                    except ValueError:
+                        product = -1
+                    self._rewrite_cache[key] = product
+                product = self._rewrite_cache[key]
+                if product < 0:
+                    continue
+                reactions.append(self._reaction({cid: 1}, [product], catalysts))
+        unique = {}
+        for rxn in reactions:
+            key = (tuple(sorted(rxn.consumes.items())), tuple(sorted(rxn.produces.items())))
+            unique.setdefault(key, rxn)
+        return list(unique.values())
+
+    def _counts(self, side):
+        counts = np.zeros(self.n_elements, dtype=np.int64)
+        if not side:
+            raise ValueError("empty reaction side")
+        for cid, qty in side.items():
+            if not isinstance(qty, Integral) or qty <= 0:
+                raise ValueError("reaction counts must be positive integers")
+            for e in self.graph(cid)[0]:
+                counts[e] += int(qty)
+        return counts
+
+    def react(self, reactants: dict, rxn, energy_in: float, catalyst: int | None = None) -> ReactionResult:
+        """Validate before executing; input inventories are never mutated.
+
+        Product formation energies account for stored energy. Thus
+        released + heat = energy_in + E(reactants) - E(products).
+        Exothermic reactions dissipate the paid barrier plus 30% of -dG.
+        Forced endothermic reactions dissipate up to the barrier from surplus.
+        """
+        failed = ReactionResult(False, {}, {}, 0.0, 0.0)
+        if not np.isfinite(energy_in) or energy_in < 0:
+            return failed
+        try:
+            if not np.array_equal(self._counts(rxn.consumes), self._counts(rxn.produces)):
+                return failed
+            if any(not np.isfinite(reactants.get(c, 0)) or reactants.get(c, 0) < q
+                   for c, q in rxn.consumes.items()):
+                return failed
+            dg = (sum(self.formation_energy(c) * q for c, q in rxn.produces.items())
+                  - sum(self.formation_energy(c) * q for c, q in rxn.consumes.items()))
+            if not np.isfinite(rxn.dG) or not np.isclose(dg, rxn.dG, rtol=1e-12, atol=1e-12):
+                return failed
+            if not np.isfinite(rxn.barrier) or rxn.barrier < 0:
+                return failed
+            barrier = float(rxn.barrier)
+            if catalyst is not None and catalyst in rxn.catalysts:
+                self._cid(catalyst)
+                barrier *= 0.5
+        except (ValueError, TypeError, OverflowError):
+            return failed
+        if dg < 0:
+            if energy_in < barrier:
+                return failed
+            heat = barrier + 0.3 * (-dg)
+        else:
+            if energy_in < dg:
+                return failed
+            heat = min(barrier, energy_in - dg)
+        released = max(0.0, float(energy_in - dg - heat))
+        return ReactionResult(True, dict(rxn.produces), dict(rxn.consumes), released, float(heat))
+
+    def explore_random(self, cids, rng):
+        reactions = self.candidate_reactions(cids, rng)
+        return reactions[int(rng.integers(len(reactions)))] if reactions else None
+
+    def assembly_index(self, cid) -> int:
+        """Approximate reusable-fragment joining count, rather than an optimum.
+
+        Recursively bisect a spanning tree at its most balanced edge and count
+        distinct nonsingleton induced subgraphs. Identical fragments are built
+        once and reused. Ring closures during a join have no additional cost.
+        """
+        cid = self._cid(cid)
+        if cid in self._assembly:
+            return self._assembly[cid]
+        atoms, bonds = self.graph(cid)
+        adj = np.zeros((len(atoms), len(atoms)), dtype=np.int8)
+        for i, j, order in bonds:
+            adj[i, j] = adj[j, i] = order
+        built = set()
+
+        def build(vertices):
+            if len(vertices) <= 1:
+                return
+            local = adj[np.ix_(vertices, vertices)]
+            key = self._canonical(tuple(atoms[i] for i in vertices), local)
+            if key in built:
+                return
+            parent, order = {0: None}, [0]
+            for i in order:
+                for j in np.flatnonzero(local[i]):
+                    j = int(j)
+                    if j not in parent:
+                        parent[j] = i
+                        order.append(j)
+            descendants = {i: {i} for i in order}
+            for i in reversed(order[1:]):
+                descendants[parent[i]].update(descendants[i])
+            left = min((descendants[i] for i in order[1:]),
+                       key=lambda s: (abs(len(vertices) - 2 * len(s)), tuple(sorted(s))))
+            build([v for i, v in enumerate(vertices) if i in left])
+            build([v for i, v in enumerate(vertices) if i not in left])
+            built.add(key)
+
+        build(list(range(len(atoms))))
+        self._assembly[cid] = len(built)
+        return len(built)

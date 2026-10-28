@@ -62,7 +62,7 @@ def _cost(a, att, chem, base_metab=1.0):
     return 0.5 * max(0.0, float(base_metab)) + 0.1 * combat_power(a, att, chem)
 
 
-def expected_gain(a, att, vic, chem):
+def expected_gain(a, att, vic, chem, tick=0):
     """Belief-based prospective loot minus nominal combat energy cost.
 
     Gear is publicly visible for power estimation; hidden cargo never enters
@@ -72,7 +72,7 @@ def expected_gain(a, att, vic, chem):
     if att == vic or not a["alive"][att] or not a["alive"][vic]:
         return 0.0
     room = max(0.0, _carry(a, att) - float(a["inv_qty"][att].sum()))
-    value = perceived_loot_value(a, att, vic, chem)
+    value = perceived_loot_value(a, att, vic, chem, tick=tick)
     probability = _win_probability(combat_power(a, att, chem), defense(a, vic, chem))
     return probability * min(room, 0.5 * value) - _cost(a, att, chem)
 
@@ -93,8 +93,8 @@ def seize(a, att, vic, tick, rng, chem, know, cfg):
 
     Invalid (self, dead, or nonlocal) attempts do nothing. A living attacker
     pays min(available, nominal cost); insufficient energy yields 'exhausted'.
-    Damage is bounded; additional fatality chances are 0.3% for the attacker
-    and 1.5% for a defeated victim. Health reaching zero is always fatal.
+    Damage is bounded; additional fatality chances are 0.8% for the attacker
+    and 5% for a defeated victim. Health reaching zero is always fatal.
     Loot and drop map compound ids to quantities; energy_cost is actual debit.
     """
     result = dict(outcome="invalid", loot={}, drop={}, att_dead=False,
@@ -147,8 +147,8 @@ def seize(a, att, vic, tick, rng, chem, know, cfg):
     for idx, damage in ((att, rng.uniform(0.01, 0.07) if won else rng.uniform(0.04, 0.18)),
                         (vic, rng.uniform(0.04, 0.22) if won else rng.uniform(0.01, 0.06))):
         a["health"][idx] = max(0.0, float(a["health"][idx]) - damage)
-    att_dead = a["health"][att] <= 0 or rng.random() < 0.003
-    vic_dead = a["health"][vic] <= 0 or (won and rng.random() < 0.015)
+    att_dead = a["health"][att] <= 0 or rng.random() < 0.008
+    vic_dead = a["health"][vic] <= 0 or (won and rng.random() < 0.05)
     for idx, dead, key, killer in ((att, att_dead, "att_dead", vic),
                                     (vic, vic_dead, "vic_dead", att)):
         if dead:

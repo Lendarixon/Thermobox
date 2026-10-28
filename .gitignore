@@ -4,3 +4,7 @@ logs/
 *.pyc
 .pytest_cache/
 .numba_cache/
+reports/*_tmp*/
+reports/*_tmp/
+ui/.test-tmp-*/
+.numba_cache/

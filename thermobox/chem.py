@@ -12,10 +12,13 @@ from . import inventory as inv
 
 
 class Chem(ChemAPI):
-    def __init__(self, seed: int, n_elements: int):
+    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS):
         if not isinstance(n_elements, Integral) or not MIN_ELEMENTS <= n_elements <= MAX_ELEMENTS:
             raise ValueError("n_elements must be in 8..16")
         self.n_elements = int(n_elements)
+        if max_atoms is not None and (not isinstance(max_atoms, Integral) or max_atoms < 1):
+            raise ValueError("max_atoms must be positive")
+        self.max_atoms = None if max_atoms is None else int(max_atoms)
         rng = np.random.default_rng(seed)
         self.elem_mass = rng.integers(1, 31, n_elements).astype(np.float32)
         self.elem_valence = rng.integers(1, 5, n_elements).astype(np.int8)
@@ -45,7 +48,8 @@ class Chem(ChemAPI):
 
     def _validate(self, atoms, bonds):
         atoms = tuple(atoms)
-        if not 1 <= len(atoms) <= MAX_ATOMS:
+        limit = getattr(self, 'max_atoms', MAX_ATOMS)
+        if len(atoms) < 1 or (limit is not None and len(atoms) > limit):
             raise ValueError("invalid atom count")
         if any(not isinstance(e, Integral) or not 0 <= e < self.n_elements for e in atoms):
             raise ValueError("unknown element")
@@ -144,7 +148,7 @@ class Chem(ChemAPI):
         atoms, bonds = tuple(atoms), tuple(tuple(b) for b in bonds)
         cacheable = (all(isinstance(e, Integral) for e in atoms)
                      and all(len(b) == 3 and all(isinstance(v, Integral) for v in b) for b in bonds))
-        cache_key = (atoms, bonds, self.elem_valence.tobytes())
+        cache_key = (atoms, bonds, self.elem_valence.tobytes(), getattr(self, 'max_atoms', MAX_ATOMS))
         cache = getattr(self, '_input_cache', None)
         if cache is None:
             cache = self._input_cache = {}
@@ -316,10 +320,13 @@ class Chem(ChemAPI):
 
         reactions = []
         for _ in range(8):
-            a, b = (pool[int(rng.integers(len(pool)))] for _ in range(2))
+            # Contact involves supplied compounds, not fictitious free atoms
+            # extracted from their graphs. Fragmentation supplies free atoms.
+            a, b = (known[int(rng.integers(len(known)))] for _ in range(2))
             aa, ab = self.graph(a)
             ba, bb = self.graph(b)
-            if len(aa) + len(ba) > MAX_ATOMS:
+            limit = getattr(self, 'max_atoms', MAX_ATOMS)
+            if limit is not None and len(aa) + len(ba) > limit:
                 continue
             free_a, free_b = free_sites(a, aa, ab), free_sites(b, ba, bb)
             if free_a.size and free_b.size:
