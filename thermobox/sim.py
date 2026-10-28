@@ -461,8 +461,8 @@ class Sim:
         qty = a["inv_qty"][idx]
         # Predict inventory exergy from L2 and strongest remembered K_PROP.
         safe = np.maximum(ids, 0)
-        feats = np.array([self.chem._features[int(c)] for c in np.unique(safe)])
         unique = np.unique(safe)
+        feats = np.array([self.chem._features[int(c)] for c in unique])
         features = feats[np.searchsorted(unique, safe)]
         predicted = np.maximum(0, np.einsum("ni,nsi->ns", a["l2_w"][idx, P_ENERGY_YIELD], features)
                                + a["l2_b"][idx, P_ENERGY_YIELD, None])
@@ -470,8 +470,9 @@ class Sim:
         values = a["m_val"][idx]
         confidence = a["m_conf"][idx] * np.exp(-0.002 * np.maximum(0, self.tick - a["m_stamp"][idx]))
         inventory_confidence = np.zeros(ids.shape)
+        yield_memory = (kinds == K_PROP) & (values[:, :, 0] == P_ENERGY_YIELD)
         for slot in range(INV_SLOTS):
-            match = (kinds == K_PROP) & (subjects == ids[:, slot, None]) & (values[:, :, 0] == P_ENERGY_YIELD)
+            match = yield_memory & (subjects == ids[:, slot, None])
             weights = np.where(match, confidence, -1)
             best = weights.argmax(axis=1)
             rows = np.arange(n)
@@ -500,8 +501,7 @@ class Sim:
         plant_feat = self.chem.features(self.food_cid)
         plant_yield = np.maximum(.1, a['l2_w'][idx, P_ENERGY_YIELD] @ plant_feat
                                   + a['l2_b'][idx, P_ENERGY_YIELD])
-        match = ((kinds == K_PROP) & (subjects == self.food_cid)
-                 & (values[:, :, 0] == P_ENERGY_YIELD))
+        match = yield_memory & (subjects == self.food_cid)
         weights = np.where(match, confidence, -1)
         best = weights.argmax(axis=1)
         conf = np.maximum(0, weights[np.arange(n), best])
@@ -928,9 +928,8 @@ class Sim:
             if repository:
                 block = (int(a["y"][i]) // 8) * ((self.cfg.width + 7) // 8) + int(a["x"][i]) // 8
                 repo = self.repos[block]
-                occupied = np.flatnonzero(a["m_kind"][i] != K_EMPTY)
-                if occupied.size:
-                    slot = int(occupied[np.argmax(a["m_conf"][i, occupied])])
+                slot = knowledge.publication_slot(a['m_kind'], a['m_conf'], i)
+                if slot >= 0:
                     kind, subj = int(a["m_kind"][i, slot]), int(a["m_subj"][i, slot])
                     found, val, conf = repo.query(kind, subj, self.tick)
                     if found:

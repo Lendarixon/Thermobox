@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from hashlib import blake2b
 from numbers import Integral
+from math import isfinite
 
 import numpy as np
 
@@ -473,14 +474,28 @@ class Chem(ChemAPI):
         return list(unique.values())
 
     def _counts(self, side):
-        counts = np.zeros(self.n_elements, dtype=np.int64)
         if not side:
             raise ValueError("empty reaction side")
+        checked = []
         for cid, qty in side.items():
             if not isinstance(qty, Integral) or qty <= 0:
                 raise ValueError("reaction counts must be positive integers")
-            for e in self.graph(cid)[0]:
-                counts[e] += int(qty)
+            checked.append((self._cid(cid), int(qty)))
+        # Interned graphs never change. Reuse exact stoichiometry, but validate
+        # types/ids/counts on every call so float keys cannot alias valid inputs.
+        cache = getattr(self, '_count_cache', None)
+        if cache is None:
+            cache = self._count_cache = {}
+        key = tuple(checked)
+        if key in cache:
+            return cache[key].copy()
+        counts = np.zeros(self.n_elements, dtype=np.int64)
+        for cid, qty in checked:
+            for e in self._graphs[cid][0]:
+                counts[e] += qty
+        if len(cache) >= 65536:
+            cache.clear()
+        cache[key] = counts.copy()
         return counts
 
     def react(self, reactants: dict, rxn, energy_in: float, catalyst: int | None = None) -> ReactionResult:
@@ -502,9 +517,12 @@ class Chem(ChemAPI):
                 return failed
             dg = (sum(self.formation_energy(c) * q for c, q in rxn.produces.items())
                   - sum(self.formation_energy(c) * q for c, q in rxn.consumes.items()))
-            if not np.isfinite(rxn.dG) or not np.isclose(dg, rxn.dG, rtol=1e-12, atol=1e-12):
+            # Scalar form of the same asymmetric NumPy tolerance. Avoid the
+            # array-dispatch cost on every physical reaction validation.
+            if (not isfinite(rxn.dG) or not isfinite(dg)
+                    or abs(dg - rxn.dG) > 1e-12 + 1e-12 * abs(rxn.dG)):
                 return failed
-            if not np.isfinite(rxn.barrier) or rxn.barrier < 0:
+            if not isfinite(rxn.barrier) or rxn.barrier < 0:
                 return failed
             barrier = float(rxn.barrier)
             if catalyst is not None and catalyst in rxn.catalysts:

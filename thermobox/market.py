@@ -135,6 +135,17 @@ class Market:
     def _pair(self, a, i, j, tick, rng, chem, know):
         left, right = inv.contents(a, i), inv.contents(a, j)
         goods = sorted(set(left) | set(right))
+        if not left or not right or len(goods) < 2:
+            # No distinct barter pair can exist. Preserve the four quote heads'
+            # random draws while skipping beliefs/recipe work with no outcome.
+            generator = self.rng if rng is None else rng
+            if isinstance(generator, np.random.Generator):
+                generator.uniform(-0.02, 0.02, size=4 * len(goods))
+            elif generator is not None:
+                for _ in range(4 * len(goods)):
+                    generator.uniform(-0.02, 0.02)
+            rng.permutation(0)
+            return None
         recipes = getattr(self, 'recipes', ())
         options_i = recipe_options(a,i,chem,recipes,tick,left)[0] if recipes else {}
         options_j = recipe_options(a,j,chem,recipes,tick,right)[0] if recipes else {}
@@ -204,7 +215,11 @@ class Market:
         """
         self.chem, self.know, self.tick = chem, know, int(tick)
         left = sorted({int(i) for i in offerers if a["alive"][i]})
+        if not left:
+            return []  # permutation(0) consumes no RNG state
         right = sorted({int(i) for i in acceptors if a["alive"][i]})
+        if len(left) == len(right) == 1 and left[0] == right[0]:
+            return []  # permutation(1) also consumes no RNG state
         used, trades = set(), []
         for pos in rng.permutation(len(left)):
             i = left[int(pos)]

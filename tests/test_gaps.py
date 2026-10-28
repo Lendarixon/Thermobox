@@ -230,6 +230,83 @@ def test_social_group_offsets_preserve_caller_cell_order_and_filter_deaths(monke
     sim._knowledge(np.array([0, 2, 3]), {2: [0, 1, 2], 0: [3]})
 
 
+def test_repository_expiry_reuse_keeps_boundary_and_horizon_changes():
+    repo = knowledge.Repo(8, .1)
+    repo.horizon = 10
+    repo.publish(K_PLACE, 0, (-1, 2, 0), 1, 0, 1)
+    assert repo.query(K_PLACE, 0, 10)[0]
+    # Multiple publications at the same tick do not support the older entry.
+    repo.publish(K_PLACE, 1, (-1, 3, 0), 1, 10, 1)
+    repo.publish(K_PLACE, 2, (-1, 4, 0), 1, 10, 1)
+    assert not repo.query(K_PLACE, 0, 11)[0]
+    assert repo.query(K_PLACE, 1, 11)[0]
+    repo.horizon = 0
+    assert not repo.query(K_PLACE, 1, 11)[0]
+    repo.publish(K_PLACE, 1, (-1, 5, 0), 1, 11, 1)
+    assert repo.query(K_PLACE, 1, 11)[0]
+
+
+def test_publication_selection_matches_reference_for_empty_tied_and_nan_slots():
+    a = alloc_agents(1)
+    assert knowledge.publication_slot(a['m_kind'], a['m_conf'], 0) == -1
+    a['m_kind'][0, [2, 4, 8]] = K_PLACE
+    for values in ([.2, .8, .3], [.8, .8, .3], [.8, np.nan, .9]):
+        a['m_conf'][0, [2, 4, 8]] = values
+        occupied = np.flatnonzero(a['m_kind'][0] != K_EMPTY)
+        expected = occupied[np.argmax(a['m_conf'][0, occupied])]
+        assert knowledge.publication_slot(a['m_kind'], a['m_conf'], 0) == expected
+
+
+def test_cached_stoichiometry_remains_validated_and_cannot_be_mutated():
+    chem, e, cid = stable_chem()
+    original = chem._counts({cid: 2})
+    original[:] = -99
+    assert chem._counts({cid: 2})[e] == 4
+    for side in ({cid: 2.0}, {float(cid): 2}, {cid: -2}, {999999: 2}):
+        with pytest.raises(ValueError):
+            chem._counts(side)
+
+
+def test_scalar_thermodynamic_check_retains_original_numpy_tolerance():
+    chem, e, cid = stable_chem()
+    raw = chem._reaction({e: 2}, [cid], ())
+    tolerance = 1e-12 + 1e-12 * abs(raw.dG)
+    for multiplier in (-2, -1.001, -.999, 0, .999, 1.001, 2):
+        claimed = raw.dG + multiplier * tolerance
+        rxn = Reaction(raw.consumes, raw.produces, claimed, raw.barrier)
+        expected = bool(np.isclose(raw.dG, claimed, rtol=1e-12, atol=1e-12))
+        assert chem.react(raw.consumes, rxn, 100).ok == expected
+
+
+@pytest.mark.parametrize('offerers,acceptors', [([], [0]), ([0], [0])])
+def test_empty_market_fast_paths_leave_rng_and_inventory_unchanged(offerers, acceptors):
+    sim = small()
+    rng_state = copy.deepcopy(sim.rng.bit_generator.state)
+    before = copy.deepcopy(sim.a)
+    assert sim.market.clear_cell(sim.a, offerers, acceptors, 0, sim.rng, sim.chem, knowledge) == []
+    assert sim.rng.bit_generator.state == rng_state
+    for key in before:
+        np.testing.assert_array_equal(sim.a[key], before[key])
+
+
+@pytest.mark.parametrize('left,right', [({}, {}), ({0: 2}, {}), ({0: 2}, {0: 3})])
+def test_impossible_barter_preserves_reference_quote_rng_draws(left, right):
+    sim = small(2)
+    for i, cargo in enumerate((left, right)):
+        for c, q in cargo.items():
+            inventory.add(sim.a, i, c, q)
+    expected = np.random.default_rng(92)
+    actual = np.random.default_rng(92)
+    for _ in range(4 * len(set(left) | set(right))):
+        expected.uniform(-.02, .02)
+    expected.permutation(0)
+    before = copy.deepcopy(sim.a)
+    assert sim.market._pair(sim.a, 0, 1, 0, actual, sim.chem, knowledge) is None
+    assert actual.bit_generator.state == expected.bit_generator.state
+    for key in before:
+        np.testing.assert_array_equal(sim.a[key], before[key])
+
+
 def test_existing_toxicity_increases_agent_metabolism_and_harms_health(monkeypatch):
     clean, polluted = small(), small()
     for sim in (clean, polluted):

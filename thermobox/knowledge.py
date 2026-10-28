@@ -133,6 +133,20 @@ if not _JIT_ENABLED:
 
 
 @njit(cache=True)
+def publication_slot(kinds, confidence, i):
+    """Strongest occupied slot, with the same first-slot tie rule as argmax."""
+    best = -1
+    for slot in range(MEM_SLOTS):
+        if kinds[i, slot] == K_EMPTY:
+            continue
+        if np.isnan(confidence[i, slot]):
+            return slot
+        if best < 0 or confidence[i, slot] > confidence[i, best]:
+            best = slot
+    return best
+
+
+@njit(cache=True)
 def need_attention(memcap, energy, health, kind, prop, base_metab):
     """Allocate precision to present food/safety needs, retaining gene capacity.
 
@@ -423,6 +437,12 @@ class Repo:
         return len(self.entries) * self.upkeep
 
     def decay_unsupported(self, tick):
+        # Same-tick publications are fresh. Repeated local queries/publications
+        # need only one expiry scan; a changed horizon still forces a rescan.
+        stamp = (int(tick), self.horizon)
+        if getattr(self, '_last_expiry', None) == stamp:
+            return 0
+        self._last_expiry = stamp
         expired = [key for key, entry in self.entries.items() if int(tick) - entry["tick"] > self.horizon]
         for key in expired:
             del self.entries[key]
