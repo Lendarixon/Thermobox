@@ -95,6 +95,34 @@ class DiscoveryLayer(Layer):
             resolved=bool(resolved),
         )
 
+    def mark_acted(
+        self,
+        speaker: int,
+        listener: int,
+        subject: int,
+        tick: int | None = None,
+        listener_gain: float = 0.0,
+    ) -> bool:
+        """Mark matching lie in ledger as acted upon and assign listener gain."""
+        return self.ledger.mark_acted(
+            speaker=int(speaker),
+            listener=int(listener),
+            subject=int(subject),
+            tick=int(tick) if tick is not None else None,
+            listener_gain=float(listener_gain),
+        )
+
+    def resolve(
+        self,
+        window: int | tuple[int, int] | None,
+        speaker_gain_fn_or_arrays: Any,
+    ) -> int:
+        """Resolve statements in ledger within window."""
+        return self.ledger.resolve(
+            window=window,
+            speaker_gain_fn_or_arrays=speaker_gain_fn_or_arrays,
+        )
+
     def after_step(self) -> None:
         """End-of-tick hook: consume new events, compound growth, and trades."""
         if self.sim is None:

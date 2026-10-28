@@ -12,6 +12,14 @@ Simplification and design notes:
   skipped in this layer to avoid invasive modifications to the core simulation's
   observation routines. Instead, reinforcement occurs ostensively during shared-attention
   interactions in the same cell and through prestige-weighted convention imitation.
+- DECEPTION TRACKING & ATTRIBUTION: Distorted communications (lies) are logged into
+  the DeceptionLedger owned by DiscoveryLayer (or a private fallback ledger if DiscoveryLayer
+  is absent). Speaker gain is resolved by recording speaker energy at lie time and evaluating
+  energy change N=50 ticks later in after_step(). Listener actions are marked when the listener
+  later acts on stored K_PLACE, K_RECIPE, or K_PROP beliefs within a 50-tick horizon.
+  Attribution limit: Exact downstream causal attribution in dense multi-agent simulations
+  with concurrent foraging and trade is noisy; the resolve-by-window method provides a robust,
+  bounded attribution estimate across the observation horizon.
 """
 from __future__ import annotations
 
@@ -27,12 +35,18 @@ from .contracts import (
     K_PROP,
     K_DANGER,
     K_TRUST,
+    K_RECIPE,
     A_TELL,
+    A_REACT,
+    A_EXPLORE,
+    A_CONSUME,
+    A_HARVEST,
     G_SOCIAL,
     G_AGGR,
     G_TRUST,
     G_LEARN,
 )
+from .ledger import DeceptionLedger
 from . import channels
 from . import knowledge
 
@@ -55,6 +69,7 @@ class InfoLayer(Layer):
     """General information transfer layer using noisy channels and private lexicons."""
 
     name = "info"
+    lie_scale: float = 1.0
 
     def __init__(
         self,
@@ -100,6 +115,172 @@ class InfoLayer(Layer):
         self._last_agreement = 0.0
         self._last_distinct_patterns = 0.0
         self._last_mi = 0.0
+
+        self.lie_scale = float(getattr(self.__class__, "lie_scale", 1.0))
+        self.private_ledger: DeceptionLedger = DeceptionLedger(capacity=5000)
+        self._lie_speaker_energy: dict[tuple[int, int], float] = {}
+        self._pending_listener_lies: list[dict[str, Any]] = []
+
+        if self.sim is not None:
+            disc = self._get_discovery_layer()
+            if disc is None and not hasattr(self.sim, "deception_log"):
+                self.sim.deception_log = self.deception_log
+
+    def on_init(self) -> None:
+        """Called once at sim initialization or after loading."""
+        disc = self._get_discovery_layer()
+        if disc is None and self.sim is not None and not hasattr(self.sim, "deception_log"):
+            self.sim.deception_log = self.deception_log
+
+    def _get_discovery_layer(self):
+        """Find the DiscoveryLayer instance via sim.layers if present."""
+        if self.sim is not None:
+            for layer in getattr(self.sim, "layers", []):
+                if layer.__class__.__name__ == "DiscoveryLayer":
+                    return layer
+        return None
+
+    @property
+    def ledger(self) -> DeceptionLedger:
+        """Return DiscoveryLayer ledger if available, else private fallback ledger."""
+        disc = self._get_discovery_layer()
+        if disc is not None and hasattr(disc, "ledger"):
+            return disc.ledger
+        return self.private_ledger
+
+    def deception_log(self) -> np.ndarray:
+        """Return structured numpy array copy of chronological deception records."""
+        return self.ledger.to_array()
+
+    def compute_lie_prob(self, speaker_idx: int) -> float:
+        """Compute the probability that speaker_idx distorts their payload."""
+        a = self.sim.a
+        aggr = float(a["genome"][speaker_idx, G_AGGR]) / 255.0
+        trust_gene = float(a["genome"][speaker_idx, G_TRUST]) / 255.0
+        scale = float(getattr(self, "lie_scale", 1.0))
+        if scale > 1.0:
+            return min(1.0, max(0.8, 0.2 * aggr * (1.0 - trust_gene) * scale))
+        return min(1.0, max(0.0, 0.2 * aggr * (1.0 - trust_gene) * scale))
+
+    def record_lie(
+        self,
+        tick: int | None = None,
+        speaker: int = -1,
+        listener: int = -1,
+        kind: int = 0,
+        subject: int = 0,
+        true_value: float = 0.0,
+        told_value: float = 0.0,
+        stored: bool = False,
+        acted: bool = False,
+        listener_gain: float = 0.0,
+        speaker_gain: float = 0.0,
+        resolved: bool = False,
+        **kwargs: Any,
+    ) -> int:
+        """Record deceptive statement into DiscoveryLayer or private ledger."""
+        disc = self._get_discovery_layer()
+        if disc is not None and hasattr(disc, "record_lie"):
+            return disc.record_lie(
+                tick=tick,
+                speaker=speaker,
+                listener=listener,
+                kind=kind,
+                subject=subject,
+                true_value=true_value,
+                told_value=told_value,
+                stored=stored,
+                acted=acted,
+                listener_gain=listener_gain,
+                speaker_gain=speaker_gain,
+                resolved=resolved,
+                **kwargs,
+            )
+        if tick is None:
+            tick = getattr(self.sim, "tick", 0) if self.sim is not None else 0
+        return self.private_ledger.record(
+            tick=int(tick),
+            speaker=int(speaker),
+            listener=int(listener),
+            kind=int(kind),
+            subject=int(subject),
+            true_value=float(true_value),
+            told_value=float(told_value),
+            stored=bool(stored),
+            acted=bool(acted),
+            listener_gain=float(listener_gain),
+            speaker_gain=float(speaker_gain),
+            resolved=bool(resolved),
+        )
+
+    def mark_acted(
+        self,
+        speaker: int,
+        listener: int,
+        subject: int,
+        tick: int | None = None,
+        listener_gain: float = 0.0,
+    ) -> bool:
+        """Mark matching lie as acted upon in ledger."""
+        disc = self._get_discovery_layer()
+        if disc is not None:
+            if hasattr(disc, "mark_acted"):
+                return disc.mark_acted(
+                    speaker=speaker,
+                    listener=listener,
+                    subject=subject,
+                    tick=tick,
+                    listener_gain=listener_gain,
+                )
+            elif hasattr(disc, "ledger"):
+                return disc.ledger.mark_acted(
+                    speaker=speaker,
+                    listener=listener,
+                    subject=subject,
+                    tick=tick,
+                    listener_gain=listener_gain,
+                )
+        return self.private_ledger.mark_acted(
+            speaker=speaker,
+            listener=listener,
+            subject=subject,
+            tick=tick,
+            listener_gain=listener_gain,
+        )
+
+    def resolve_ledger(
+        self,
+        window: int | tuple[int, int] | None,
+        speaker_gain_fn_or_arrays: Any,
+    ) -> int:
+        """Resolve statements within window in active ledger."""
+        disc = self._get_discovery_layer()
+        if disc is not None:
+            if hasattr(disc, "resolve"):
+                return disc.resolve(window, speaker_gain_fn_or_arrays)
+            elif hasattr(disc, "ledger"):
+                return disc.ledger.resolve(window, speaker_gain_fn_or_arrays)
+        return self.private_ledger.resolve(window, speaker_gain_fn_or_arrays)
+
+    def resolve_remaining(self) -> int:
+        """Resolve all remaining unresolved statements with current speaker energy delta."""
+        if self.sim is None:
+            return 0
+
+        def speaker_gain_fn(rec):
+            sp_id = int(rec["speaker"])
+            rec_tick = int(rec["tick"])
+            init_e = self._lie_speaker_energy.get((sp_id, rec_tick))
+            sp_candidates = np.flatnonzero(self.sim.a["id"] == sp_id)
+            if len(sp_candidates) and self.sim.a["alive"][sp_candidates[0]]:
+                cur_e = float(self.sim.a["energy"][sp_candidates[0]])
+            else:
+                cur_e = 0.0
+            if init_e is not None:
+                return cur_e - init_e
+            return cur_e
+
+        return self.resolve_ledger(window=None, speaker_gain_fn_or_arrays=speaker_gain_fn)
 
     def mass_total(self) -> float:
         """Mass held by this layer (matter stored outside agents/eco). Conserved at 0."""
@@ -282,18 +463,30 @@ class InfoLayer(Layer):
                 tick_hits += 1
                 self._cumulative_hits += 1
 
-                # Lie distortion: aggr and trust gene
-                aggr = float(a["genome"][i, G_AGGR]) / 255.0
-                trust_gene = float(a["genome"][i, G_TRUST]) / 255.0
-                lie_prob = 0.2 * aggr * (1.0 - trust_gene)
+                # Lie distortion: aggr, trust gene, and configurable lie_scale
+                lie_prob = self.compute_lie_prob(i)
                 payload_val = val.copy()
-                if rng.random() < lie_prob:
+                is_lie = (rng.random() < lie_prob)
+                if is_lie:
                     if kind == K_PROP:
-                        payload_val[1] *= 0.5 if rng.random() < 0.5 else 1.5
+                        factor = 0.5 if rng.random() < 0.5 else 1.5
+                        true_val = float(val[1])
+                        told_val = float(val[1] * factor)
+                        if told_val == true_val:
+                            told_val = true_val + 1.0
+                        payload_val[1] = np.float32(told_val)
                     elif kind == K_DANGER:
-                        payload_val[0] = 1.0 - min(1.0, max(0.0, payload_val[0]))
+                        true_val = float(val[0])
+                        told_val = float(1.0 - min(1.0, max(0.0, val[0])))
+                        if told_val == true_val:
+                            told_val = 1.0 if true_val == 0.0 else 0.0
+                        payload_val[0] = np.float32(told_val)
                     else:
-                        payload_val[0] = -payload_val[0]
+                        true_val = float(val[0])
+                        told_val = float(-val[0])
+                        if told_val == true_val:
+                            told_val = 1.0
+                        payload_val[0] = np.float32(told_val)
 
                 # Discount confidence by trust and hops
                 subj_id = int(a["id"][i])
@@ -304,7 +497,7 @@ class InfoLayer(Layer):
                     trust = float(a["genome"][j, G_TRUST]) / 255.0
 
                 discounted_conf = conf * trust * (0.9 ** (hops + 1))
-                knowledge.mem_write(
+                written_slot = knowledge.mem_write(
                     a,
                     j,
                     kind,
@@ -315,6 +508,35 @@ class InfoLayer(Layer):
                     src=int(a["id"][i]),
                     hops=hops + 1,
                 )
+                stored = bool(written_slot >= 0) if written_slot is not None else False
+
+                if is_lie:
+                    speaker_id = int(a["id"][i])
+                    listener_id = int(a["id"][j])
+                    self.record_lie(
+                        tick=tick,
+                        speaker=speaker_id,
+                        listener=listener_id,
+                        kind=kind,
+                        subject=subj,
+                        true_value=true_val,
+                        told_value=told_val,
+                        stored=stored,
+                        acted=False,
+                        listener_gain=0.0,
+                        speaker_gain=0.0,
+                        resolved=False,
+                    )
+                    self._lie_speaker_energy[(speaker_id, tick)] = float(a["energy"][i])
+                    if stored:
+                        self._pending_listener_lies.append({
+                            "speaker": speaker_id,
+                            "listener": listener_id,
+                            "kind": kind,
+                            "subject": subj,
+                            "tick": tick,
+                            "listener_initial_energy": float(a["energy"][j]),
+                        })
 
                 # Reinforce successful transmission for both parties
                 lr_listener = 0.4 * (float(a["genome"][j, G_LEARN]) / 255.0 + 0.1)
@@ -365,6 +587,80 @@ class InfoLayer(Layer):
 
         return True
 
+    def after_step(self) -> None:
+        """End-of-tick hook: detect belief actions and resolve window speaker gains."""
+        if self.sim is None:
+            return
+
+        current_tick = int(getattr(self.sim, "tick", 0))
+        a = self.sim.a
+        width = int(self.sim.cfg.width)
+
+        # 1. Check pending listener actions
+        if self._pending_listener_lies:
+            alive = a["alive"]
+            ids = a["id"]
+            remaining = []
+            for item in self._pending_listener_lies:
+                lie_tick = item["tick"]
+                if current_tick - lie_tick > 50:
+                    continue
+                l_id = item["listener"]
+                candidates = np.flatnonzero(ids == l_id)
+                if not len(candidates) or not alive[candidates[0]]:
+                    continue
+                l_idx = int(candidates[0])
+                l_cell = int(a["y"][l_idx]) * width + int(a["x"][l_idx])
+                l_action = int(a["last_action"][l_idx])
+
+                acted = False
+                k = item["kind"]
+                s = item["subject"]
+                if k == K_PLACE and l_cell == s:
+                    acted = True
+                elif k == K_RECIPE and l_action in (A_REACT, A_EXPLORE):
+                    acted = True
+                elif k == K_PROP and l_action in (A_CONSUME, A_HARVEST):
+                    acted = True
+
+                if acted:
+                    gain = float(a["energy"][l_idx]) - float(item["listener_initial_energy"])
+                    self.mark_acted(
+                        speaker=item["speaker"],
+                        listener=l_id,
+                        subject=s,
+                        tick=lie_tick,
+                        listener_gain=gain,
+                    )
+                else:
+                    remaining.append(item)
+            self._pending_listener_lies = remaining
+
+        # 2. Resolve speaker gains for statements reached N=50 ticks later
+        target_tick = current_tick - 50
+        if target_tick >= 0:
+            def speaker_gain_fn(rec):
+                sp_id = int(rec["speaker"])
+                rec_tick = int(rec["tick"])
+                init_e = self._lie_speaker_energy.get((sp_id, rec_tick))
+                sp_candidates = np.flatnonzero(self.sim.a["id"] == sp_id)
+                if len(sp_candidates) and self.sim.a["alive"][sp_candidates[0]]:
+                    cur_e = float(self.sim.a["energy"][sp_candidates[0]])
+                else:
+                    cur_e = 0.0
+                if init_e is not None:
+                    return cur_e - init_e
+                return cur_e
+
+            self.resolve_ledger(window=target_tick, speaker_gain_fn_or_arrays=speaker_gain_fn)
+
+        # 3. Bound cache size
+        if len(self._lie_speaker_energy) > 10000:
+            old_cutoff = current_tick - 200
+            self._lie_speaker_energy = {
+                k: v for k, v in self._lie_speaker_energy.items() if k[1] >= old_cutoff
+            }
+
     def metrics(self) -> dict[str, float]:
         """Dictionary of information transfer metrics."""
         return {
@@ -377,13 +673,16 @@ class InfoLayer(Layer):
 
     def state_dict(self) -> dict[str, Any]:
         """Numpy arrays and counters saved with Sim.save."""
-        return {
+        d = {
             "production": self.lexicons.production.copy(),
             "assoc": self.lexicons.assoc.copy(),
             "heat_spent": float(self.heat_spent),
             "cumulative_hits": int(self._cumulative_hits),
             "cumulative_attempts": int(self._cumulative_attempts),
         }
+        if hasattr(self, "private_ledger"):
+            d["private_ledger"] = self.private_ledger.to_dict()
+        return d
 
     def load_state_dict(self, d: dict[str, Any]) -> None:
         """Restore state from dictionary."""
@@ -397,3 +696,5 @@ class InfoLayer(Layer):
             self._cumulative_hits = int(d["cumulative_hits"])
         if "cumulative_attempts" in d:
             self._cumulative_attempts = int(d["cumulative_attempts"])
+        if "private_ledger" in d:
+            self.private_ledger = DeceptionLedger.from_dict(d["private_ledger"])

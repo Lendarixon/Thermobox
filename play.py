@@ -12,6 +12,9 @@ def main(argv=None):
     parser.add_argument('--width', type=int, default=48)
     parser.add_argument('--height', type=int, default=48)
     parser.add_argument('--tui', action='store_true')
+    parser.add_argument('--flags', default='', help='world layers to enable (comma list or all): '
+                        'geography,modifiers,matter_effects,info_channels,sexes,discovery_metrics. '
+                        'Default: none (stable baseline).')
     parser.add_argument('--headless-test', type=int, metavar='N')
     args = parser.parse_args(argv)
     if args.agents < 0 or min(args.width, args.height) < 1:
@@ -28,6 +31,11 @@ def main(argv=None):
     cfg = WorldConfig(seed=args.seed, n_agents=args.agents,
                       width=args.width, height=args.height,
                       max_agents=max(20000, args.agents + 1))
+    names = ['geography', 'modifiers', 'matter_effects', 'info_channels', 'sexes', 'discovery_metrics']
+    for flag in (names if args.flags == 'all' else [f for f in args.flags.split(',') if f]):
+        if flag not in names:
+            parser.error('unknown flag ' + flag)
+        setattr(cfg, flag, True)
     game = Game(Sim(cfg))
     if args.headless_test is None:
         game.welcome()

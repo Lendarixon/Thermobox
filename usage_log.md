@@ -38,3 +38,5 @@
 11:56 | agy direct --dangerously-skip-permissions (owner approved) flash-high x5: tune_mod layers_tests ui_layers tune_info tune_matter
 12:20 | agy direct: layers_tests + ui_layers done and verified by lead (53 tests); tune_* still running
 12:37 | agy direct flash-high: liar wiring started; tune_mod/tune_info finished (lead verifying)
+12:45 | lead verified: modifiers alive 1866/1925 (seeds 1,2); info probe success .25->.29 agreement .48->.71; 40 layer tests pass; matter probe verification running
+12:53 | agy direct: stories11 started. FINDING: all layers together -> pop 700->73 by t250, recovers to 240 at t2500 (each alone viable) -> all-on not viable; ship flags OFF default
