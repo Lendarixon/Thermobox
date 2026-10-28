@@ -10,6 +10,7 @@ from collections import namedtuple
 from .contracts import *
 from . import inventory as inv
 from . import knowledge
+from .opportunities import recipe_options
 
 
 Trade = namedtuple("Trade", "tick cell a_id b_id a_cid a_qty b_cid b_qty")
@@ -59,7 +60,12 @@ class Market:
                 props[int(prop)] = value[1]
         elemental = cid < chem.n_elements
         saturation = float(a['sat'][i, cid]) if elemental else 0.0
-        return float(_base_value_kernel(props, float(a['energy'][i]), saturation, elemental))
+        direct = float(_base_value_kernel(props, float(a['energy'][i]), saturation, elemental))
+        recipes = getattr(self, 'recipes', ())
+        if recipes and np.any(a['m_kind'][i] == K_RECIPE):
+            options, _, _ = recipe_options(a, i, chem, recipes, tick, inv.contents(a,i))
+            direct += options.get(cid, 0.)
+        return direct
 
     def utility(self, a, i, cid, qty_have, chem=None):
         """Marginal value of one more unit, using remembered/L2 properties."""

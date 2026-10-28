@@ -16,6 +16,7 @@ from .chem import Chem
 from .ecology import Ecology, _store_kernel
 from .market import Market
 from .metrics import Metrics, EmergenceMetrics, ExchangeAudit, property_belief_metrics
+from .opportunities import recipe_options, believed_yield
 
 
 @knowledge.njit(cache=True)
@@ -239,7 +240,7 @@ class Sim:
         self.eco.bio[:, 1] = 0.02 * self.eco.cap[:, self.eco.food_element]
         # Ambient contact is slower than digestion: stagger illuminated cells
         # without accumulating or reusing the unspent sunlight from past ticks.
-        self.eco.reaction_stride = 64
+        self.eco.reaction_stride = 16
         # Mineral/organic contact opens chemistry beyond the selected edible
         # dimer. Existing local stock and unused sunlight fund each reaction.
         self.eco.mineral_contact = .25
@@ -288,6 +289,7 @@ class Sim:
         self.decision_seconds = 0.0
         self.action_counts = np.zeros(N_ACTIONS, dtype=np.int64)
         self.reactions = []
+        self.market.recipes = self.reactions
         self._snapshot()
 
     def _cell(self, i):
@@ -409,6 +411,11 @@ class Sim:
                                   a['m_stamp'], a['m_src'], a['m_hops'], a['genome'],
                                   indices, a['x'], a['y'], self.cfg.width, self.cfg.height,
                                   self.eco.bio, self.tick, self.rng)
+        # Transient, current-cell senses. No remote stock or NPC cargo is read.
+        cells = a['y'][indices].astype(int) * self.cfg.width + a['x'][indices]
+        self._seen_waste = {int(i): (self.eco.waste_cid[c].copy(), self.eco.waste_qty[c].copy())
+                            for i,c in zip(indices,cells)}
+        self._seen_waste_tick = self.tick
 
     def _choose(self, idx):
         """Batch one-step utilities with a discounted move/harvest lookahead.
@@ -445,6 +452,18 @@ class Sim:
             predicted[:, slot] = ((1 - weight) * predicted[:, slot]
                                   + weight * np.maximum(0, values[rows, best, 1]))
         food_value = predicted * np.minimum(qty, 8) * (ids >= self.cfg.n_elements)
+        # One-batch input/catalyst reserves derive only from held recipe beliefs.
+        recipe_choices = {}
+        for row in np.flatnonzero((kinds == K_RECIPE).any(axis=1)):
+            i = int(idx[row])
+            cargo = inv.contents(a, i)
+            _, reserve, feasible = recipe_options(a, i, self.chem, self.reactions, self.tick, cargo)
+            if energy[row] > 35 * self.cfg.base_metab:
+                for slot, cid in enumerate(ids[row]):
+                    if cid in reserve:
+                        food_value[row,slot] = predicted[row,slot] * max(0., min(8., qty[row,slot]-reserve[cid]))
+            if feasible:
+                recipe_choices[row] = max(feasible, key=lambda item:item[1])
         food_slot = food_value.argmax(axis=1)
         food = food_value[np.arange(n), food_slot]
         # A scarce plant unit can still be worth harvesting when believed
@@ -485,6 +504,25 @@ class Sim:
         # With a food reserve, raw materials have experimental option value.
         u[:, A_HARVEST] = np.maximum(u[:, A_HARVEST], np.where(
             (energy > 75 * self.cfg.base_metab) & (room > 3), 1 + genes[:, G_LEARN], -20))
+        recovery = {}
+        if getattr(self, '_seen_waste_tick', -1) == self.tick:
+            for row in np.flatnonzero((energy > 65*self.cfg.base_metab) & (room > .5)):
+                sensed = self._seen_waste.get(int(idx[row]))
+                if sensed is None:
+                    continue
+                cids, amounts = sensed
+                best_c, best_value = -1, -1.
+                for c,q in zip(cids,amounts):
+                    if c < self.cfg.n_elements or q < .1:
+                        continue
+                    # Visible graph features plus the individual's yield model.
+                    size = len(self.chem.graph(int(c))[0])
+                    value = min(float(q),2.) * (1. + genes[row,G_LEARN]*np.sqrt(size))
+                    if value > best_value:
+                        best_c, best_value = int(c), value
+                if best_c >= 0 and best_value > u[row,A_HARVEST]:
+                    recovery[row] = best_c
+                    u[row,A_HARVEST] = best_value
         # Moving sacrifices a harvest here. Value only the improvement, with
         # two-step discount (move, then harvest/consume), to avoid endless tours
         # of attractive but stale remembered patches.
@@ -506,6 +544,9 @@ class Sim:
         expected_dg = np.min(np.where(recipe, values[:, :, 1], 0), axis=1)
         u[:, A_REACT] = np.where((qty.sum(axis=1) >= 2) & (energy > 12),
                                 0.6 + genes[:, G_LEARN] - 0.3 * expected_dg, -20)
+        for row, (rid, value) in recipe_choices.items():
+            if energy[row] > 55 * self.cfg.base_metab:
+                u[row,A_REACT] = max(u[row,A_REACT], 1. + min(5., value))
         danger = np.max(np.where(kinds == K_DANGER, values[:, :, 0] * confidence, 0), axis=1)
         u[:, A_MOVE] += danger * (1 - genes[:, G_RISK])
         u[:, A_STORE] += danger
@@ -574,8 +615,15 @@ class Sim:
                     dy = 0
                 d["dir"] = (dx, dy)
             elif act == A_CONSUME:
-                d.update(cid=int(ids[row, food_slot[row]]), qty=8.0)
+                d.update(cid=int(ids[row, food_slot[row]]), qty=min(8., float(food_value[row,food_slot[row]])
+                    / max(1e-9,float(predicted[row,food_slot[row]]))))
+            elif act == A_REACT and row in recipe_choices:
+                d['reaction'] = recipe_choices[row][0]
             elif act == A_HARVEST:
+                if row in recovery:
+                    d.update(target=('waste', recovery[row]), qty=2.)
+                    actions[int(i)] = d
+                    continue
                 # Opportunistic mineral collection when believed plants are scarce.
                 d["target"] = (("elem", int(self.rng.integers(self.cfg.n_elements)))
                                if hunger[row] < 0.2 and self.rng.random() < 0.6 else ("bio", int(harvest_kind[row])))
@@ -619,12 +667,10 @@ class Sim:
                 def estimate(side):
                     return sum(estimates[c] * q for c, q in side.items())
                 complexity = max(len(self.chem.graph(c)[0]) for c in r.produces)
-                return estimate(r.produces) - estimate(r.consumes) + (0.4 if explore else 0.05) * complexity
+                return estimate(r.produces) - estimate(r.consumes) + (1.0 if explore else 0.4) * complexity
             rxn = max(candidates, key=lambda r: utility(r) + self.rng.gumbel() * .5, default=None)
         if rxn is None:
             return
-        self.reactions.append(rxn)
-        rid = len(self.reactions) - 1
         if explore:
             self._pay(i, 0.5 * self.cfg.base_metab)
             self._learn_prop(i, next(iter(cargo)))
@@ -635,16 +681,68 @@ class Sim:
                  - self._chemical_energy_local(rxn.consumes)) * extent
         # Cover product exergy as well as the module's activation requirement.
         # This adapter prevents its formation-sign convention creating free fuel.
-        energy = max(rxn.barrier * extent, rxn.dG * extent, delta, 0) + (0.5 if explore else 0)
-        if float(a["energy"][i]) < energy:
+        # Replaying uses a previously observed catalyst. An experiment tries a
+        # spare carried good without consulting the hidden compatibility list.
+        spare = [c for c in sorted(cargo) if c not in rxn.consumes and cargo[c] >= .05]
+        catalyst = (next((c for c in spare if c in rxn.catalysts), None) if selected is not None
+                    else (spare[int(self.rng.integers(len(spare)))] if spare else None))
+        catalyzed = catalyst is not None and catalyst in rxn.catalysts
+        barrier = rxn.barrier * (.5 if catalyzed else 1.)
+        energy = max(barrier * extent, rxn.dG * extent, delta, 0) + (0.5 if explore else 0)
+        # Chemical work can be powered directly by a separate carried fuel.
+        # It does not pass through food assimilation or create free energy.
+        free = float(a['energy'][i])
+        draw = min(energy, max(0., free - 45*self.cfg.base_metab))
+        needed = energy-draw
+        fuels = []
+        _, reserved, _ = recipe_options(a,i,self.chem,self.reactions,self.tick,cargo)
+        for c in sorted(cargo, key=lambda c: believed_yield(a,i,c,self.chem,self.tick)):
+            if c in rxn.consumes or c == catalyst:
+                continue
+            q = max(0., cargo[c]-reserved.get(c,0.))
+            work = .65*self.chem.exergy_value(c)
+            if work > 0 and needed > 1e-9:
+                use = min(q, needed/work)
+                if use > 0:
+                    fuels.append((c,use,work))
+                    needed -= use*work
+        if needed > 1e-6:
+            # No partial fuel destruction on a failed payment.
+            fuels = []
+            draw = energy
+        if free < draw:
             return
-        result = self.chem.react({c: q / extent for c, q in cargo.items()}, rxn, energy / extent, catalyst=None)
+        result = self.chem.react({c: q / extent for c, q in cargo.items()}, rxn, energy / extent, catalyst=catalyst)
         if not result.ok:
             return
+        observed = Reaction(dict(rxn.consumes), dict(rxn.produces), rxn.dG, rxn.barrier,
+                            (catalyst,) if catalyzed else ())
+        # Catalog access alone never grants recipe knowledge. Only a successful
+        # measured rewrite is recorded, including only demonstrated catalysis.
+        if not hasattr(self, '_recipe_index'):
+            self._recipe_index = {}
+        key = (tuple(sorted(observed.consumes.items())), tuple(sorted(observed.produces.items())), observed.catalysts)
+        rid = self._recipe_index.get(key)
+        if rid is None:
+            self.reactions.append(observed)
+            rid = len(self.reactions)-1
+            self._recipe_index[key] = rid
         # Only consumption charges the free store. Reaction release is heat;
         # all useful reaction products remain material in inventory/ecology.
         before = float(a["energy"][i])
-        a["energy"][i] = max(0, float(a["energy"][i]) - energy)
+        a["energy"][i] = max(0, free-draw)
+        work_paid = 0.
+        for cid, quantity, work in fuels:
+            removed = inv.remove(a,i,cid,quantity)
+            self.exchange_audit.discard(int(a['id'][i]),cid,removed)
+            delivered = removed*work
+            work_paid += delivered
+            self.energy_heat += self.chem.exergy_value(cid)*removed-delivered
+            for elem,count in zip(*np.unique(self.chem.graph(cid)[0],return_counts=True)):
+                self._emit(self._cell(i),int(elem),removed*int(count))
+            if not hasattr(self,'_work_by_good'):
+                self._work_by_good = {}
+            self._work_by_good[cid] = self._work_by_good.get(cid,0.)+removed
         for cid, qty in result.consumed.items():
             removed = inv.remove(a, i, cid, qty * extent)
             self.exchange_audit.discard(int(a['id'][i]), cid, removed)
@@ -652,12 +750,13 @@ class Sim:
             self._put(i, cid, qty * extent)
             self._learn_prop(i, cid)
         noisy_dg = rxn.dG + self.rng.normal(0, .15 * max(1, abs(rxn.dG)))
-        knowledge.mem_write(a, i, K_RECIPE, next(iter(rxn.produces)), (rid, noisy_dg, 0),
+        observed_cost = energy / extent * self.rng.lognormal(-.005, .1)
+        knowledge.mem_write(a, i, K_RECIPE, next(iter(rxn.produces)), (rid, noisy_dg, observed_cost),
                             .65, self.tick)
         # The module's formation/exergy signs differ. Account the actual
         # exergy change rather than double-crediting result.released.
-        self.energy_heat += before - float(a["energy"][i]) - delta
-        self._event("explore" if explore else "react", i, dict(reaction=rid))
+        self.energy_heat += before - float(a["energy"][i]) + work_paid - delta
+        self._event("explore" if explore else "react", i, dict(reaction=rid, catalyst=catalyst, extent=extent))
 
     def _chemical_energy_local(self, contents):
         return sum(self.chem.exergy_value(c) * q for c, q in contents.items())
@@ -896,11 +995,23 @@ class Sim:
                 cid, q = int(target), self.eco.harvest(self._cell(i), int(target), amount)
             elif kind == "bio" and target in (0, 1):
                 cid, q = int(self.eco.bio_cids[target]), self.eco.harvest_bio(self._cell(i), int(target), amount)
+            elif kind == 'waste' and isinstance(target, (int,np.integer)):
+                slots = np.flatnonzero(self.eco.waste_cid[self._cell(i)] == target)
+                if not slots.size:
+                    continue
+                slot = int(slots[0])
+                cell = self._cell(i)
+                cid, q = int(target), min(amount, float(self.eco.waste_qty[cell,slot]))
+                self.eco.waste_qty[cell,slot] = max(0., float(self.eco.waste_qty[cell,slot])-q)
+                if self.eco.waste_qty[cell,slot] == 0:
+                    self.eco.waste_cid[cell,slot] = -1
             else:
                 continue
             self._put(i, cid, q)
             if q:
                 self._learn_prop(i, cid)
+                if kind == 'waste':
+                    self._event('recover', i, dict(cid=cid, qty=q))
         for i, d in actions.items():
             if d["act"] in (A_REACT, A_EXPLORE):
                 self._reaction(i, d)
@@ -1151,12 +1262,22 @@ class Sim:
         here = next(c for c in view['cells'] if (c['x'], c['y']) == (x, y))
         # A sub-unit harvest followed by a consume spends two decision periods
         # for less than their metabolic cost. Seek a meaningful meal instead.
-        if here['bio'][0] >= 4:
-            return dict(action)
-        places = [c for c in view['cells'] if c['bio'][0] >= 4]
+        # Both biomass pools contain the same edible compound. Estimate the
+        # share left after visible competitors harvest, instead of repeatedly
+        # walking into a rich but crowded cell and receiving a tiny remainder.
+        def meal(cell):
+            return max(cell['bio']) / (1 + len(cell['agents']))
+        here_meal = meal(here)
+        places = [c for c in view['cells'] if meal(c) >= 4]
+        best = max(places, key=lambda c: meal(c) /
+                   (1 + abs(c['x'] - x) + abs(c['y'] - y)), default=None)
+        best_score = (meal(best) / (1 + abs(best['x']-x) + abs(best['y']-y))) if best else 0
+        if here_meal >= 4 and here_meal >= best_score:
+            result = dict(action)
+            result['target'] = ('bio', int(np.argmax(here['bio'])))
+            return result
         if places:
-            cell = max(places, key=lambda c: c['bio'][0] /
-                       (1 + abs(c['x'] - x) + abs(c['y'] - y)))
+            cell = best
             dx, dy = cell['x'] - x, cell['y'] - y
             return {'act': A_MOVE, 'dir': (int(np.sign(dx)), 0) if dx else (0, int(np.sign(dy)))}
         # Explore the least recently visited legal neighbor if this observed
@@ -1262,6 +1383,7 @@ class Sim:
         obj.market = Market(obj.chem, knowledge, obj.rng, obj.cfg.width)
         obj.market.__dict__.update(obj.__dict__.pop("_market_state"))
         obj._properties = _Properties(obj.chem)
+        obj.market.recipes = obj.reactions
         if not hasattr(obj, 'exchange_audit'):
             # Old checkpoints have no receipt provenance. Start an explicitly
             # empty audit; never infer historical trades from current cargo.

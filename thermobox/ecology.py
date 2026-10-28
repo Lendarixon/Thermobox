@@ -56,11 +56,13 @@ def _diffuse_kernel(cids, quantities, stock, counts, neighbors, degrees, rate):
     lengths = np.zeros(cells, dtype=np.int32)
     for cell in range(cells):
         degree = degrees[cell]
-        local_rate = rate if degree else 0.0
         for slot in range(CELL_WASTE_SLOTS):
             cid, qty = cids[cell, slot], float(quantities[cell, slot])
             if cid < 0 or qty <= 0:
                 continue
+            # Bonded material moves more slowly than monomers. This retains
+            # local reaction chains while leaving all elemental diffusion exact.
+            local_rate = rate / np.sqrt(max(1, counts[cid].sum())) if degree else 0.0
             for edge in range(degree + 1):
                 other = cell if edge == 0 else neighbors[cell, edge - 1]
                 amount = qty * (1 - local_rate) if edge == 0 else qty * local_rate / degree
@@ -293,13 +295,16 @@ class Ecology:
                 budget = float(self._reaction_budget[cell]) if hasattr(self, '_reaction_budget') else self.sunlight
                 delta = (sum(self.chem.exergy_value(c) * q for c, q in rxn.produces.items())
                          - sum(self.chem.exergy_value(c) * q for c, q in rxn.consumes.items()))
-                required = max(rxn.barrier, rxn.dG, delta, 0)
+                catalyst = next((c for c in rxn.catalysts if c not in rxn.consumes
+                                 and contents.get(c, 0) >= .05), None)
+                barrier = rxn.barrier * (.5 if catalyst is not None else 1.)
+                required = max(barrier, rxn.dG, delta, 0)
                 if required > 0:
                     extent = min(extent, budget / required)
                 if extent <= 1e-6:
                     continue
                 result = self.chem.react({c: q / extent for c, q in contents.items()}, rxn,
-                                         energy_in=budget / extent, catalyst=None)
+                                         energy_in=budget / extent, catalyst=catalyst)
                 if not result.ok:
                     continue
                 for cid, qty in result.consumed.items():

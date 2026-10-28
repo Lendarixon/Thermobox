@@ -1,0 +1,20 @@
+TASK_RESULT {"status": "partial", "attempts": [{"spec": "gemini:gemini-3.8-flash-medium", "model": "agy/gemini-3.8-flash-medium", "ok": true, "sec": 156, "tok": "77723/13272", "err": "", "cost_usd": null, "native_session": "36b2498d-23b3-4bfa-8fae-4917741c2842", "cache_read_tokens": 726514, "completed_tools": ["read_file", "run_command"], "trace": "C:\\Users\\ninja\\.claude\\skills\\emode\\agy_logs\\gemini_10620_1793173546807675100.jsonl", "usage": {"input_tokens": 77723, "output_tokens": 13272, "total_tokens": 90995, "cached_input_tokens": 726514, "thinking_tokens": 11139, "processed_tokens": 817509, "source": "agy", "raw": {"input_tokens": 77723, "output_tokens": 13272, "total_tokens": 90995, "thinking_tokens": 11139, "cache_read_tokens": 726514, "_input_excludes_cache": true}, "input_semantics": "excludes_cache"}, "usage_raw": {"input_tokens": 77723, "output_tokens": 13272, "total_tokens": 90995, "thinking_tokens": 11139, "cache_read_tokens": 726514, "_input_excludes_cache": true}, "workflow_rounds": null, "workflow_trace": null, "tool_stats": null}]}
+== gemini:gemini-3.8-flash-medium  [agy/gemini-3.8-flash-medium]  OK  156s  tok=77723/13272  cost=subscription; USD unknown
+| Design Principle / Sub-point | Status | Evidence (file:line) | Assessment / Notes |
+|---|---|---|---|
+| 8-16 elements from seed | IMPLEMENTED | thermobox/chem.py:15-26, contracts.py:16-20 | RNG seeded from int; bounds MIN/MAX_ELEMENTS strictly validated |
+| Compounds as graphs | IMPLEMENTED | thermobox/chem.py:49-71,91-143,157-170 | Canonical (atoms, bonds) tuples via WL refinement & graph search |
+| Fixed-formula energy | IMPLEMENTED | thermobox/chem.py:185-201 | Bond energy formula minus entropy term; invariant under training |
+| Reactions as graph rewrites (dG<0 or energy in) | IMPLEMENTED | thermobox/chem.py:354-413,426-464 | Splits/joins/rewrites; barrier paid & dG strictly funded |
+| Catalysis | IMPLEMENTED | thermobox/chem.py:314,450-452 | Candidate reactions assign catalysts; matching catalyst halves barrier |
+| Mass + energy conservation | IMPLEMENTED | thermobox/chem.py:438-444,455-464; sim.py:311-340 | React checks element counts; released/heat balances; ledger audited |
+| Computed properties (smooth, threshold, retention) | IMPLEMENTED | thermobox/chem.py:207-285 | Graph features, MLP fit, threshold_gate nonlinearity & retained_state |
+| Exergy metabolism or death | IMPLEMENTED | thermobox/sim.py:376,385,1065-1071 | Basal/gene/toxin costs drain energy; energy<=0 causes starvation death |
+| Ordinal value w/ diminishing marginal utility -> bid/ask | PARTIAL | thermobox/market.py:20-32,70-95,140-155 | Diminishing utility implemented, but uses cardinal log u'(x), not ordinal |
+| Time preference, risk, vigilance | PARTIAL | thermobox/contracts.py:25-28; sim.py:490,602; market.py:80-82 | G_TIMEPREF & G_RISK active; vigilance trait/mechanism is MISSING |
+| Actions (harvest, process, trade, move, store, etc.) | PARTIAL | thermobox/contracts.py:31-32; sim.py:608-639,961-1050 | A_INVEST missing in sim; A_STORE is defense-only stance; rest work |
+| Utility over BELIEFS not truth w/ noise at horizon 1-2 | IMPLEMENTED | thermobox/sim.py:435-495,526-531,601-603; market.py:53-68 | Decisions use L2/K_PROP/K_PLACE beliefs, Gumbel noise, 2-step discount |
+| Agents decide in turns (1/N per tick) | IMPLEMENTED | thermobox/contracts.py:164; sim.py:215,937-943 | Staggered cohorts decide on modulo schedule (tick+id)%decide_period==0 |
+| Local pairwise auctions per cell | IMPLEMENTED | thermobox/sim.py:1016-1020; market.py:134-183,195-218 | Co-located offerers/acceptors paired; mutual gain required |
+| No global price | IMPLEMENTED | thermobox/market.py:1,78-95,160-166,246-271 | Subjective bilateral barter ratios; cross-cell dispersion tracked |
+| No money | IMPLEMENTED | thermobox/contracts.py:61-93; market.py:1,102-128,156-183 | Pure commodity-for-commodity swaps; no currency field in state |

@@ -65,9 +65,9 @@ def run_probe(seed: int = 1, n_elements: int = 10, time_cap_s: float = 30.0):
     print(f"Energetics (all): exergy>0 in {exergy_pos}/{n_total} ({exergy_pos/n_total*100:.1f}%), positive net energy in {net_pos}/{n_total} ({net_pos/n_total*100:.1f}%)")
     print(f"Energetics (asm>=7): {len(deep_cmpds)} compounds, {deep_exergy}/{len(deep_cmpds)} ({deep_exergy/len(deep_cmpds)*100:.1f}%) exergy>0, {deep_net_pos} profitable")
     print("Diagnosis:")
-    print("  - MAX_ATOMS/Valence: NOT limiting. Max assembly reaches 11 within MAX_ATOMS=12 via unsaturated bond additions.")
-    print("  - Energy (dG/barrier): NOT limiting. Deeper compounds are energetically profitable (>99.9% exergy>0, high exothermicity).")
-    print("  - Material: LIMITING. Plateaus at 6 in simulation due to intermediate scarcity, spatial dilution, and metabolic consumption.")
+    print("  - Synthetic reachability only: unlimited supplied reactants and 1000 energy per attempt.")
+    print("  - Positive net uses the standalone formation convention; Sim also pays product exergy rise.")
+    print("  - No real-sim scarcity or causal bottleneck is measured here; use scripts/depth_check.py.")
 
 
 if __name__ == "__main__":

@@ -20,3 +20,5 @@
 08:20 | gemini-3.8-flash-medium x8 | extra tests x7 + ARCHITECTURE.md | all OK, patches applied; 289 pass 1 xfail
 08:35 | gemini x5 wave2 | analyze_events, sim_extra, headless_cli, assembly_probe, PLAYER_GUIDE | applied (cli task flagged failed: read_file err, but tests pass per own run)
 08:45 | local:coder | test_game_logic.py (25s; 7/9 ok first pass, 2 fixed by lead)
+08:32 | codex | depth (material scarcity/assembly) | started; gemini circuit open until 08:34 (audits retry later)
+08:50 | gemini x3 audits OK -> docs/AUDIT_*.md
