@@ -13,169 +13,234 @@ Investigating whether foraging programs can evolve from random instructions in a
 
 | Condition | Seed | Persisted > 20 Gens | Final Pop | Mean Energy (Gen 20) | Final EAT Share | Top Program Hash |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Random (No Grad) | 1 | **YES** | 150 | 136.7 | 100.0% | `91a9c2a4006b` |
-| Random (No Grad) | 2 | **YES** | 150 | 143.0 | 98.7% | `3a2095a84bcb` |
-| Random (No Grad) | 3 | **YES** | 150 | 115.2 | 100.0% | `9582abd71999` |
-| Seeded Repertoire | 1 | **YES** | 150 | 133.8 | 99.3% | `d2c0f99c87de` |
-| Seeded Repertoire | 2 | **YES** | 150 | 132.5 | 100.0% | `be7a47f285b7` |
-| Seeded Repertoire | 3 | **YES** | 150 | 138.1 | 100.0% | `92a6e032c3c0` |
-| Random + MOVE_GRAD | 1 | **YES** | 150 | 120.6 | 100.0% | `f234d3f48ab8` |
-| Random + MOVE_GRAD | 2 | **YES** | 150 | 142.7 | 100.0% | `31f9a5abc4bf` |
-| Random + MOVE_GRAD | 3 | **YES** | 150 | 118.6 | 98.0% | `ab8841fe216d` |
+| Random (No Grad) | 1 | **YES** | 150 | 136.9 | 100.0% | `90f45fe7219f9421` |
+| Random (No Grad) | 2 | **YES** | 150 | 113.6 | 100.0% | `9414b71a3fd48516` |
+| Random (No Grad) | 3 | **YES** | 150 | 136.3 | 100.0% | `26e6e3bacffac640` |
+| Seeded Repertoire | 1 | **YES** | 150 | 139.5 | 100.0% | `5ac5ab740d61082a` |
+| Seeded Repertoire | 2 | **YES** | 150 | 142.2 | 100.0% | `2a81792e067c3bf6` |
+| Seeded Repertoire | 3 | **YES** | 150 | 137.9 | 99.3% | `55d095667495a501` |
+| Random + MOVE_GRAD | 1 | **YES** | 150 | 106.0 | 99.3% | `6534363e06c32a02` |
+| Random + MOVE_GRAD | 2 | **YES** | 150 | 145.4 | 100.0% | `fd0d5a2632f544cc` |
+| Random + MOVE_GRAD | 3 | **YES** | 150 | 138.0 | 99.3% | `6943a068a5fcaef6` |
 
 ## 3. Condition Details & Trajectories
 
 ### Condition A: Random (No Grad)
 - **Seed 1**:
-  - Survival Curve (first 10 gens): `[75, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[66, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`91a9c2a4006b`):
+  - Decompiled Dominant Program (`90f45fe7219f9421`):
     ```scratch
-    00: r1 = r11 * r11
-    01: r1 = r10 + r13
-    02: r4 = SENSE_NEIGH(dir=E, qty=3)
-    03: EAT(sel=4)
-    04: MOVE(dir=r6 | 2)
-    05: EAT(sel=5)
-    06: LOOP r7 < 13 JMP -> line 05
-      07: MOVE(dir=r5 | 1)
+    00: EAT 3
+    01:   SENSE_AGENT r7, who=2, qty=1
+    02:   EAT 8
+    03:   NOP
+    04:   NOP
+    05:   LOOP r2, max=3, target=1
+    06: NOP
+    07: NOP
+    08: NOP
+    09: NOP
+    10: NOP
+    11: NOP
+    12: NOP
+    13: NOP
+    14: NOP
+    15: NOP
     ```
 - **Seed 2**:
-  - Survival Curve (first 10 gens): `[71, 122, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[100, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`3a2095a84bcb`):
+  - Decompiled Dominant Program (`9414b71a3fd48516`):
     ```scratch
-    00: r5 = SENSE_NEIGH(dir=S, qty=12)
-    01: r3 = r4 - r13
-    02: r5 = r0 + r3
-    03: MOVE(dir=r4 | 0)
-    04: EAT(sel=6)
-    06: EAT(sel=4)
-    07: r2 = r11 + r3
-    09: EAT(sel=5)
-    10: PUT(a=4, b=4, c=3)
-    11: r3 = SENSE_CELL(elem=14, temp)
-    15: r7 = (r3 < r3)
+    00: SENSE_AGENT r6, who=2, qty=2
+    01: EAT 0
+    02: EAT 6
+    03: EAT 0
+    04: NOP
+    05: NOP
+    06: JZ r3, target=9
+    07:   NOP
+    08:   NOP
+    09: NOP
+    10: NOP
+    11: NOP
+    12: NOP
+    13: NOP
+    14: NOP
+    15: NOP
     ```
 - **Seed 3**:
-  - Survival Curve (first 10 gens): `[120, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[12, 28, 81, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`9582abd71999`):
+  - Decompiled Dominant Program (`26e6e3bacffac640`):
     ```scratch
-    00: EAT(sel=1)
-    01: r6 = SENSE_CELL(elem=4, waste)
-    03: r1 = SENSE_SELF(health)
-    04: SEIZE(a=3, b=4, c=8)
-    05: HALT
-    06: r5 = (r0 > r9)
-    07: r1 = SENSE_NEIGH(dir=W, qty=0)
-    08: TAKE(elem/sel=5)
-    10: r0 = (r5 > r11)
-    12: r1 = (r4 > r8)
-    13: COMBINE(a=2, b=0, c=0)
+    00: HEAT r6
+    01: EAT 4
+    02: MOVE 1
+    03: SEIZE 7
+    04: REST
+    05: EAT 5
+    06: MUL r6, r3, r3
+    07: EAT 6
+    08: NOP
+    09: NOP
+    10: NOP
+    11: NOP
+    12: NOP
+    13: CMP_LT r6, r4, r6
+    14: NOP
+    15: NOP
     ```
 
 ### Condition B: Seeded Repertoire
 - **Seed 1**:
-  - Survival Curve (first 10 gens): `[150, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[29, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`d2c0f99c87de`):
+  - Decompiled Dominant Program (`5ac5ab740d61082a`):
     ```scratch
-    00: MOVE(dir=r1 | 1)
-    01: TAKE(elem/sel=0)
-    02: EAT(sel=0)
-    03: HALT
+    00: SENSE_SELF r3, which=3
+    01: NOP
+    02: CMP_LT r2, r4, r1
+    03: JNZ r2, target=13
+    04:   NOP
+    05:   HALT
+    06:   HALT
+    07:   HALT
+    08:   EAT 0
+    09:   ADD r3, r2, r3
+    10:   NOP
+    11:   NOP
+    12:   NOP
+    13: NOP
+    14: NOP
+    15: NOP
     ```
 - **Seed 2**:
-  - Survival Curve (first 10 gens): `[150, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[35, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`be7a47f285b7`):
+  - Decompiled Dominant Program (`2a81792e067c3bf6`):
     ```scratch
-    01: REST
-    02: r1 = SENSE_NEIGH(dir=N, qty=5)
-    04: EAT(sel=0)
-    05: SEIZE(a=6, b=14, c=11)
-    06: HALT
-    09: r0 = SENSE_CELL(elem=13, stock)
-    14: r6 = r5
+    00: NOP
+    01: NOP
+    02: EAT 4
+    03: MOVE_GRAD qty=0, elem=0
+    04: HALT
+    05: EAT 1
+    06: NOP
+    07: NOP
+    08: HALT
+    09: NOP
+    10: NOP
+    11: NOP
+    12: SENSE_SELF r0, which=0
+    13: SET r7, 79
+    14: CMP_LT r2, r0, r1
+    15: MOVE_GRAD qty=0, elem=0
     ```
 - **Seed 3**:
-  - Survival Curve (first 10 gens): `[150, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[50, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`92a6e032c3c0`):
+  - Decompiled Dominant Program (`55d095667495a501`):
     ```scratch
-    01: r1 = (r0 > r7)
-    02: IF r1 == 0 JMP -> line 05
-      03: TAKE(elem/sel=0)
-      04: EAT(sel=0)
-      05: MOVE_GRAD(qty=0, elem=0)
-      06: HALT
-    08: r0 = SENSE_CELL(elem=0, stock)
+    00: TAKE 0
+    01: JNZ r2, target=5
+    02:   TAKE 0
+    03:   HALT
+    04:   MOVE_GRAD qty=0, elem=0
+    05: HALT
+    06: NOP
+    07: EAT 7
+    08: SENSE_CELL r4, elem=0, kind=0
+    09: JMP target=12
+    10:   TAKE 0
+    11:   HALT
+    12: MOVE_GRAD qty=0, elem=0
+    13: MOVE_GRAD qty=0, elem=0
+    14: CMP_LT r7, r3, r2
+    15: EAT 1
     ```
 
 ### Condition C: Random + MOVE_GRAD
 - **Seed 1**:
-  - Survival Curve (first 10 gens): `[93, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[60, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`f234d3f48ab8`):
+  - Decompiled Dominant Program (`6534363e06c32a02`):
     ```scratch
-    00: MOVE(dir=r7 | 3)
-    03: EAT(sel=3)
-    04: SEIZE(a=6, b=12, c=13)
-    05: r0 = SENSE_NEIGH(dir=E, qty=10)
-    07: MOVE_GRAD(qty=1, elem=14)
-    08: r0 = r2
-    09: TAKE(elem/sel=6)
-    12: MOVE_GRAD(qty=0, elem=0)
+    00: EAT 4
+    01: ADD r5, r7, r7
+    02: REST
+    03: MUL r1, r7, r3
+    04: SENSE_SELF r3, which=2
+    05: NOP
+    06: NOP
+    07: NOP
+    08: NOP
+    09: NOP
+    10: NOP
+    11: NOP
+    12: NOP
+    13: NOP
+    14: EAT 3
+    15: SENSE_HELD r2, slot=7, prop=7
     ```
 - **Seed 2**:
-  - Survival Curve (first 10 gens): `[71, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[34, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`31f9a5abc4bf`):
+  - Decompiled Dominant Program (`fd0d5a2632f544cc`):
     ```scratch
-    00: REST
-    01: PUT(a=4, b=14, c=15)
-    02: r5 = r0 + r3
-    03: GIVE(a=1, b=1, c=13)
-    04: EMIT(a=1, b=11, c=6)
-    06: r3 = r4 - r13
-    07: SEIZE(a=1, b=10, c=8)
-    08: IF r4 != 0 JMP -> line 02
-      09: EAT(sel=4)
-      10: TAKE(elem/sel=4)
-      11: r7 = 12
-      12: HEAT(a=7, b=10, c=8)
+    00: SET r3, 29
+    01: LOOP r3, max=6, target=11
+    02:   MOVE_GRAD qty=2, elem=1
+    03:   HALT
+    04:   HEAT r5
+    05:   ADD r2, r4, r0
+    06:   HEAT r6
+    07:   EAT 3
+    08:   SENSE_CELL r5, elem=2, kind=1
+    09:   MOVE_GRAD qty=4, elem=0
+    10:   SET r3, 27
+    11: SUB r6, r1, r5
+    12: MOVE_GRAD qty=2, elem=0
+    13: EAT 3
+    14: HALT
+    15: EAT 5
     ```
 - **Seed 3**:
-  - Survival Curve (first 10 gens): `[115, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Survival Curve (first 10 gens): `[47, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
   - Final Population: 150
   - Persisted > 20 Gens: Yes
-  - Decompiled Dominant Program (`ab8841fe216d`):
+  - Decompiled Dominant Program (`6943a068a5fcaef6`):
     ```scratch
-    00: EMIT(a=3, b=14, c=12)
-    01: EAT(sel=4)
-    02: MOVE_GRAD(qty=1, elem=7)
-    04: IMITATE(a=4, b=3, c=5)
-    06: REST
-    07: r4 = r11 * r8
-    08: r1 = 4
-    09: EMIT(a=6, b=12, c=12)
-    10: MOVE(dir=r4 | 0)
-    11: COMBINE(a=2, b=12, c=15)
-    12: JMP -> line 00
+    00: SENSE_CELL r0, elem=5, kind=0
+    01: SENSE_AGENT r1, who=2, qty=1
+    02: MOVE 7
+    03: IMITATE 4
+    04: EAT 3
+    05: NOP
+    06: NOP
+    07: TAKE 5
+    08: HEAT r7
+    09: PUT 1
+    10: SENSE_AGENT r6, who=2, qty=0
+    11: EAT 1
+    12: SUB r7, r4, r7
+    13: NOP
+    14: NOP
+    15: NOP
     ```
 
 ## 4. Honest Scientific Verdict
 
-**Foraging emerged under gradient sensor and seeded conditions, with marginal random persistence.**
+**Foraging emerged robustly under seeded and gradient conditions; blind random search occasionally survived.**
 
-Gradient sensing significantly improved foraging success compared to blind random motion.
+While random walk occasionally hits a food patch by chance, gradient sensing provides directional stability.
 

@@ -137,7 +137,7 @@ class CostTable(np.ndarray):
     def __getitem__(self, key: Any) -> Any:
         if isinstance(key, str):
             if key in OPS:
-                return float(super().__getitem__(OPS[key]))
+                return round(float(super().__getitem__(OPS[key])), 6)
             raise KeyError(f"Unknown op name: {key}")
         return super().__getitem__(key)
 
@@ -230,6 +230,9 @@ def run(
     used = np.zeros(n, dtype=np.int32)
     cost = np.zeros(n, dtype=np.float32)
 
+    if length > 0:
+        out_pc = np.mod(out_pc, length)
+
     if length == 0 or budget <= 0 or n == 0:
         return {
             "action_op": action_op,
@@ -240,8 +243,6 @@ def run(
             "pc": out_pc,
         }
 
-    # Ensure initial program counter is within bounds
-    out_pc = np.mod(out_pc, length)
     halted = np.zeros(n, dtype=bool)
 
     num_ops = len(OP_COST)

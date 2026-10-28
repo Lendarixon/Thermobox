@@ -10,8 +10,7 @@ from thermobox.programs.memes import (
     motif_hash,
     extract_motifs,
     program_contains_motif,
-    belief_override,
-    delusion_index,
+    belief_divergence,
     transmit,
     TransmitResult,
     MotifRecord,
@@ -37,48 +36,29 @@ def _make_dummy_program(n: int, max_len: int = 16, default_op: int = 6) -> np.nd
     return progs
 
 
-def test_belief_override_low_and_high_confidence():
-    """
-    Card V7: belief_override: low confidence leaves senses unchanged, high confidence overrides.
-    """
-    sensed = 100.0
-    belief_val = 10.0
-    gain = 12.0
+def test_belief_divergence():
+    """Card V7: purely descriptive metric belief_divergence(belief_used, truth)."""
+    # Scalar inputs
+    assert belief_divergence(10.0, 10.0) == 0.0
+    assert belief_divergence(10.0, 15.0) == 5.0
+    assert belief_divergence(20.0, 5.0) == 15.0
+    assert isinstance(belief_divergence(10.0, 15.0), float)
 
-    # Low confidence (conf = 0.05 < 0.5): should remain close to sensed
-    seen_low = belief_override(sensed, belief_val, belief_conf=0.05, gain=gain)
-    assert abs(seen_low - sensed) < 1.0
-    d_low = delusion_index(sensed, seen_low)
-    assert d_low < 1.0
-
-    # High confidence (conf = 0.95 > 0.5): should be overridden by belief
-    seen_high = belief_override(sensed, belief_val, belief_conf=0.95, gain=gain)
-    assert abs(seen_high - belief_val) < 1.0
-    d_high = delusion_index(sensed, seen_high)
-    assert d_high > 80.0
-
-    # Vectorised belief override
-    s_arr = np.array([100.0, 100.0])
-    b_arr = np.array([0.0, 0.0])
-    c_arr = np.array([0.01, 0.99])
-    seen_arr = belief_override(s_arr, b_arr, c_arr, gain=15.0)
-    assert isinstance(seen_arr, np.ndarray)
-    assert abs(seen_arr[0] - 100.0) < 1.0
-    assert abs(seen_arr[1] - 0.0) < 1.0
-
-
-def test_delusion_index():
-    """Card V7: expose delusion_index(sensed, seen)."""
-    # Scalar
-    assert delusion_index(10.0, 10.0) == 0.0
-    assert delusion_index(10.0, 15.0) == 5.0
-    assert delusion_index(20.0, 5.0) == 15.0
-
-    # Vector
-    s = np.array([10.0, 20.0, 30.0])
-    v = np.array([12.0, 15.0, 30.0])
-    d = delusion_index(s, v)
+    # Vector / array inputs
+    b = np.array([12.0, 15.0, 30.0])
+    t = np.array([10.0, 20.0, 30.0])
+    d = belief_divergence(b, t)
+    assert isinstance(d, np.ndarray)
     np.testing.assert_allclose(d, [2.0, 5.0, 0.0])
+
+    # Sequence / broadcast inputs
+    d_seq = belief_divergence([10.0, 20.0], [12.0, 15.0])
+    assert isinstance(d_seq, np.ndarray)
+    np.testing.assert_allclose(d_seq, [2.0, 5.0])
+
+    d_broadcast = belief_divergence(b, 10.0)
+    assert isinstance(d_broadcast, np.ndarray)
+    np.testing.assert_allclose(d_broadcast, [2.0, 5.0, 20.0])
 
 
 def test_maladaptive_meme_spreads_under_prestige():

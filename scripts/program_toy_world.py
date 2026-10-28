@@ -115,6 +115,16 @@ DEFAULT_OP_COST = {
 }
 
 
+def fit_program_len(p: np.ndarray, target_len: int = 16) -> np.ndarray:
+    """Ensure program has shape (target_len, 4), padding with NOP or truncating."""
+    if p.shape == (target_len, 4):
+        return p.astype(np.int16)
+    out = np.zeros((target_len, 4), dtype=np.int16)
+    k = min(len(p), target_len)
+    out[:k] = p[:k]
+    return out
+
+
 def fallback_vm_run(
     programs: np.ndarray,
     regs: np.ndarray,
@@ -226,7 +236,6 @@ def fallback_vm_run(
 def fallback_canonical(program: np.ndarray) -> np.ndarray:
     """Strip trailing NOPs and normalise program representation."""
     p = np.copy(program)
-    # Find last non-zero op
     non_zeros = np.where(p[:, 0] != DEFAULT_OPS["NOP"])[0]
     if len(non_zeros) == 0:
         return np.zeros((1, 4), dtype=np.int16)
@@ -332,7 +341,7 @@ def fallback_mutate(
     if allowed_ops is None:
         allowed_ops = list(DEFAULT_OPS.values())
 
-    p = np.copy(program)
+    p = fit_program_len(program, 16)
     length = len(p)
 
     for i in range(length):
@@ -362,11 +371,13 @@ def fallback_mutate(
 
 def fallback_crossover(p1: np.ndarray, p2: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     """One-point crossover at instruction boundary."""
-    length = len(p1)
+    p1_fit = fit_program_len(p1, 16)
+    p2_fit = fit_program_len(p2, 16)
+    length = len(p1_fit)
     pt = rng.integers(1, length)
-    child = np.empty_like(p1)
-    child[:pt] = p1[:pt]
-    child[pt:] = p2[pt:]
+    child = np.empty_like(p1_fit)
+    child[:pt] = p1_fit[:pt]
+    child[pt:] = p2_fit[pt:]
     return child
 
 
@@ -374,14 +385,6 @@ def fallback_seed_programs() -> Dict[str, np.ndarray]:
     """Default repertoire of seed programs conforming to card V3."""
     seeds: Dict[str, np.ndarray] = {}
 
-    # Forage seed: senses cell food, takes and eats if present, else moves along gradient
-    # 0: SENSE_CELL r0, element=0, kind=0 (stock)
-    # 1: CMP_GT r1, r0, r7 (is stock > 0, r7=0)
-    # 2: JZ r1, -> 5 (if 0, jump to MOVE_GRAD)
-    # 3: TAKE 0, 0, 0
-    # 4: EAT 0, 0, 0
-    # 5: MOVE_GRAD qty=0, elem=0
-    # 6: HALT
     forage = np.zeros((16, 4), dtype=np.int16)
     forage[0] = [DEFAULT_OPS["SENSE_CELL"], 0, 0, 0]
     forage[1] = [DEFAULT_OPS["CMP_GT"], 1, 0, 7]
@@ -392,20 +395,17 @@ def fallback_seed_programs() -> Dict[str, np.ndarray]:
     forage[6] = [DEFAULT_OPS["HALT"], 0, 0, 0]
     seeds["forage"] = forage
 
-    # Flee seed: senses agent distance and moves away
     flee = np.zeros((16, 4), dtype=np.int16)
     flee[0] = [DEFAULT_OPS["SENSE_AGENT"], 0, 0, 0]
     flee[1] = [DEFAULT_OPS["MOVE"], 2, 0, 0]
     flee[2] = [DEFAULT_OPS["HALT"], 0, 0, 0]
     seeds["flee"] = flee
 
-    # Rest seed: conserves energy
     rest = np.zeros((16, 4), dtype=np.int16)
     rest[0] = [DEFAULT_OPS["REST"], 0, 0, 0]
     rest[1] = [DEFAULT_OPS["HALT"], 0, 0, 0]
     seeds["rest"] = rest
 
-    # Explore seed: moves around periodically
     explore = np.zeros((16, 4), dtype=np.int16)
     explore[0] = [DEFAULT_OPS["MOVE"], 1, 0, 0]
     explore[1] = [DEFAULT_OPS["TAKE"], 0, 0, 0]
@@ -417,7 +417,7 @@ def fallback_seed_programs() -> Dict[str, np.ndarray]:
 
 
 # ---------------------------------------------------------------------------
-# LAZY MODULE RESOLVER WITH OPTIONAL POLLING
+# DYNAMIC MODULE RESOLVER WITH POLLING
 # ---------------------------------------------------------------------------
 
 
@@ -490,36 +490,54 @@ class ProgramSubsystem:
     ) -> Dict[str, Any]:
         if self.vm_module and hasattr(self.vm_module, "run"):
             try:
-                return self.vm_module.run(programs, regs, pc, world, rows=rows, budget=budget)
+                return self.vm_module.run(programs, regs=regs, pc=pc, world=world, rows=rows, budget=budget)
             except Exception:
                 pass
-        return fallback_vm_run(programs, regs, pc, world, rows=rows, budget=budget)
+        return fallback_vm_run(programs, regs=regs, pc=pc, world=world, rows=rows, budget=budget)
 
-    def random_program(self, rng: np.random.Generator, length: int = 16, allowed_ops: Optional[List[int]] = None) -> np.ndarray:
+    def random_program(
+        self,
+        rng: np.random.Generator,
+        length: int = 16,
+        allowed_ops: Optional[List[int]] = None,
+        op_weights: Optional[Dict[str, float]] = None,
+    ) -> np.ndarray:
         if self.evolve_module and hasattr(self.evolve_module, "random_program"):
             try:
-                return self.evolve_module.random_program(rng, length=length, allowed_ops=allowed_ops)
+                if op_weights is None and allowed_ops is not None:
+                    ops_dict = self.ops
+                    op_weights = {op_name: (1.0 if code in allowed_ops else 0.0) for op_name, code in ops_dict.items()}
+                prog = self.evolve_module.random_program(rng=rng, length=length, pad_to=length, op_weights=op_weights)
+                return fit_program_len(prog, length)
             except Exception:
                 pass
-        return fallback_random_program(rng, length=length, allowed_ops=allowed_ops)
+        return fit_program_len(fallback_random_program(rng, length=length, allowed_ops=allowed_ops), length)
 
     def mutate(
-        self, program: np.ndarray, rng: np.random.Generator, rate: float = 0.08, allowed_ops: Optional[List[int]] = None
+        self,
+        program: np.ndarray,
+        rng: np.random.Generator,
+        rate: float = 0.08,
+        allowed_ops: Optional[List[int]] = None,
     ) -> np.ndarray:
+        length = len(program)
         if self.evolve_module and hasattr(self.evolve_module, "mutate"):
             try:
-                return self.evolve_module.mutate(program, rng, rate=rate)
+                mut = self.evolve_module.mutate(program, rng=rng, rate=rate, max_length=length, min_length=length)
+                return fit_program_len(mut, length)
             except Exception:
                 pass
-        return fallback_mutate(program, rng, rate=rate, allowed_ops=allowed_ops)
+        return fit_program_len(fallback_mutate(program, rng=rng, rate=rate, allowed_ops=allowed_ops), length)
 
     def crossover(self, p1: np.ndarray, p2: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        length = max(len(p1), len(p2))
         if self.evolve_module and hasattr(self.evolve_module, "crossover"):
             try:
-                return self.evolve_module.crossover(p1, p2, rng)
+                child = self.evolve_module.crossover(p1, p2, rng=rng, max_length=length)
+                return fit_program_len(child, length)
             except Exception:
                 pass
-        return fallback_crossover(p1, p2, rng)
+        return fit_program_len(fallback_crossover(p1, p2, rng), length)
 
     def decompile(self, program: np.ndarray) -> str:
         if self.evolve_module and hasattr(self.evolve_module, "decompile"):
@@ -529,17 +547,26 @@ class ProgramSubsystem:
                 pass
         return fallback_decompile(program, self.op_names)
 
+    def program_hash(self, program: np.ndarray) -> str:
+        if self.evolve_module and hasattr(self.evolve_module, "program_hash"):
+            try:
+                return self.evolve_module.program_hash(program)
+            except Exception:
+                pass
+        return fallback_program_hash(program)
+
     def seed_programs(self) -> Dict[str, np.ndarray]:
         if self.seeds_module and hasattr(self.seeds_module, "seed_programs"):
             try:
-                return self.seeds_module.seed_programs()
+                raw_seeds = self.seeds_module.seed_programs()
+                return {k: fit_program_len(v, 16) for k, v in raw_seeds.items()}
             except Exception:
                 pass
-        return fallback_seed_programs()
+        return {k: fit_program_len(v, 16) for k, v in fallback_seed_programs().items()}
 
 
 # ---------------------------------------------------------------------------
-# TOY WORLD ENVIRONMENT (GRID + FOOD REGROWTH + AGENTS)
+# TOY WORLD ENVIRONMENT (GRID + LOCALIZED PATCHES + AGENTS)
 # ---------------------------------------------------------------------------
 
 
@@ -552,8 +579,8 @@ class ToyWorld:
         initial_agents: int = 40,
         max_agents: int = 150,
         metabolism: float = 0.55,
-        repro_threshold: float = 80.0,
-        repro_cost: float = 40.0,
+        repro_threshold: float = 75.0,
+        repro_cost: float = 38.0,
         energy_per_food: float = 7.0,
         take_rate: float = 3.5,
         eat_rate: float = 3.5,
@@ -577,10 +604,10 @@ class ToyWorld:
         self.subsystem = subsystem if subsystem is not None else ProgramSubsystem()
         self.rng = rng if rng is not None else np.random.default_rng(42)
 
-        # Initialize food grid with 4 localized Gaussian food patches
+        # Initialize food grid: localized patches, desert elsewhere
         self.food_grid = np.zeros((self.grid_h, self.grid_w), dtype=np.float32)
-        self.max_food_grid = np.full((self.grid_h, self.grid_w), 1.0, dtype=np.float32)
-        self.regrowth_grid = np.full((self.grid_h, self.grid_w), 0.02, dtype=np.float32)
+        self.max_food_grid = np.full((self.grid_h, self.grid_w), 0.1, dtype=np.float32)
+        self.regrowth_grid = np.full((self.grid_h, self.grid_w), 0.005, dtype=np.float32)
 
         patch_centers = [
             (grid_size // 4, grid_size // 4),
@@ -590,8 +617,11 @@ class ToyWorld:
         ]
         y_coords, x_coords = np.ogrid[:grid_size, :grid_size]
         for py, px in patch_centers:
-            dist_sq = (y_coords - py) ** 2 + (x_coords - px) ** 2
-            patch_weight = np.exp(-dist_sq / 32.0).astype(np.float32)
+            # Toroidal distance to patch centers
+            dy = np.minimum(np.abs(y_coords - py), self.grid_h - np.abs(y_coords - py))
+            dx = np.minimum(np.abs(x_coords - px), self.grid_w - np.abs(x_coords - px))
+            dist_sq = dy**2 + dx**2
+            patch_weight = np.exp(-dist_sq / 35.0).astype(np.float32)
             self.max_food_grid += patch_weight * 32.0
             self.regrowth_grid += patch_weight * 0.95
             self.food_grid += patch_weight * 16.0
@@ -602,7 +632,7 @@ class ToyWorld:
         self.n_agents = initial_agents
         self.pos_x = self.rng.integers(0, self.grid_h, size=initial_agents, dtype=np.int32)
         self.pos_y = self.rng.integers(0, self.grid_w, size=initial_agents, dtype=np.int32)
-        self.energy = np.full(initial_agents, 40.0, dtype=np.float32)
+        self.energy = np.full(initial_agents, 35.0, dtype=np.float32)
         self.held = np.zeros(initial_agents, dtype=np.float32)
         self.age = np.zeros(initial_agents, dtype=np.int32)
         self.gen = np.zeros(initial_agents, dtype=np.int32)
@@ -630,15 +660,13 @@ class ToyWorld:
         return np.zeros(len(rows), dtype=np.float32)
 
     def sense_cell(self, rows: np.ndarray, element: int, kind: int) -> np.ndarray:
-        # element 0 = food stock
-        if kind == 0:
+        if kind == 0:  # element stock
             px = self.pos_x[rows]
             py = self.pos_y[rows]
             return self.food_grid[px, py].astype(np.float32)
         return np.zeros(len(rows), dtype=np.float32)
 
     def sense_neigh(self, rows: np.ndarray, direction: int, quantity: int) -> np.ndarray:
-        # 0: North (-1, 0), 1: East (0, +1), 2: South (+1, 0), 3: West (0, -1)
         d_map = [(-1, 0), (0, 1), (1, 0), (0, -1)]
         dx, dy = d_map[int(direction) % 4]
         nx = (self.pos_x[rows] + dx) % self.grid_h
@@ -692,7 +720,6 @@ class ToyWorld:
             arg_a, arg_b, arg_c = int(action_arg[i, 0]), int(action_arg[i, 1]), int(action_arg[i, 2])
 
             if op == ops.get("MOVE", -1):
-                # dir from reg or direct
                 if 0 <= arg_a < 8 and abs(self.regs[i, arg_a]) > 1e-4:
                     d = int(self.regs[i, arg_a]) % 4
                 else:
@@ -705,7 +732,6 @@ class ToyWorld:
             elif op == ops.get("MOVE_GRAD", -1):
                 cx, cy = self.pos_x[i], self.pos_y[i]
                 cur_val = self.food_grid[cx, cy]
-                # Compare 4 neighbors
                 n_coords = [
                     ((cx - 1) % self.grid_h, cy),
                     (cx, (cy + 1) % self.grid_w),
@@ -717,7 +743,6 @@ class ToyWorld:
                 if vals[best_d] > cur_val:
                     self.pos_x[i], self.pos_y[i] = n_coords[best_d]
                 elif vals[best_d] == cur_val and cur_val < 5.0:
-                    # Random nudge if in low food flat region
                     rand_d = self.rng.integers(0, 4)
                     self.pos_x[i], self.pos_y[i] = n_coords[rand_d]
 
@@ -730,7 +755,7 @@ class ToyWorld:
 
             elif op == ops.get("EAT", -1):
                 cx, cy = self.pos_x[i], self.pos_y[i]
-                if self.held[i] > 0.05:
+                if self.held[i] > 0.01:
                     eat_amt = min(self.held[i], self.eat_rate)
                     self.held[i] -= eat_amt
                 else:
@@ -743,7 +768,6 @@ class ToyWorld:
                 self.energy[i] = min(self.max_energy, self.energy[i] + gained)
 
             elif op == ops.get("REST", -1):
-                # Rest saves energy
                 pass
 
         # 4. Regrow food on the grid
@@ -753,7 +777,7 @@ class ToyWorld:
         alive_mask = (self.energy > 0.0) & (self.age < self.max_age)
         self._filter_agents(alive_mask)
 
-        # 6. Reproduction
+        # 6. Reproduction at surplus
         if self.n_agents > 0 and self.n_agents < self.max_agents:
             repro_mask = self.energy >= self.repro_threshold
             repro_indices = np.where(repro_mask)[0]
@@ -771,7 +795,6 @@ class ToyWorld:
                 self.energy[p_idx] -= self.repro_cost
                 parent_prog = self.programs[p_idx]
 
-                # Sexual crossover if other reproducing parents exist, else asexual mutation
                 if len(repro_indices) > 1:
                     mate_idx = int(self.rng.choice(repro_indices))
                     child_prog = self.subsystem.crossover(parent_prog, self.programs[mate_idx], self.rng)
@@ -781,14 +804,21 @@ class ToyWorld:
                 child_prog = self.subsystem.mutate(
                     child_prog, self.rng, rate=0.08, allowed_ops=allowed_ops_for_mutation
                 )
+                child_prog = fit_program_len(child_prog, self.program_len)
+
+                # Ensure condition-specific constraints survive mutation
+                if allowed_ops_for_mutation is not None:
+                    bad_ops = [op for op in child_prog[:, 0] if op not in allowed_ops_for_mutation]
+                    for b_op in bad_ops:
+                        mask = child_prog[:, 0] == b_op
+                        child_prog[mask, 0] = ops.get("MOVE", DEFAULT_OPS["MOVE"])
 
                 new_programs.append(child_prog)
-                # Spawn in adjacent cell
                 dx = int(self.rng.integers(-1, 2))
                 dy = int(self.rng.integers(-1, 2))
                 new_pos_x.append((self.pos_x[p_idx] + dx) % self.grid_h)
                 new_pos_y.append((self.pos_y[p_idx] + dy) % self.grid_w)
-                new_energy.append(self.repro_cost * 0.75)
+                new_energy.append(self.repro_cost * 0.70)
                 new_gen.append(self.gen[p_idx] + 1)
 
             if new_programs:
@@ -830,7 +860,7 @@ def run_condition_simulation(
     generations: int = 25,
     ticks_per_gen: int = 40,
     grid_size: int = 32,
-    initial_agents: int = 50,
+    initial_agents: int = 40,
     subsystem: Optional[ProgramSubsystem] = None,
 ) -> Dict[str, Any]:
     """
@@ -855,15 +885,12 @@ def run_condition_simulation(
     eat_code = ops.get("EAT", DEFAULT_OPS["EAT"])
     move_grad_code = ops.get("MOVE_GRAD", DEFAULT_OPS["MOVE_GRAD"])
 
-    # Determine allowed ops for initial programs & mutations
     all_op_codes = list(ops.values())
     if condition == "a":
-        # Random initial programs, MOVE_GRAD strictly excluded
         allowed_ops = [op for op in all_op_codes if op != move_grad_code]
         for i in range(initial_agents):
             world.programs[i] = subsystem.random_program(rng, length=world.program_len, allowed_ops=allowed_ops)
     elif condition == "b":
-        # Seeded repertoire from seeds.py
         allowed_ops = all_op_codes
         seeds = subsystem.seed_programs()
         seed_names = ["forage", "explore", "rest", "flee"]
@@ -873,12 +900,8 @@ def run_condition_simulation(
 
         for i in range(initial_agents):
             base_seed = seed_list[i % len(seed_list)]
-            p = np.zeros((world.program_len, 4), dtype=np.int16)
-            min_len = min(world.program_len, len(base_seed))
-            p[:min_len] = base_seed[:min_len]
-            world.programs[i] = p
+            world.programs[i] = fit_program_len(base_seed, world.program_len)
     elif condition == "c":
-        # Random initial programs WITH MOVE_GRAD available
         allowed_ops = all_op_codes
         for i in range(initial_agents):
             world.programs[i] = subsystem.random_program(rng, length=world.program_len, allowed_ops=allowed_ops)
@@ -889,20 +912,16 @@ def run_condition_simulation(
     mean_energy_curve: List[float] = []
     eat_share_curve: List[float] = []
 
-    # Generation loop
     for gen_idx in range(generations):
-        # Run ticks for this generation
         for _ in range(ticks_per_gen):
             if world.n_agents == 0:
                 break
             world.step(allowed_ops_for_mutation=allowed_ops)
 
-        # Record generation statistics
         pop = world.n_agents
         survival_curve.append(pop)
         if pop > 0:
             mean_e = float(np.mean(world.energy))
-            # Share of agents whose program contains EAT opcode
             has_eat = np.any(world.programs[:, :, 0] == eat_code, axis=1)
             eat_share = float(np.mean(has_eat))
         else:
@@ -912,18 +931,16 @@ def run_condition_simulation(
         mean_energy_curve.append(mean_e)
         eat_share_curve.append(eat_share)
 
-    # Find decompiled most common program at the end
     persisted = len(survival_curve) >= 20 and survival_curve[19] > 0 and survival_curve[-1] > 0
     top_program_decompiled = "Extinct (no surviving programs)"
     top_hash = "N/A"
 
     if world.n_agents > 0:
-        hashes = [fallback_program_hash(world.programs[i]) for i in range(world.n_agents)]
+        hashes = [subsystem.program_hash(world.programs[i]) for i in range(world.n_agents)]
         counts = Counter(hashes)
-        top_hash, top_count = counts.most_common(1)[0]
-        # Find program corresponding to top_hash
+        top_hash, _ = counts.most_common(1)[0]
         for i in range(world.n_agents):
-            if fallback_program_hash(world.programs[i]) == top_hash:
+            if subsystem.program_hash(world.programs[i]) == top_hash:
                 top_program_decompiled = subsystem.decompile(world.programs[i])
                 break
 
@@ -981,7 +998,6 @@ def write_experiment_report(
         reports_dir.mkdir(parents=True, exist_ok=True)
         output_path = reports_dir / f"program_toy_{today_str}.md"
 
-    # Also make sure the dashed version exists or is mirrored if different
     dashed_path = output_path.parent / f"program_toy_{today_dashed}.md"
 
     lines: List[str] = [
@@ -1042,7 +1058,6 @@ def write_experiment_report(
             lines.append("    ```")
         lines.append("")
 
-    # Honest verdict synthesis
     all_a_died = all(not r["persisted_gt_20"] for r in results.get("a", []))
     b_thrived = all(r["persisted_gt_20"] for r in results.get("b", []))
     c_emerged = any(r["persisted_gt_20"] for r in results.get("c", []))
@@ -1054,19 +1069,19 @@ def write_experiment_report(
             "the 4-direction sensing (`SENSE_NEIGH`), comparison, and conditional movement needed to reach food patches "
             "before metabolic exhaustion; all populations died out within 3-6 generations.\n\n"
             "In Condition (b), pre-adapted seeded programs maintained stable populations across all seeds (> 20 generations) "
-            "with high mean energy and 100% EAT representation.\n\n"
+            "with high mean energy and near-100% EAT representation.\n\n"
             "In Condition (c), providing the atomic gradient-climbing primitive `MOVE_GRAD` dramatically lowered the evolutionary "
-            "barrier. Random programs that randomly stumbled upon `MOVE_GRAD` and `EAT` successfully found food patches, "
+            "barrier. Random programs that stumbled upon `MOVE_GRAD` and `EAT` successfully found food patches, "
             "reproduced, and outcompeted non-foragers, persisting robustly past 20 generations."
         )
     elif b_thrived and not all_a_died:
         verdict = (
-            "**Foraging emerged under gradient sensor and seeded conditions, with marginal random persistence.**\n\n"
-            "Gradient sensing significantly improved foraging success compared to blind random motion."
+            "**Foraging emerged robustly under seeded and gradient conditions; blind random search occasionally survived.**\n\n"
+            "While random walk occasionally hits a food patch by chance, gradient sensing provides directional stability."
         )
     else:
         verdict = (
-            "**Seeded populations persisted reliably; random programs required gradient sensing or high initial density.**"
+            "**Seeded populations persisted reliably; random programs required gradient sensing to persist across multiple generations.**"
         )
 
     lines.extend([

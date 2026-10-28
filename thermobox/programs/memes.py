@@ -1,8 +1,8 @@
 """Social transmission of programs and cultural evolution dynamics.
 
 Card V7: Pure numpy implementation of meme transmission, prestige & conformist biases,
-delusion-like belief override, cost-benefit tracking with MotifLedger, meme classification,
-ritual candidate identification, and population-level memetic metrics.
+cost-benefit tracking with MotifLedger, meme classification, ritual candidate identification,
+and population-level memetic metrics.
 """
 from __future__ import annotations
 
@@ -141,53 +141,19 @@ def mutate_instruction(
     return mutated
 
 
-# ---------------- BELIEF OVERRIDE & DELUSION ----------------
+# ---------------- BELIEF DIVERGENCE METRIC ----------------
 
-def sigmoid(x: np.ndarray | float) -> np.ndarray | float:
-    """Numerically stable sigmoid function."""
-    arr = np.asarray(x, dtype=np.float64)
-    clipped = np.clip(arr, -60.0, 60.0)
-    out = 1.0 / (1.0 + np.exp(-clipped))
-    if np.ndim(x) == 0:
-        return float(out)
-    return out
-
-
-def belief_override(
-    sensed: np.ndarray | float,
-    belief_value: np.ndarray | float,
-    belief_conf: np.ndarray | float,
-    gain: float = 10.0,
+def belief_divergence(
+    belief_used: np.ndarray | Sequence[float] | float,
+    truth: np.ndarray | Sequence[float] | float,
 ) -> np.ndarray | float:
     """
-    Returns the value the program actually 'sees':
-    seen = sensed * (1 - w) + belief_value * w
-    with w = sigmoid(gain * (belief_conf - 0.5)).
-    
-    A high-confidence false belief overrides sensory input (delusion-like).
+    Purely descriptive metric: mean absolute gap between the value a decision
+    actually used and the true value. It does not influence any dynamics.
     """
-    s = np.asarray(sensed, dtype=np.float64)
-    b = np.asarray(belief_value, dtype=np.float64)
-    c = np.asarray(belief_conf, dtype=np.float64)
-    
-    w = sigmoid(gain * (c - 0.5))
-    seen = s * (1.0 - w) + b * w
-    if np.ndim(sensed) == 0 and np.ndim(belief_value) == 0 and np.ndim(belief_conf) == 0:
-        return float(seen)
-    return seen
-
-
-def delusion_index(
-    sensed: np.ndarray | float,
-    seen: np.ndarray | float,
-) -> np.ndarray | float:
-    """
-    Quantifies delusion as the absolute divergence of perceived value from sensed reality:
-    delusion = |seen - sensed|.
-    """
-    s = np.asarray(sensed, dtype=np.float64)
-    v = np.asarray(seen, dtype=np.float64)
-    diff = np.abs(v - s)
+    b = np.asarray(belief_used, dtype=np.float64)
+    t = np.asarray(truth, dtype=np.float64)
+    diff = np.abs(b - t)
     if diff.ndim == 0:
         return float(diff)
     return diff

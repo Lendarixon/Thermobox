@@ -30,7 +30,7 @@ def main():
         print("REFUSED: GPU lock held")
         return 4
     try:
-        env = dict(os.environ, THERMOBOX_GPU="1", PYTHONPATH=ROOT, PYTHONIOENCODING="utf-8")
+        env = dict(os.environ, THERMOBOX_GPU="1", THERMOBOX_LOCK_PID=str(os.getpid()), PYTHONPATH=ROOT, PYTHONIOENCODING="utf-8")
         p = subprocess.run([sys.executable, script] + args, env=env, timeout=timeout, cwd=ROOT)
         return p.returncode
     except subprocess.TimeoutExpired:

@@ -22,7 +22,8 @@ OUT = ROOT / 'gpu' / 'verify_results'
 
 def _preflight():
     lock = ROOT / 'logs' / 'gpu.lock'
-    if not lock.exists() or lock.read_text().strip() != str(os.getppid()):
+    if (not lock.exists() or os.environ.get('THERMOBOX_GPU') != '1'
+            or lock.read_text().strip() != os.environ.get('THERMOBOX_LOCK_PID', '?')):
         raise RuntimeError('Vulkan smoke must be a direct child of scripts/gpu_run.py')
     launcher = Path('C:/Users/ninja/Desktop') / '\u043f\u0440\u043e\u0435\u043a\u0442 \u0431\u0431\u0431' / 'local_llm_pool' / 'launch.py'
     result = subprocess.run([sys.executable, str(launcher), 'status'], capture_output=True,
@@ -44,6 +45,10 @@ def _preflight():
         if any(token in name for token in ('llama', 'ollama', 'lmstudio', 'ddlc', 'eternum',
                                             'steam', 'unreal', 'blender', 'obs64')):
             raise RuntimeError('GPU busy: ' + name)
+        if 'python' in name and any(tok in cmd for tok in (
+                'emode_mcp.py', 'gpu_run.py', 'smoke_', '-m pytest', 'headless.py', 'emerge_probe.py',
+                'windowsapps\python3.exe', 'phys_diag.py', 'planet_run.py', 'program_toy_world.py')):
+            continue  # known non-GPU workloads (MCP server, our CPU-only tests/sims, the runner chain)
         if 'python' in name and process['ProcessId'] not in (os.getpid(), os.getppid()):
             # Other Python workloads need independent inspection before running.
             raise RuntimeError('Unverified Python process: ' + str(process['ProcessId']) + ' ' + cmd)

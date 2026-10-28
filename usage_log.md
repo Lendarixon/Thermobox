@@ -51,3 +51,8 @@
 14:33 | owner asked: finish everything + Earth-size map with 10M agents in tribes. Honest: 10M full agents = 17.9 GB (does not fit 16 GB), CPU max 20k@5tps. Started planet cards PA (planet map) PB (tribe layer) PC (planet_run scenario) PD (LITE tier design) via agy
 14:39 | owner idea: agents act via evolvable Scratch-like programs. agy cards V1 VM, V2 evolve, V3 seeds, V4 metrics, V5 toy-world bootstrapping experiment started
 14:41 | agy V6 cognition (physiology-limited programs + reflexes) and V7 memes (transmission, belief override, maladaptive-spread classification) started
+14:50 | lead verified: 94 gpu tests pass on ti.cpu; physics+chem+layers 198 pass; physics flag wired in sim; headless physics seed1 started. Codex GPU verifier could not run python (venv launcher blocked in its sandbox): its 35 adversarial tests pass when run by lead
+14:51 | owner correction: no belief_override/delusion mechanism; V7b removes it; RECALL op to be added to VM after V1 finishes
+14:57 | physics headless seed1: EXTINCT (alive 0 by t~700, 58% thermal deaths, mass drift 188k abs): agy FIX card started; GPU Vulkan smokes running serialized (logs/gpu_smoke_all.log)
+15:02 | G2 CPU smoke fails an invariant (19133526 vs 19200000, 0.35% rel): open defect; vulkan smokes g1,g3-g6 running serialized
+15:10 | Vulkan smokes OK: g1 2.68ms(cpu 1.01), g3 5.49 (cpu 14.89), g4 16.05 (cpu 76.73) @200k agents; g5,g6 running; G2 mass defect -> agy G2fix; codex physics verifier also could not run python (edits unexecuted) -> lead rerun
