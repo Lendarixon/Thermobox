@@ -1,1 +1,3 @@
 # DECISIONS
+- 04:40 Codex quota exhausted until 06:13. Free xkiro/kiro tasks all failed earlier (timeouts). Decision: do not spawn weak/expensive workers on delicate balance code; wait for Codex reset, keep tree committed. Rationale: balance edits are subtle and a bad patch is costlier than 1.5 h idle.
+- 04:40 Emergence partial state (commit "Emergence worker partial"): honest belief metric (acc ~0.75 vs random-guess error 0.31), violence real in seed2 (3-16% deaths), but seeds 1 and 3 nearly go extinct (31 and 14 alive at tick 3000, from 1000), most_traded_share reads 0 (metric regression/bug), assembly_max 3-5. Needs follow-up: stabilize population (carrying capacity from ecology), fix Menger metric.
