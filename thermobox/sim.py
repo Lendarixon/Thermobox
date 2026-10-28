@@ -21,9 +21,9 @@ from .opportunities import recipe_options, believed_yield
 
 @knowledge.njit(cache=True)
 def _learn_property_kernel(i, cid, props, feat, genome, l2_w, l2_b, kinds, subjects,
-                           values, confidence, stamps, sources, hops, ids, tick, rng):
+                           values, confidence, stamps, sources, hops, ids, tick, rng,
+                           energy, health, base_metab):
     """Two noisy sensor heads, bounded writes and SGD without Python arrays."""
-    attention = .45 + .4 * float(genome[i, G_MEMCAP]) / 255
     learn = .2 + 1.8 * float(genome[i, G_LEARN]) / 255
     norm = 0.0
     for k in range(8):
@@ -32,6 +32,8 @@ def _learn_property_kernel(i, cid, props, feat, genome, l2_w, l2_b, kinds, subje
     other = int(rng.integers(1, PROP_DIM))
     for head in range(2):
         prop = P_ENERGY_YIELD if head == 0 else other
+        attention = knowledge.need_attention(float(genome[i, G_MEMCAP]) / 255,
+            energy[i], health[i], K_PROP, prop, base_metab)
         observed = float(props[prop]) + rng.normal(0, .08 + .2 * (1 - attention)) * max(.1, abs(float(props[prop])))
         predicted = float(l2_b[i, prop])
         for k in range(8):
@@ -409,7 +411,8 @@ class Sim:
             other = y * self.cfg.width + x
             if other != cell:
                 seen.append(other)
-        attention = min(1.0, 0.5 + 0.5 * genetics.gene(a, i, G_MEMCAP))
+        attention = knowledge.need_attention(genetics.gene(a, i, G_MEMCAP),
+            a['energy'][i], a['health'][i], K_PLACE, -1, self.cfg.base_metab)
         for c in seen:
             kind = int(np.argmax(self.eco.bio[c]))
             knowledge.mem_write(a, i, K_PLACE, c, (-1 - kind, float(self.eco.bio[c, kind]), 0),
@@ -420,6 +423,7 @@ class Sim:
         a = self.a
         knowledge._observe_places(a['m_kind'], a['m_subj'], a['m_val'], a['m_conf'],
                                   a['m_stamp'], a['m_src'], a['m_hops'], a['genome'],
+                                  a['energy'], a['health'], self.cfg.base_metab,
                                   indices, a['x'], a['y'], self.cfg.width, self.cfg.height,
                                   self.eco.bio, self.tick, self.rng)
         # Transient, current-cell senses. No remote stock or NPC cargo is read.
@@ -454,6 +458,7 @@ class Sim:
         kinds, subjects = a["m_kind"][idx], a["m_subj"][idx]
         values = a["m_val"][idx]
         confidence = a["m_conf"][idx] * np.exp(-0.002 * np.maximum(0, self.tick - a["m_stamp"][idx]))
+        inventory_confidence = np.zeros(ids.shape)
         for slot in range(INV_SLOTS):
             match = (kinds == K_PROP) & (subjects == ids[:, slot, None]) & (values[:, :, 0] == P_ENERGY_YIELD)
             weights = np.where(match, confidence, -1)
@@ -461,6 +466,7 @@ class Sim:
             rows = np.arange(n)
             conf = weights[rows, best]
             weight = np.maximum(0, conf)
+            inventory_confidence[:, slot] = weight
             predicted[:, slot] = ((1 - weight) * predicted[:, slot]
                                   + weight * np.maximum(0, values[rows, best, 1]))
         food_value = predicted * np.minimum(qty, 8) * (ids >= self.cfg.n_elements)
@@ -552,6 +558,12 @@ class Sim:
         u[:, A_ACCEPT] += 0.3 * (price_interest + trust)
         u[:, A_TELL] = 0.1 + genes[:, G_SOCIAL]
         u[:, A_IMITATE] = 0.1 + genes[:, G_LEARN]
+        # Paid study has durable value in L2. Its prospective value uses held
+        # food, remembered confidence and predicted yield, never property truth.
+        u[:, A_INVEST] = np.where((energy > 85 * self.cfg.base_metab) & (food > .1),
+            4 * discount * (1 - inventory_confidence[np.arange(n), food_slot])
+            * predicted[np.arange(n), food_slot] / (1 + predicted[np.arange(n), food_slot])
+            * (1 + genes[:, G_LEARN]) - 2, -30)
         # Curiosity loses to urgent needs, but can motivate experiments.
         u[:, A_EXPLORE] = np.where((energy > 50 * self.cfg.base_metab) & (qty.sum(axis=1) >= 2),
                                   0.6 + genes[:, G_LEARN] + genes[:, G_RISK], -20)
@@ -562,6 +574,8 @@ class Sim:
             if energy[row] > 55 * self.cfg.base_metab:
                 u[row,A_REACT] = 1. + min(5., value)
         danger = np.max(np.where(kinds == K_DANGER, values[:, :, 0] * confidence, 0), axis=1)
+        vigilance = genetics.vigilance(a['genome'][idx])
+        danger *= 0.5 + vigilance
         u[:, A_MOVE] += danger * (1 - genes[:, G_RISK])
         u[:, A_STORE] += danger
         episodes = (kinds == K_EPISODE) & (values[:, :, 0] >= 0) & (values[:, :, 0] < N_ACTIONS)
@@ -590,10 +604,15 @@ class Sim:
             picks += picks >= ranks[idx[rows]]
             jj = members[picks]
             victims[rows] = jj
+            # A sampled local attack stance is a public cue, not hidden intent.
+            threat = vigilance[rows] * (a['last_action'][jj] == A_SEIZE)
+            u[rows, A_STORE] += 2 * threat
+            u[rows, A_MOVE] += threat * (1 - genes[rows, G_RISK])
             # Four-unit visual bins plus lognormal noise are observations,
             # not a read of hidden compound identities or their true worth.
             silhouette = 4 * np.ceil(a['inv_qty'][jj].sum(axis=1) / 4)
-            silhouette *= self.rng.lognormal(-.5 * .45**2, .45, len(rows))
+            visibility_sd = .55 - .2 * vigilance[rows]
+            silhouette *= self.rng.lognormal(-.5 * visibility_sd**2, visibility_sd, len(rows))
             # Empty-handed agents still have L2 priors about a possible meal.
             own_value = np.maximum(0.5, np.max(predicted[rows], axis=1))
             estimated_value = silhouette * own_value
@@ -610,7 +629,7 @@ class Sim:
             injury_cost = (1 - probability) * (2 + 4 * (1 - genes[rows, G_RISK]))
             injury_cost += .008 * energy[rows]  # expected loss of own free store on fatal combat
             gain = 2 * (.3 + hunger[rows]) * probability * loot * discount[rows] - .7 - injury_cost
-            gain -= (1 - a['health'][idx[rows]]) * 8 + danger[rows]
+            gain -= (1 - a['health'][idx[rows]]) * 8 + danger[rows] + threat
             u[rows, A_SEIZE] = np.where(room[rows] > .1, gain + genes[rows, G_AGGR], -30)
         # Gumbel-max samples softmax without exponentiating large hunger values.
         noise = self.rng.gumbel(size=u.shape) * (0.35 + 0.4 * genes[:, G_RISK, None])
@@ -633,6 +652,8 @@ class Sim:
                     / max(1e-9,float(predicted[row,food_slot[row]]))))
             elif act == A_REACT and row in recipe_choices:
                 d['reaction'] = recipe_choices[row][0]
+            elif act == A_INVEST:
+                d['cid'] = int(ids[row, food_slot[row]])
             elif act == A_HARVEST:
                 if row in recovery:
                     d.update(target=('waste', recovery[row]), qty=2.)
@@ -786,7 +807,24 @@ class Sim:
         a = self.a
         _learn_property_kernel(int(i), int(cid), props, feat, a['genome'], a['l2_w'], a['l2_b'],
             a['m_kind'], a['m_subj'], a['m_val'], a['m_conf'], a['m_stamp'], a['m_src'],
-            a['m_hops'], a['id'], self.tick, self.rng)
+            a['m_hops'], a['id'], self.tick, self.rng,
+            a['energy'], a['health'], self.cfg.base_metab)
+
+    def _invest(self, i, action):
+        """Spend free energy on repeated study of a personally held good.
+
+        Only noisy sampled observations train the existing durable L2 model.
+        Matter stays in inventory; the entire study cost is ledgered as heat.
+        """
+        cid = action.get('cid', self.food_cid)
+        cost = 2 * self.cfg.base_metab
+        if (not isinstance(cid, (int, np.integer)) or not 0 <= cid < self.chem.n_compounds
+                or inv.total_qty(self.a, i, cid) <= 0 or self.a['energy'][i] < cost):
+            return
+        self._pay(i, cost)
+        for _ in range(2):
+            self._learn_prop(i, int(cid))
+        self._event('invest', i, dict(cid=int(cid), energy_cost=cost))
 
     def _consume(self, i, d):
         cid = d.get("cid", self.food_cid)
@@ -1064,6 +1102,8 @@ class Sim:
                 continue
             if d["act"] == A_CONSUME:
                 self._consume(i, d)
+            elif d['act'] == A_INVEST:
+                self._invest(i, d)
             elif d["act"] in (A_REST, A_STORE):
                 a["health"][i] = min(1, float(a["health"][i]) + 0.003)
         alive = np.flatnonzero(a["alive"])

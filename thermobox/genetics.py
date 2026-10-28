@@ -41,6 +41,16 @@ def trait(genome_row, g):
     return int(np.floor(value + 0.5)) if g == G_PERCEPT else float(value)
 
 
+def vigilance(genome_rows):
+    """Derived watchfulness in [0, 1]; perceptiveness and caution share its cost.
+
+    Accepts a single genome or a batch, without adding another heritable byte.
+    """
+    rows = np.asarray(genome_rows)
+    return (rows[..., G_PERCEPT].astype(np.float64)
+            + 255.0 - rows[..., G_RISK].astype(np.float64)) / 510.0
+
+
 def gene_cost(genome_rows):
     """Convex sum c[g]*(byte/255)**2.5, returned as float32[N].
 

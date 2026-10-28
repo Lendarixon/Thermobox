@@ -9,9 +9,13 @@ import numpy as np
 
 from .contracts import *
 from . import inventory as inv
+from .objects import Obj
 
 
 class Chem(ChemAPI):
+    FOLD_USES = 8
+    FOLD_STABILITY = 0.6
+
     def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS):
         if not isinstance(n_elements, Integral) or not MIN_ELEMENTS <= n_elements <= MAX_ELEMENTS:
             raise ValueError("n_elements must be in 8..16")
@@ -34,6 +38,8 @@ class Chem(ChemAPI):
         self._interned = {}
         self._input_cache = {}
         self._assembly = {}
+        self._uses = {}
+        self._folded = {}
         for e in range(n_elements):
             self.intern((e,), ())
 
@@ -314,11 +320,50 @@ class Chem(ChemAPI):
         dg, barrier = value
         return Reaction(dict(consumes), produces, float(dg), float(barrier), tuple(catalysts))
 
-    def candidate_reactions(self, cids: list, rng, *, join_trials=8) -> list:
-        known = sorted({self._cid(c) for c in cids})
+    def object(self, value):
+        """Expose compounds, reactions and folded primitives through Obj views.
+
+        A primitive represents reuse of an existing good, so its inputs and
+        outputs are the same physical cid. It cannot synthesize free material.
+        Reaction properties are the quantity-weighted output properties;
+        energy_cost is the uncatalyzed minimum accepted by react.
+        """
+        if isinstance(value, Reaction):
+            outputs = tuple(sorted(value.produces.items()))
+            props = sum(self.properties(c) * q for c, q in outputs) / sum(q for _, q in outputs)
+            return Obj(tuple(sorted(value.consumes.items())), outputs,
+                       tuple(map(float, props)), max(0.0, value.dG,
+                       value.barrier if value.dG < 0 else 0.0), 1.0, 'reaction')
+        cid = self._cid(value)
+        if cid in getattr(self, '_folded', {}):
+            return self._folded[cid]
+        props = tuple(map(float, self.properties(cid)))
+        return Obj(tuple(sorted(Counter(self.graph(cid)[0]).items())), ((cid, 1),),
+                   props, max(0.0, self.formation_energy(cid)),
+                   props[P_STABILITY], 'compound:%d' % cid, cid)
+
+    def _record_use(self, cid):
+        """Fold only demonstrated uses, never merely proposed candidates."""
+        if not hasattr(self, '_uses'):  # checkpoints predating scale folding
+            self._uses, self._folded = {}, {}
+        if cid < self.n_elements or cid in self._folded:
+            return
+        count = self._uses.get(cid, 0) + 1
+        self._uses[cid] = count
+        if count >= self.FOLD_USES:
+            props = tuple(map(float, self.properties(cid)))
+            if props[P_STABILITY] >= self.FOLD_STABILITY:
+                self._folded[cid] = Obj(((cid, 1),), ((cid, 1),), props, 0.0,
+                    props[P_STABILITY], 'primitive:%d' % cid, cid)
+
+    def candidate_reactions(self, cids: list, rng, *, join_trials=8, expand_folded=False) -> list:
+        known = sorted({self._cid(c.cid if isinstance(c, Obj) else c) for c in cids})
         if not known:
             return []
-        pool = sorted(set(known).union(e for c in known for e in self._graphs[c][0]))
+        folded = getattr(self, '_folded', {}) if not expand_folded else {}
+        pool = sorted(set(known).union(e for c in known if c not in folded for e in self._graphs[c][0]))
+        self.last_search = dict(primitive_blocks=sum(c in folded for c in known),
+                               pool_size=len(pool), internal_bonds=0)
         selected = [pool[int(k)] for k in rng.permutation(len(pool))[:8]]
         catalysts = (pool[int(rng.integers(len(pool)))],)
         valence_key = self.elem_valence.tobytes()
@@ -380,9 +425,15 @@ class Chem(ChemAPI):
                 product = self._join_cache[key]
                 reactions.append(self._reaction(dict(Counter((a, b))), [product], catalysts))
         for cid in selected:
+            # Stable, repeatedly used units are opaque at this search scale.
+            # Joining still uses their physical ports/graphs. Explicit expanded
+            # search can reopen a primitive for internal chemistry.
+            if cid in folded:
+                continue
             atoms, bonds = self._graphs[cid]
             if not bonds:
                 continue
+            self.last_search['internal_bonds'] += len(bonds)
             index = int(rng.integers(len(bonds)))
             i, j, order = bonds[index]
             remaining = bonds[:index] + bonds[index + 1:]
@@ -470,21 +521,25 @@ class Chem(ChemAPI):
                 return failed
             heat = min(barrier, energy_in - dg)
         released = max(0.0, float(energy_in - dg - heat))
+        for cid in set(rxn.consumes).union(rxn.produces):
+            self._record_use(cid)
         return ReactionResult(True, dict(rxn.produces), dict(rxn.consumes), released, float(heat))
 
     def explore_random(self, cids, rng):
         reactions = self.candidate_reactions(cids, rng)
         return reactions[int(rng.integers(len(reactions)))] if reactions else None
 
-    def assembly_index(self, cid) -> int:
+    def assembly_index(self, cid, *, folded=False) -> int:
         """Approximate reusable-fragment joining count, rather than an optimum.
 
         Recursively bisect a spanning tree at its most balanced edge and count
         distinct nonsingleton induced subgraphs. Identical fragments are built
         once and reused. Ring closures during a join have no additional cost.
+        folded=True counts additional joins above the current primitive scale.
+        The default and reported assembly_max retain the original atom scale.
         """
         cid = self._cid(cid)
-        if cid in self._assembly:
+        if not folded and cid in self._assembly:
             return self._assembly[cid]
         atoms, bonds = self.graph(cid)
         adj = np.zeros((len(atoms), len(atoms)), dtype=np.int8)
@@ -497,6 +552,8 @@ class Chem(ChemAPI):
                 return
             local = adj[np.ix_(vertices, vertices)]
             key = self._canonical(tuple(atoms[i] for i in vertices), local)
+            if folded and self._interned.get(key) in getattr(self, '_folded', {}):
+                return
             if key in built:
                 return
             parent, order = {0: None}, [0]
@@ -516,5 +573,6 @@ class Chem(ChemAPI):
             built.add(key)
 
         build(list(range(len(atoms))))
-        self._assembly[cid] = len(built)
+        if not folded:
+            self._assembly[cid] = len(built)
         return len(built)

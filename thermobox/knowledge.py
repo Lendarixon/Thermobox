@@ -133,8 +133,28 @@ if not _JIT_ENABLED:
 
 
 @njit(cache=True)
+def need_attention(memcap, energy, health, kind, prop, base_metab):
+    """Allocate precision to present food/safety needs, retaining gene capacity.
+
+    Only personal energy/health and the fact's category enter this allocation.
+    Low energy sharpens food/place facts while coarsening unrelated properties.
+    """
+    hunger = min(1.0, max(0.0, (80 * base_metab - energy) / (80 * base_metab)))
+    baseline = 0.5 + 0.4 * memcap
+    relevant = (kind == K_PLACE or (kind == K_PROP and
+                (prop == P_ENERGY_YIELD or prop == P_NUTRITION)))
+    need = hunger if relevant else 0.0
+    if kind == K_DANGER or (kind == K_PROP and
+                           (prop == P_TOXICITY or prop == P_DEFENSE)):
+        need = max(need, 1.0 - health)
+    return min(1.0, baseline * (1.0 - 0.5 * hunger * (not relevant))
+               + (1.0 - baseline) * need)
+
+
+@njit(cache=True)
 def _observe_places(kinds, subjects, values, confidence, stamps, sources, hops,
-                    genome, indices, x, y, width, height, bio, tick, rng):
+                    genome, energy, health, base_metab, indices, x, y,
+                    width, height, bio, tick, rng):
     for row in range(len(indices)):
         i = indices[row]
         radius = int(math.floor(1 + 4 * float(genome[i, G_PERCEPT]) / 255 + 0.5))
@@ -143,7 +163,8 @@ def _observe_places(kinds, subjects, values, confidence, stamps, sources, hops,
         cx, cy = int(x[i]) + dx, int(y[i]) + dy
         current = int(y[i]) * width + int(x[i])
         other = cy * width + cx if 0 <= cx < width and 0 <= cy < height else -1
-        attention = min(1.0, 0.5 + 0.5 * float(genome[i, G_MEMCAP]) / 255.0)
+        attention = need_attention(float(genome[i, G_MEMCAP]) / 255.0,
+                                   energy[i], health[i], K_PLACE, -1, base_metab)
         for which in range(2):
             cell = current if which == 0 else other
             if cell < 0 or (which == 1 and cell == current):

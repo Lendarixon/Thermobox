@@ -22,3 +22,4 @@
 08:45 | local:coder | test_game_logic.py (25s; 7/9 ok first pass, 2 fixed by lead)
 08:32 | codex | depth (material scarcity/assembly) | started; gemini circuit open until 08:34 (audits retry later)
 08:50 | gemini x3 audits OK -> docs/AUDIT_*.md
+10:03 | codex | depth accepted pending seeds chk_d1-3 (339 tests); gaps worker started

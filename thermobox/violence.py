@@ -7,6 +7,7 @@ responsibility: emit result['drop'] in the combat cell exactly once.
 from .contracts import *
 from . import inventory as inv
 from . import knowledge
+from .genetics import vigilance
 
 
 def _strength(a, i):
@@ -73,7 +74,9 @@ def expected_gain(a, att, vic, chem, tick=0):
         return 0.0
     room = max(0.0, _carry(a, att) - float(a["inv_qty"][att].sum()))
     value = perceived_loot_value(a, att, vic, chem, tick=tick)
-    probability = _win_probability(combat_power(a, att, chem), defense(a, vic, chem))
+    detection = 0.25 + 0.75 * vigilance(a['genome'][vic])
+    guard = defense(a, vic, chem) * (0.9 + 0.2 * detection)
+    probability = _win_probability(combat_power(a, att, chem), guard)
     return probability * min(room, 0.5 * value) - _cost(a, att, chem)
 
 
@@ -113,8 +116,12 @@ def seize(a, att, vic, tick, rng, chem, know, cfg):
     perceived = perceived_loot_value(a, att, vic, chem, rng, tick, know)
     result["perceived_loot_value"] = perceived
     power, guard = combat_power(a, att, chem), defense(a, vic, chem)
+    detected = rng.random() < 0.25 + 0.75 * vigilance(a['genome'][vic])
+    result['detected'] = bool(detected)
+    guard *= 1.1 if detected else 0.9
     # Add centered observational noise before the Bernoulli contest.
-    noisy_power = max(0.0, power + float(rng.normal(0, 0.08 * (power + guard))))
+    visibility_noise = 0.08 * (1.2 - 0.4 * vigilance(a['genome'][att]))
+    noisy_power = max(0.0, power + float(rng.normal(0, visibility_noise * (power + guard))))
     won = rng.random() < _win_probability(noisy_power, guard)
     result["outcome"] = "success" if won else "repelled"
     a["attacked_by"][vic] = a["id"][att]
