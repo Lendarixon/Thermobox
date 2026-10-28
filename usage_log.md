@@ -62,3 +62,4 @@
 15:35 | crowd v2 (q35_4b, 8 slots, thinking off, repair round) started on 4 tasks
 15:40 | G2 fixed by codex_run (gpt-6.1-sol high, 95.6k tok, 563s): 20 gpu life tests pass, CPU smoke g2 OK; OC pilot: muse-spark-1.3 4/4 first try 13 tests pass cost ~0.009 USD; emode scope false-failure fixed (.opencode loop.log); planet quick run died silently -> relaunched
 16:07 | diag: planet founders density 1.07/land cell vs baseline 0.43, clustered bands of 12; births gate age>=96 ticks; runs band12/band2 300 ticks started
+16:17 | planet cap normalisation fixed (81.6 -> 248 per land cell); g2 vulkan 9.08ms OK; physics verified s1,s2 alive 2000 drift 1e-6
