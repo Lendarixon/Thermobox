@@ -1,0 +1,9 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  41s  tok=16580/154  cost=~USD 0.001689; approx base uncached tariff; bands/peak/cache may differ
+ERROR "Полные прогоны (3 семпла, 800 тиков...) thermodynamics=formation: alive=676/619/584" — источники: эти цифры из legacy layer-ON прогонов 70-76, formation-замер только 4 агента/40 тиков (sources:5).
+ERROR "Это устранит блокировку seed 2 без изменения ignition_T=1.6 или barrier=0.727815" — источники: лишь рекомендация Package 1 с 35/822 (sources:98, sources:4) + "does NOT guarantee ignition" (sources:102).
+ERROR "Внедрить formation как единственный режим" — источники: "legacy remains a comparison mode", держать legacy (sources:112).
+ERROR "Увеличение K не решит проблему" — источники: "A larger K or slower scavenging would change this" (sources:91); no-K только про A/B (sources:100).
+OMISSION "Do not ship exchange-only as energy conserved": verified formation/exergy sign conflict + dropped output остаются (sources:104).
+OMISSION "Keep C=6 temporarily as reduced thermal-cell approximation; 0.001104 vs 0.5T; Package 3 later" (sources:102).
+OMISSION "Soil effect ~zero; owner called soil a convention; pool is replacement; soil stays opt-in/off" (sources:8).
+OMISSION "63.6-100% misses, 0-25% witnessed share; do not give agents private fuel table" (sources:100).

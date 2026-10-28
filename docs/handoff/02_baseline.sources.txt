@@ -1,0 +1,172 @@
+## 2. Что работает (с доказательствами)
+
+| Что | Доказательство |
+|---|---|
+| Базовый мир (химия-графы, эколог., рынок, знания, насилие, генетика, метрики) | 521 тест; мои независимые прогоны, слои выключены, сиды 1/2/3 по 3000 тиков, 1000 агентов: живы 1958/2000/1862; сиды 7/8 (5000 тиков): 1854/1539 |
+| Сохранение массы/энергии | относительный дрейф массы ~1e-6 по всем прогонам; абсолютный дрейф выводится в report.md |
+| Химия не в плато | индекс сборки 8-10 к тику 3000 (сиды 1-3, мои прогоны 9/10/8), до 14 на глубоком прогоне воркера; 1000-7000 соединений |
+| Игрок | pygame-окно (рендер проверен), панели знаний с затуханием уверенности, туман только из знаний агента, пауза/скорость, правила если-то, автопилот, преемник; бездействующий игрок живёт 600+ тиков на 4/5 сидов (сид 2 — 167, по данным воркера) |
+| Скорость | 20k агентов: 5.0-5.9 тик/с; 50k: 2.3; 100k: 1.05 (PERF_NOTES.md, замеры воркера по 64 тика; 20k перепроверил) |
+| Кросс-проверка | 3 Gemini-аудита (docs/AUDIT_*.md), 8 пакетов доп. тестов Gemini, независимые прогоны ведущего |
+
+## 3. План -> факт по подсистемам
+
+| Подсистема | Статус | Комментарий |
+|---|---|---|
+| 1 Химия (графы, ΔG, катализ, свойства из графа, порог/удержание) | сделано | сворачивание составных в примитивы: частично (поиск, не атомный предел) |
+| 2 Агент (метаболизм, bid/ask, убеждения, 1/N решений) | сделано, частично | нет порядковой шкалы (кардинальная log-полезность); бдительность и A_INVEST добавлены воркером "gaps" |
+| 3 Рынок (локальные парные аукционы, без денег) | сделано | деньги не возникли (п.5) |
+| 4 Знания (32 слота 4-way, L0-L3, обмен, ложь, ленивое затухание) | сделано | внимание от нужд добавлено поздно, мало измерено |
+| 5 Насилие | сделано | исходы схваток ~50/50 (подозрительно); охраны/дани не обнаружено |
+| 6 Экология (Либих, диффузия, токсичность) | сделано | Лотка-Вольтерра только для био-плотностей; динамика клеток статична |
+| 7 Генетика (16x8 бит, выпуклая цена, кроссовер) | сделано | ген долголетия почти не работает: 87% смертей — голод |
+| 8 Игрок = запись в тех же массивах | сделано | |
+| 9 Масштабирование | частично | регулятор по числу агентов есть; единого интерфейса и сворачивания "из коробки" нет; миллионы агентов НЕ достигнуты |
+| 10 Метрики | сделано | все ключи; Менгер-метрика переписана после багов |
+
+
+
+--- ИСТОЧНИК ---
+## 5. Что НЕ получилось / открытые проблемы
+
+- **Все слои вместе и geography+matter коллапсируют** — не диагностировано до конца (гипотеза: суммарная цена движения/затрат на фоне уже голодного мира).
+- **87% смертей — голод** (сид 7: 7740 из 8895); популяция упирается в потолок 2000; рождения=смерти. Баланс "еда/метаболизм" слабое место.
+- **Индекс сборки** упирается в 6-10; по Gemini-пробе дело не в правилах, а в нехватке промежуточных материалов; агентные соединения глубже 5-6 редки.
+- **Деньги не доказаны.** Сид 8: сырой элемент cid 2 занимает 94.6% перепродаж, но всего 9.3 ед. и лидерство в 3 из 10 окон; сид 7: просто основная еда. Метрика говорит "кандидат", не "деньги".
+- **Исходы насилия ~50/50** (258 repelled / 252 success): исход почти не зависит от силы? Не проверено.
+- **Журнал лжи**: за 1500 тиков/500 агентов 3777 лжи, поверили 99.9% (слушатель сохраняет почти всё — слабый фильтр доверия). "Лучшие" лжецы (сид 3): 1852 (+33 энергии к контролю), 1150 (+19, 3 детей), 925 (+9), 446 (+6); для 1163 — шум. **Выводы хрупкие**: сравнивается энергия на конец прогона (смещение выжившего), не причинность. Наказаны 14% (в основном ограблены).
+- Слой info даёт **не язык**, а локальное согласие таблиц; общий словарь не сложился.
+- Gemini-разбор прогона со всеми слоями (`docs/STORIES_all11.md`): "рождение общего языка" в тексте Gemini — преувеличение; по данным 0.38 -> 0.74 только внутри клеток.
+- **Миллионы агентов: не достигнуто** (20k @ 5 тик/с, 100k @ 1 тик/с на CPU). GPU-порт (Taichi/Vulkan) **не делался** (по плану и gpu-safety). Дорожная карта: уровни детализации (фоновая масса плотностями + индивидуальные "решающие" агенты), потом GPU.
+- Реки на карте — точки; деньги, охрана и дань не возникли; "A_STORE" как оборонная поза остаётся в базовом режиме.
+- Интерфейс не смотрелся живым глазом с включёнными слоями (только dummy-рендер + тесты `tests/test_ui_layers.py`).
+
+
+
+--- ИСТОЧНИК ---
+# Thermobox balance investigation
+
+Scope: sim.py, ecology.py, genetics.py, diagnostics and balance regression
+tests. contracts.py, play.py and ui/ are outside this worker's edits. The
+public Sim API and agent array layout are unchanged. No installs or network.
+
+## Evidence and causes
+
+The supplied 2000-tick seed-1 report has zero survivors, 100 births, 1100
+deaths, 15 trades and 36 interned compounds. The instrumented baseline
+reproduced those cumulative counts at tick 1000: every death was starvation,
+not toxicity, age or violence. Only 20 classes had actually been observed in
+material; candidate construction can intern graphs that never get made.
+At tick 100 there were 288 alive, at 200 only 71, and at 600 zero.
+
+Baseline biology supported K=.2*mineral capacity with rate .08. For seed 1
+the selected edible dimer has 3.129533 exergy per molecule and local mineral
+capacity averages 38.60. Maximum plant growth was therefore only about
+.154 molecules/cell/tick, or .34 assimilated energy at midpoint assimilation,
+before grazing. An agent needs about 1.06 energy/tick including genes.
+Stripping 90 percent of an already small patch makes its next harvest even
+less productive. Initial biomass was also inherited from a different
+abundance-selected element, rather than initialized against the chosen food.
+
+Consumed atoms entered waste, but roots could only use mineral stock. There
+was no routine return of that nutrient waste to stock. Reproduction then
+split off newborns with only ten ticks of energy, little knowledge and no
+food. Meanwhile consumption and harvest had positive utilities proportional
+to supply even with no hunger, crowding out other activities. Simply making
+more food without correcting that decision logic would preserve a population
+of almost exclusively eat/harvest agents.
+
+Ambient chemistry needed a whole molecule at each site. Diffusion and small
+spoilage emissions typically left less than one, disabling reactions. It
+also checked formation-energy activation without covering positive product
+exergy, and independently reused the entire sunlight budget after biology.
+The total-energy adapter could close its ledger by recording negative
+environmental heat in that case; a closed sum alone was insufficient.
+
+## Changes and their physical accounting
+
+- Established biomass starts at .2*capacity plants and .02*capacity grazers
+  for the selected edible element. These are initial matter and chemical
+  energy included in both initial ledgers, not continuing free grants.
+- Plant K is .8*capacity, growth rate .16, and dormant recolonization flux
+  .002*K. Every new food dimer consumes two actual nutrient atoms. Growth
+  is limited by nutrients and local sunlight divided by food exergy.
+- Two percent of elemental waste weathers back into stock per tick. This
+  transfers existing atoms; it creates neither matter nor energy. Existing
+  external mineral regrowth still appears in mass_influx.
+- Hunger targets an 80-unit reserve and declines to zero with sufficient
+  energy. Consumption utility then falls instead of staying dominant.
+  Comfortable agents value minerals, barter and experiments. Mineral
+  collection is limited to 35 percent of carry capacity to retain food room.
+- Child endowment changes from 10 to 24, still paid entirely by the parent;
+  the simulation fertility gate changes from 60 to 75. The separate two-unit
+  birth heat cost, convex gene costs, mutation and lifespan remain unchanged.
+- Ambient reactions accept material conc
+
+--- ИСТОЧНИК ---
+# Emergence continuation - 2026-10-28
+
+Status: 5000-tick viability and violence gates pass on all five seeds;
+metric regressions fixed; 189 tests pass; 20k throughput passes at 5.139 tps.
+Assembly crossed 6 only on seed 1 (9); the other seeds reached 5..6.
+Scope: population viability, receipt-based marketability, violence, assembly.
+Public Sim API, play.py, ui/, and conservation tolerances must remain unchanged.
+No installs, network, commits, or external workers.
+
+## Matched 5000-tick evidence (1000 initial, 48x48, safety limit 2000)
+
+| Seed | Alive before | Min before | Alive after | Min after | Generation after | Violence after | Assembly after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 320 | 29 | 1664 | 988 | 18 | 4.517% | 9 |
+| 2 | 1447 | 265 | 1892 | 998 | 18 | 8.746% | 6 |
+| 3 | 36 | 13 | 1570 | 749 | 18 | 3.458% | 5 |
+| 4 | not rerun | not rerun | 1979 | 995 | 20 | 9.786% | 6 |
+| 5 | not rerun | not rerun | 1851 | 993 | 20 | 9.319% | 6 |
+
+The supplied 3000-tick endpoints (31/725/14 alive) were reproduced on the way
+to the matched 5000-tick baselines. They are not the same measurement horizon.
+Before: 179 tests passing; recent most_traded_share often 0; assembly_max=3..5
+at 3000 ticks (seed 1 eventually reached 11 while population nearly collapsed).
+Required final campaign: seeds 1..5, 5000 ticks, 1000 initial, >=300 alive.
+Violence target: 2..10 percent of cumulative deaths on most seeds.
+Performance gate: >=5 ticks/s at 20000 initial, with normal metrics.
+
+## Reproduction
+
+The venv launcher references a missing Python312 installation. All validation
+used the requested cached-runtime fallback, without installs. Reproduce in cwd:
+
+```powershell
+$env:PYTHONPATH='C:\Users\ninja\Desktop\Thermobox\venv\Lib\site-packages'
+$env:NUMBA_CACHE_DIR='C:\Users\ninja\Desktop\Thermobox\.numba_cache'
+$env:OPENBLAS_NUM_THREADS='1'
+$env:NUMBA_NUM_THREADS='6'
+$env:OMP_NUM_THREADS='6'
+& C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe -m pytest -q -p no:cacheprovider --basetemp=reports/emergence_repeat_tests
+& C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe scripts/emergence_check.py --ticks 5000 --agents 1000 --seeds 1 2 3 4 5 --out reports/emergence_repeat
+& C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe headless.py --ticks 64 --agents 20000 --seed 1 --out reports/emergence_repeat_20k
+```
+Artifacts will be written under reports/emergence_continuation/.
+Read DECISIONS.md, DESIGN_NOTES_BALANCE.md, PERF_NOTES.md, original mission,
+and the diff from the performance commit before editing implementation.
+
+## Findings and checkpoints
+
+- Initial review: fertility was reduced fourfold and delayed to age 96;
+  ecology and food decisions need measurement before attributing collapse.
+- Memory search found no Thermobox-specific entry.
+- Baseline suite rerun: 179 passed in 13.65 s; tests_before.log.
+- Baseline seed 1 at tick 1750: 84 alive, mean energy 61.30, mean occupied
+  biomass 12.87. Local food exists; the 75-unit fertility gate rarely opens
+  below the 80-unit feeding target. Fertility gate now 55, attempt rate .006
+  (from .003), maturity unchanged (96 ticks), all birth payments unchanged.
+- First fertility-only pilot: seed 1 at tick 2000 has 1702 alive and
+  generation 10. No food flux, metabolism, slot limit, or death rule changed.
+- Menger audit: recent zero was often real inactivity (only 30 total seed-1
+  trades in the old 3000-tick run), not necessarily missing provenance.
+  Found an actual undercount: same-tick top-up reset the timestamp of older
+  receipts. FIFO receipt lots now preserve eligibility and exclude churn.
+  most_traded_share/cid now use cumulative actual resales; recent share/cid
+  and volume remain explicit. Stability uses completed active 256-tick bins;
+  inactive bins do not become evidence of stability. No money is prescribed.
+- Completed baseline 5000-tick reruns, seeds 1/

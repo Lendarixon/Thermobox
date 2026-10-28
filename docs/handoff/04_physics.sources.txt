@@ -1,0 +1,136 @@
+# PHYSICS_PLAN: physics-first consistency (owner requirement, 2026-10-28)
+
+Owner: minimal conventions, full consistency including the composition of the agents themselves; temperature and the rest of basic physics, with non-conventional interaction. Everything an agent "is" and suffers must follow from matter (elements, compounds), energy and temperature, not from named constants.
+
+## Audit: what is currently conventional (verified in code)
+| Item | Now | Convention |
+|---|---|---|
+| Elements | 10 per seed (8..16), random mass/valence/electronegativity/rarity | abstract; no radius, specific heat, ionisation |
+| Compound properties | 10 outputs of a seeded random MLP of graph features (`chem._forward`); only energy_yield is derived from formation energy; power/defense partly | toxicity, hardness, density, stability, nutrition, retention are NAMES on random outputs |
+| Temperature | none | -- |
+| Reaction rates | barrier paid in energy; no rate law | no kinetics, no entropy term in dG |
+| Agent body | energy scalar + health scalar; no matter | body is not matter; metabolism = constants |
+| Toxicity | property x exposure -> health/energy loss (coded) | not a reaction with body matter |
+| Metabolism | base_metab constant + gene cost | not entropy/decay of body structure |
+| Ageing | Weibull hazard on a constant lifespan | not damage accumulation |
+| Inheritance of knowledge | KNOWLEDGE_FRACTION = 0.3 automatic | pure convention |
+| Offspring endowment | energy scalar moves parent -> child | not matter |
+| Seasons/light | sun energy constant per cell | no latitude/time structure |
+
+## Target model (v2, behind cfg.physics, default OFF until gates pass)
+1. Elements with physical trends: mass, covalent radius, electronegativity, valence, specific heat, bond-energy scale generated with periodic-like trends (families/periods); N configurable 8..32.
+2. Thermodynamics: dG = dH - T dS (dS from change in particle number/configurational entropy of the graph rewrite); reaction rate k = A exp(-Ea/kT) (Ea from the barrier); temperature field T[cell]; heat capacity from cell matter; conduction (diffusion), absorbed solar flux by latitude/terrain/albedo, radiative loss ~ T^4; reaction heat heats the cell; agent body exchanges heat with its cell (surface ~ mass^(2/3)).
+3. Compound properties DERIVED: density = mass / volume (volume from radii), hardness ~ bond energy density, stability = reaction barrier, reactivity/toxicity = computed by trying reactions between the substance and the body's constituents (dG<0, released heat, consumed essential matter), nutrition = fuel value for body metabolism, melting-like threshold from bond energy / T. The smooth learnable function stays ONLY for agents' beliefs (L2), not for the world.
+4. Agents composed of matter: body = element/compound inventory (structural matter + fuel store). Energy store = chemical energy of body fuel. Metabolism = reactions on body fuel at body temperature (Arrhenius), basal cost = structural decay rate (entropy) ~ body mass x rate(T). Health = integrity of structure (fraction of intact structural matter); essential-element deficits (Liebig at body level). Heat produced by metabolism leaves through the surface.
+5. Reproduction = matter transfer (child body built from parent's matter and food), mass conserved. Heritable genome = enzyme/physiology parameters (e.g. optimal temperature, efficiency), no free-floating traits.
+6. Death = body decays into compounds returned to the cell; ageing = accumulated damage from side-reactions and failed repair (repair costs energy, genome sets efficiency); lifespan emerges.
+7. Knowledge transmission only through the information channel (cost, noise, trust); no automatic fraction. Offspring learn by proximity/ostension.
+8. Decision utilities: keep belief-based utility, but "needs" come from body state (fuel/temperature/integrity), and expected effects from beliefs about physical properties (agents' L2 over derived properties).
+
+## Milestones (each: pure module + tests -> layer/flag -> viability gates -> honest report)
+- P1 (now): `thermobox/physics/elements.py` + `thermo.py`: element table with trends, entropy/dG(T), Arrhenius rates, temperature field step (solar, conduction, radiation, reaction 
+
+--- ИСТОЧНИК ---
+# PhysicsLayer viability and conservation (2026-10-28)
+
+Scope: `cfg.physics=True`; 1,000 initial agents, max_agents=2,000, 48x48 cells,
+seeds 1 and 2. No changes to `sim.py`, `layers.py`, `chem.py`, ecology, or the
+baseline policy. No survival floor, thermostat, synthetic food, free newborn
+matter, residual-as-work correction, or seed-specific rule is used.
+
+## Reproduction of the failure and tuning history
+
+The user's earlier result was extinction, zero births, about 58% thermal deaths,
+T_mean about 0.74, an unregistered 188,563 units of initial body matter and an
+energy error of -110,555. Those numbers describe an earlier version. At the start
+of this work the checkout already had narrower physiology ranges and an initial
+mass reset. The new before-run therefore has different results. It still fails
+viability, predominantly through toxic exposure.
+
+| Run | Ticks | Alive | Births | Deaths | Thermal / all deaths | T_mean | Relative mass drift | Sim energy error | Physical heat residual |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Current checkout before, seed 1 | 1000 | 0 | 1970 | 2970 | 387/2970 = 13.03% | 1.099219 | -4.31e-7 | +0.001869 | +0.003884 |
+| Baseline without physics, seed 1 | 1000 | 1530 | 2612 | 2082 | n/a | n/a | -2.16e-7 | +0.007558 | n/a |
+| First candidate, seed 1 | 1500 | 2000 | 9860 | 8860 | 1120/8860 = 12.64% | 0.998729 | -1.16e-6 | +0.026562 | -5694.146 |
+| First candidate, seed 2 | 1500 | 2000 | 9832 | 8832 | 914/8832 = 10.35% | 0.998018 | -8.70e-7 | +0.026429 | -5458.187 |
+| **Final, seed 1** | **1500** | **2000** | **9864** | **8864** | **977/8864 = 11.02%** | **0.998665** | **-1.28e-6** | **+0.023727** | **-0.017419** |
+| **Final, seed 2** | **1500** | **2000** | **9612** | **8612** | **981/8612 = 11.39%** | **0.998391** | **-9.08e-7** | **+0.023815** | **-0.025766** |
+
+Both final runs pass all acceptance thresholds. Births in ticks 1251..1500
+are **1,685** (seed 1) and **1,662** (seed 2), so births continue after reaching
+the 2,000-agent capacity. Populations reach capacity by t250 and remain there
+at every subsequent 250-tick observation. Absolute final mass residuals are
+-11.186 and -7.670 against approximately 8.72 and 8.44 million total mass;
+these float32 residuals are reported, not repaired. Each run imports 13,824,000
+solar energy units. Sim energy error / solar input is below 1.73e-9; absolute
+physical heat residual / max(solar input, radiation output) is below 1.86e-9.
+
+At t1500, field min..max is 0.881..1.085 (seed 1) and 0.874..1.092 (seed 2).
+Mean body temperatures are 1.00633 and 1.00498, compared with mean T_opt
+1.02867 and 1.02865 and mean T_width 0.36365 and 0.35903. Mean fuel is 47.82
+and 50.53, and mean body mass is 144.07 and 145.82. This is a viable thermal
+environment with a heritable distribution of niches, not guaranteed comfort
+or immortality for every genome.
+
+Completed-step observations and unchanged headless final summaries agree on
+population, births and deaths. Machine-checked acceptance, including positive
+last-window births and both energy ratios <1e-6, is saved in
+`reports/physics_tuning/acceptance.json`. Final normal headless artifacts:
+`reports/physics_tuning/final_s1/{metrics.csv,report.md}` and
+`reports/physics_tuning/final_s2/{metrics.csv,report.md}`. Full per-250-tick
+diagnostics and final summaries: `logs/phys_final_s1.log`,
+`logs/phys_final_s2.log`. Both processes completed with exit code 0.
+
+Observed runtime for simultaneous final runs was 492.1 and 488.9 seconds
+(3.05 and 3.07 ticks/s), longer than the suggested 1-2 minutes. These runs
+keep 2,000 agents alive for most of their duration; the old extinction case
+has little agent work after its early collapse. No performance claim is made.
+
+The first candidates intentionally retain their failed heat-closure numbers:
+they exposed omitted inventory-mineralization heat on deaths in the layer.
+They also precede the explicit mineral-assembly cost and body metabolic heating.
+
+Before-run evidence: `logs/phys_diag_before_s1.jsonl` and
+`logs/phys_diag_baseline_s1.jsonl`. First iterations:
+`logs/phys_diag_candidate_s1.jsonl`, `logs/phys_diag_candidate_s2.jsonl`.
+The before-run has 2,482 toxin deaths, 387 thermal deaths and 75 wear deaths;
+the remaining 26 a
+
+--- ИСТОЧНИК ---
+# Thermobox physics verification
+
+Verdict: **NOT ACCEPTED for physics-first release.** Source review and corrective edits are complete for the files listed below; runtime acceptance is blocked. No passing tests, 60-tick hash, long-run closure measurement, or viable physics simulation is claimed.
+
+## Execution evidence and scope
+
+Read `PHYSICS_PLAN.md`, `prompts/t_phys.md`, `prompts/t_phys2.md`, and `prompts/t_phys3.md`. Reviewed all nine physics modules, `world_phys.py`, the chemistry physics branch, sim/layer hooks, and their tests. Cards D and H arrived during the review and were re-read. No installs, network, git commands, GPU, or delegated agents were used. `sim.py`, `layers.py`, `contracts.py`, ecology, and genetics were not edited by this verifier.
+
+The exact project interpreter was invoked with repository-root `PYTHONPATH`, UTF-8 output and local `NUMBA_CACHE_DIR`. All launch attempts stopped **before pytest collection**:
+
+```text
+venv\Scripts\python.exe: No Python at '"C:\Users\ninja\AppData\Local\Programs\Python\Python312\python.exe'
+Launcher exit code: 103
+```
+
+The base interpreter path also returned access denied in this execution environment; this is not evidence that Python is absent from the user's computer. No environment replacement or installation was attempted. The selected 20 test files are enumerated in `reports/physics_verify_test_manifest.txt`; launcher evidence is in `reports/physics_verify_initial.log` and `reports/physics_verify_final.log`. All requested physics, layer, chemistry, world-physics, and sim test families are included. **Collected: 0; executed: 0; passed: unknown; failed: unknown.** Syntax/import validation is likewise unexecuted.
+
+Original pure-module snapshots and arriving card D/H snapshots are in `reports/physics_verify_original/`. Initial/final SHA-256 manifests record the source boundaries without git. These are review/backup artifacts, not test results.
+
+## Module verdicts
+
+Every corrected item below is **unexecuted**, pending the same test gate as the original implementation.
+
+| Module | Static verdict and evidence | Remaining limitation |
+|---|---|---|
+| `physics/elements.py` | Trend construction is coherent: mass increments are positive; family/period steps dominate bounded jitter; cp decreases with mass; dtypes match Chem. Seeded jitter is intentional world generation, not stochastic property truth. No change needed. | Synthetic four-family periodic table, arbitrary coefficients, cp proportional to inverse square-root mass. Pure table supports 8..32, shared sim/chem contracts still cap at 16. |
+| `physics/thermo.py` | Correct signs: more particles gives positive entropy; dG=dH-T*dS; positive-barrier Arrhenius grows with T and falls with Ea; K=exp(-dG/T). Fixed logarithmic formula mismatch, array prefactor broadcasting, source/radiation versus conduction overdraft, four-edge conduction bound, heat extraction validation, and capacity changes that injected energy. Added cp and finite-environment heat exchange. | Reduced kB=1 and sigma=1; entropy is a particle-count proxy, no concentration/pressure or latent heat; explicit radiation is capped, not an exact radiative integrator. Standalone `set_heat_capacity` is initialization/recalibration; changing inventory during evolution must use `step(..., matter_heat_capacity=...)` plus transported sensible heat. |
+| `physics/props.py` | Density, bond energy and hardness are deterministic graph arithmetic; stability falls and phase sigmoid rises with T.
+
+--- ИСТОЧНИК ---
+### Обновление 16:20 (измерено, прогоны ведущего)
+- **GPU:** все шесть ядер G1-G6 прошли Vulkan-смоуки на 200 000 агентов (мс/тик: g1 2.68, g2 9.08 после исправления потери массы Codex, g3 5.49, g4 16.05, g5 63.98, g6 31.05; CPU Taichi: 1.01, 17.96, 14.89, 76.73, 178.4, 2.47). Сумма ядер без g6 около 97 мс/тик = расчётные ~10 тик/с на 200k; это НЕ скорость собранного симулятора (сборки нет).
+- **Физика (`--flags physics`):** после правок Codex gpt-6.1-sol high (1360 с, 203k токенов) мои прогоны, 1000 агентов, 1500 тиков: сид 1 и 2 живых 2000/2000 (потолок), рождений 9864/9612, относительный дрейф массы ~1e-6, T_mean 0.998, термических смертей 11%, невязка тепла -0.017/-0.026 в конце (в середине прогона было ~1700). Флаг остаётся выключенным по умолчанию (не проверено на сидах 3+, дольше 1500 тиков, с другими слоями).
+- **Планета, причина вымирания найдена:** `PlanetLayer` умножал ёмкость экосистемы на карту со средним 0.174 по суше (клетка суши в 3.1 раза беднее базового мира: 81.6 против 253). Не размер карты и не размножение (рождения идут после тика 96). Исправлена нормировка (среднее множитель 1 по продуктивной суше, контраст биомов сохранён), ёмкость 248. Прогон 180x90, 2000 агентов, стаи по 2: до исправления 269 живых к тику 300, после -- 1348 живых к тику 110, рождения идут (финал ждёт отчёта `reports/planet_band2_fixed`). "Племена" (метрика) пока в основном одиночки (медиана размера 1-3): утверждать про племена рано.
+- **Масштаб:** для 10 млн агентов при плотности 0.43 на клетку суши нужно ~23 млн клеток суши (~80 млн клеток планеты, ~1200 раз больше 360x180). Альтернатива: крупная клетка с ярусной популяцией (gpu/LITE_DESIGN.md).
+- **Локальная толпа (Qwen3.5-4B, ремонт):** 2/24, 0/24, 0/24, 24/24; хуже OpenCode muse-spark-1.3: 4/4 с первой попытки, ~0.009 USD.
+- **Планета после исправления нормировки (итог, 180x90, 2000 агентов, стаи по 2, 300 тиков):** живых 807 (до исправления 265), рождений 304 (было 111), смертей 1497; последний интервал: смертей 14 при рождениях 24, то есть население стабилизировалось и растёт; начальный отход всё ещё ~60% (стартовая раскладка по клеткам и бедные клетки). Групп (метрика) 163, медиана размера 3, P90 11, максимум 23, доля внутригрупповых связей 0.65; насилие 1.2% смертей. Это малые группы, не "племена": устойчивости групп, обычаев и границ не измерялось. Скорость 2.4 тик/с на 2000 агентов (карта 180x90).

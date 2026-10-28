@@ -1,0 +1,187 @@
+# GPU PORT: plan, contracts, task cards
+
+Goal: a Taichi (Vulkan) fast path for the BASELINE Thermobox mechanics (no optional layers in v1) so that 100k-1M agents run at interactive tick rates on the RX 9070 XT, with the CPU Sim as the reference. Chemistry (graph rewriting, new compounds) stays on the host; the GPU holds the bulk per-agent/per-cell state and runs the hot loops.
+
+## Hard rules (all workers)
+- Develop and test ONLY on the Taichi CPU backend: `from gpu import layout; layout.init("cpu")`. NEVER call layout.init("vulkan") and never run anything on Vulkan: GPU runs are done by the lead/Codex through `scripts/gpu_run.py` (global lock, one GPU process at a time; this machine's GPU/CPU are unstable).
+- Do not edit files outside your card. Contracts: `gpu/layout.py` (GpuState: all agent fields are `st.agents[name]`, cell fields `st.cells[name]`, i32/f32 only, ids < 2^31), `gpu/rng.py` (stateless counter RNG: `rng.uniform(seed, tick, i, stream)`), `thermobox/contracts.py` (constants, action ids, kinds, property indices).
+- Module shape: `gpu/k_<name>.py` exposes `build(st, cfg, **tables) -> obj` returning an object whose methods run `@ti.kernel`s on `st` (fields are closed over at build time). Python wrappers must not copy arrays to host in the hot path.
+- Each module has a numpy/CPU reference: use the existing CPU implementation in `thermobox/*.py` as the ground truth. Tests (`tests/test_gpu_<name>.py`) run the Taichi CPU backend and compare against the reference: exact where deterministic, statistical (means/quantiles with tolerances) where random streams differ; always check conservation (mass/energy) and non-negativity, boundary cases (empty world, full capacity, N=1).
+- Kernel style: struct-of-arrays, one thread per agent or per cell; conflicts through `ti.atomic_add/ti.atomic_max/ti.atomic_min` only (no data races); no Python-side loops over agents; no dynamic allocation. Pad/cap checks explicitly (n_cap).
+- Output: edit only your files; run your tests with `C:\Users\ninja\Desktop\Thermobox\venv\Scripts\python.exe -m pytest -q tests/test_gpu_<name>.py` with PYTHONPATH set to the repo root; report <= 8 lines.
+
+## Cards
+### G1 ecology  (gpu/k_ecology.py, tests/test_gpu_ecology.py)
+Port `thermobox/ecology.py` step(): logistic regrowth with Liebig limiting, seed influx, waste diffusion to 4 neighbours (no wrap), waste reactions are NOT on GPU (host callback later; leave a hook `waste_to_host(max_rows)` that returns cells whose waste exceeds a threshold), toxicity per cell (needs property table `tox[cid]`), Lotka-Volterra bio[C,2]. Also `harvest(cell, elem, amount)->actual` and `emit(cell, cid, qty)` as `@ti.func`s with atomics for use by other kernels. Test: 200 ticks vs CPU Ecology on the same initial arrays (stock within 1e-4 relative where deterministic), mass conservation
+
+--- ИСТОЧНИК ---
+# Thermobox baseline GPU verification — 2026-10-28
+
+**Result: NOT ACCEPTED. Static audit and candidate fixes completed; runtime verification is blocked.**
+No Taichi test reached collection, no CPU smoke tick executed, and no Vulkan process was launched.
+All fixes below are **unverified candidates**, not evidence of passing tests or GPU safety.
+
+## Scope and rules
+
+Read `gpu/TASKS.md`, `PHYSICS_PLAN.md`, the G1–G6 implementations, their tests,
+and the relevant CPU ecology, Sim decision/resolution/lifecycle, genetics,
+knowledge, inventory, market and violence implementations.
+P6 explicitly defers the GPU physics layer until v2 stabilises. These cards
+implement the conventional baseline; they do not implement temperature,
+matter-based bodies/reproduction or physics-only knowledge transmission.
+Changes were confined to `gpu/`, `tests/test_gpu_*.py`, and this requested report.
+No installation, network access, git operation, game/server termination, or
+direct Vulkan launch was performed.
+
+## Execution evidence
+
+- `venv/pyvenv.cfg` points to
+  `C:\Users\ninja\AppData\Local\Programs\Python\Python312\python.exe`.
+  Access to that executable is denied in this execution environment. Every
+  `venv\Scripts\python.exe` attempt returned **103** with
+  `No Python at '"C:\Users\ninja\AppData\Local\Programs\Python\Python312\python.exe'`.
+  This does **not** establish that Python is missing from the user's machine.
+- Per-card pytest commands used the venv interpreter, `PYTHONPATH` set to the
+  repository root, UTF-8 output, and `-p no:cacheprovider`.
+  See `gpu/verify_cpu_attempts.json` and `gpu/verify_g1_cpu.log` through
+  `gpu/verify_g6_cpu.log`. G6 included both metrics and table tests.
+- CPU smoke attempts: `gpu/verify_smoke_attempts.json` and
+  `gpu/verify_g1_cpu_smoke.log` through `gpu/verify_g6_cpu_smoke.log`.
+  All failed before script execution with the same exit code 103.
+- Required `launch.py status` failed before Python startup; it did **not** say
+  `Stopped`. Evidence: `gpu/verify_preflight.log`.
+- `Get-CimInstance Win32_Process` and `tasklist` returned access denied.
+  `Get-Process` listed Python PIDs 3124, 11716, 15100, 16816 and python3.13
+  PID 11148, but their command lines/workloads could not be established.
+  GameInput service processes alone are not evidence of a running game.
+  Neither the absence of games nor the absence of GPU/LLM work was established.
+- Therefore the user's prerequisites for GPU execution were not met. The GPU
+  error/driver-hiccup stop rule was not triggered: **nothing ran on Vulkan**.
+
+## Per-card verdict
+
+The counts below distinguish source functions from executed pytest cases.
+New parameterized case counts were counted from source, not pytest collection.
+Every card has **0 collected / 0 executed / 0 passed**, with no runtime timings.
+
+| Card | Verdict | Ex
+
+--- ИСТОЧНИК ---
+N=5000 g1: Vulkan 2.62 ms/tick, Taichi CPU backend 0.96 ms/tick
+N=5000 g2: Vulkan 8.14 ms/tick, Taichi CPU backend 2.86 ms/tick
+N=5000 g3: Vulkan 0.84 ms/tick, Taichi CPU backend 0.68 ms/tick
+N=5000 g4: Vulkan 1.15 ms/tick, Taichi CPU backend 1.42 ms/tick
+N=5000 g5: Vulkan 3.49 ms/tick, Taichi CPU backend 1.34 ms/tick
+N=20000 g1: Vulkan 2.80 ms/tick, Taichi CPU backend 0.99 ms/tick
+N=20000 g2: Vulkan 8.16 ms/tick, Taichi CPU backend 3.36 ms/tick
+N=20000 g3: Vulkan 1.07 ms/tick, Taichi CPU backend 1.84 ms/tick
+N=20000 g4: Vulkan 1.61 ms/tick, Taichi CPU backend 7.12 ms/tick
+N=20000 g5: Vulkan 5.61 ms/tick, Taichi CPU backend 3.26 ms/tick
+N=200000 g1: Vulkan 2.65 ms/tick, Taichi CPU backend 1.02 ms/tick
+N=200000 g2: Vulkan 9.08 ms/tick, Taichi CPU backend 13.90 ms/tick
+N=200000 g3: Vulkan 5.31 ms/tick, Taichi CPU backend 13.73 ms/tick
+N=200000 g4: Vulkan 18.92 ms/tick, Taichi CPU backend 80.87 ms/tick
+N=200000 g5: Vulkan 65.80 ms/tick, Taichi CPU backend 177.02 ms/tick
+N=200000 g6: Vulkan 30.81 ms/tick, Taichi CPU backend 2.44 ms/tick
+
+--- ИСТОЧНИК ---
+# Дизайн двухуровневой популяции (LITE GPU Design) для 10M агентов на 16 GB GPU
+
+## 1. Оценка реализуемости и обоснование архитектуры
+Текущий макет агента (`gpu/layout.py`, `thermobox/contracts.py:AGENT_FIELDS`) хранит все целочисленные и булевы поля как `i32`, а вещественные как `f32`. Размер одного агента составляет ровно 1792 байта (56 Б скаляры + 64 Б геном + 96 Б инвентарь + 64 Б сатурация + 1152 Б память из 32 слотов + 360 Б веса L2-модели).
+- При 1M агентов: 1.792 ГБ (укладывается в память).
+- При 10M агентов: 17.92 ГБ только под массивы агентов, что физически превышает объем видеопамяти 16 GB GPU (AMD Radeon RX 9070 XT).
+- Решение: двухуровневая архитектура (Tiered Population):
+  1. **LITE-агенты** (160 байт, норматив <= 256 байт): глобальная популяция до 10M особей, симулируемая легковесными ядрами.
+  2. **FULL-агенты** (1792 байта): до 500k–1M особей в фокусе внимания (вокруг игрока, камеры и ключевых событий) с полным сохранением контракта симулятора.
+
+## 2. Спецификация структуры LITE-агента (160 байт)
+Все поля выровнены под 4-байтные типы Taichi/Vulkan (`ti.i32` / `ti.f32`):
+- `alive_flags` (i32, 4 Б): бит активности, маска состояний, маркер tier.
+- `id` (i32, 4 Б): глобальный уникальный идентификатор агента (< 2^31).
+- `x`, `y` (2 x i32, 8 Б): дискретные координаты на сетке планеты.
+- `energy` (f32, 4 Б): свободный запас химической эксергии (топливо).
+- `body_mass` (f32, 4 Б): физическая масса тела согласно `PHYSICS_PLAN.md`.
+- `health` (f32, 4 Б): целостность организма (0.0 .. 1.0).
+- `born` (i32, 4 Б): такт рождения агента.
+- `genome` (4 x i32, 16 Б): 16 генов uint8, упакованных по 4 байта в слово (contracts.N_GENES = 16).
+- `kin_id` (i32, 4 Б): маркер генетической линии / хеш предка.
+- `tribe_id` (i32, 4 Б): идентификатор локального социума/клана.
+- `inv_cid` (2 x i32, 8 Б): идентификаторы соединений в 2 слотах инвентаря.
+- `inv_qty` (2 x f32, 8 Б): количества вещества в 2 слотах инвентаря.
+- `m_kind_hops` (4 x i32, 16 Б): тип знания и счетчик пересказов для 4 слотов памяти.
+- `m_subj` (4 x i32, 16 Б): субъект знания для 4 слотов памяти.
+- `m_val` (4 x f32, 16 Б): скалярное/сжатое значение памяти.
+- `m_conf` (4 x f32, 16 Б): достоверность (confidence) воспоминания.
+- `age_ticks` (i32, 4 Б): возраст агента в тактах.
+- `spatial_cell` (i32, 4 Б): кэшированный индекс ячейки для сортировки.
+- `reserved` (2 x i32, 8 Б): выравнивание структуры до 160 байт.
+Итоговый размер: 160 байт (строго <= 256 байт).
+
+## 3. Таблица бюджета памяти (10M LITE + 5
+
+--- ИСТОЧНИК ---
+## Integrated GPU simulator (gpu/gpu_sim.py + gpu/bridge.py), Vulkan RX 9070 XT, gpu/bench_gpu_sim.py, 20 ticks, lead-run
+- N=20,000: 3.40 ms/tick, amortized with host sync every 20 ticks 20.4 ms/tick, alive 19,981, mass drift -1.08e-8, chemistry_dropped 1,085, 31 kernel calls/tick.
+- N=200,000: 19.25 ms/tick, amortized 37.28 ms/tick, alive 199,945, mass drift -1.07e-8.
+- Not verified: behavioural parity with the CPU simulator over long runs; only 20 ticks measured. Two muse-spark workers (gpusim, gpufloor) crashed printing their final message (cp1251 encoding); their file edits were accepted on green tests only.
+- gpu/k_pool.py (pool GPU port, 5 kernel launches/tick): Vulkan 3.08 ms/tick at 16,384 cells and 11.45 ms/tick at 65,536 cells (lead-run); 262,144 cells timed out after 240 s (cause not investigated). The port is NOT wired to the formation/energy-consistent CPU mode (U, edge flows, _atm_H) nor to sensing; eviction always mineralises into the own cell; atmosphere is one scalar.
+
+
+
+--- ИСТОЧНИК ---
+# Integrated GPU simulator notes
+
+Status: implementation in progress. Development and validation use Taichi CPU only.
+Scope: gpu_sim.py, bridge.py, bench_gpu_sim.py, headless_gpu.py, test_gpu_sim.py;
+minimal additive kernel entry points where existing wrappers synchronize hosts.
+
+Contracts: retain FULL GpuState layout. LITE promotion/demotion is out of scope.
+Tick order: ecology, bins, decisions/resolution, current-position bins, market,
+seizure, spoilage, metabolism/deaths/births, current-position bins, observation,
+exchange, device counters. Chemistry executes only at explicit synchronization.
+
+Known integration issue discovered before edits: k_life Python wrappers download
+cell heat/emitted totals and read scalar fields. Add a device-only entry point
+without changing the standalone reference wrappers or their precision tests.
+Performance target <=40 ms at 200k remains unverified until lead Vulkan runs.
+
+Implementation update:
+- gpu/gpu_sim.py: FULL-state integration, CPU checkpoint upload, explicit exports,
+  deferred snapshots, and baseline-layer validation.
+- gpu/bridge.py: deterministic tile compaction; per-tick and total queue limits;
+  agent row + identity + tick + action + two carried compound selectors.
+  Delayed requests validate current identity, inventory, slots and energy.
+  Queue overflow is observable. No reservations are made while requests wait.
+- Chemistry calls Chem.candidate_reactions and Chem.react on the host only.
+  All new property/composition rows are uploaded before publishing new IDs.
+  Products stay in inventory; activation work minus actual exergy gain is heat
+  (CPU Sim adapter convention). Unrepresentable inventory products are rejected.
+- Integrated births use tile ranks, a short prefix and stable parallel child
+  allocation rather than a serial scan or contended free-list pops. Partners
+  are selected from sorted current-position bins. CPU helper genetics retained.
+- Periodic metrics read physical arrays only, not agent memories/L2 models.
+  Gini comes from metrics_k. Agent/cell fields stay resident between syncs.
+
+Additive card hooks (standalone entry points retained):
+- k_decide.py: step_device(tick); integrated_cadence option skips utilities for
+  nondeciders (default standalone behavior unchanged).
+- k_life.py: step_device(tick, births_hook), refresh_atom_counts, init_child_func,
+  birth_alive, birth_heat; device-only reduction of existing cell totals;
+  optional exergy loss on waste eviction; deterministic_births option.
+- k_social.py: step_device(tick, seed), optional refreshable emit_func. No
+  restructuring of social or knowledge files. Knowledge uses existing methods
+  with explicit tick/seed, avoiding their optional scalar reads.
+- k_ecology.py: table_fields for append-only host chemistry refresh. Concurrent
+  upstream ecology optimizations may change its own launch count; use runtime
+  kernel_launches_per_tick where present.
+
+Validation in progress. Venv Python returned 'No Python at'; using supplied
+C:/Users/ninja/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe
+with PYTHONPATH including this repo and venv/Lib/site-packages. No installs,
+network, git commands, or Vulkan execution. TI_OFFLINE_CACHE=0 avoids shared
+cache lock warnings in the restricted environment.
+
+Statistical scope: early population smoke bands allow 20 percent of initial
+population for alive counts and max(4, 50 percent of CPU births). GPU counter
+RNG differs from CPU Generator; reduced knowledge/p

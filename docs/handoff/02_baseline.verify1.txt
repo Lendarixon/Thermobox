@@ -1,0 +1,11 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  15s  tok=22263/709  cost=~USD 0.002368; approx base uncached tariff; bands/peak/cache may differ
+ERROR: "Слои geography+matter выключены" — источники: только "слои выключены" (sources:5) + "Все слои вместе и geography+matter коллапсируют — не диагностировано" (sources:32).
+ERROR: "& python.exe -m pytest..." — источники требуют `& C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe` т.к. "venv launcher references missing Python312" (sources:136-147).
+ERROR: "порог фертильности 60->75" как план — источники: позже "Fertility gate now 55, attempt rate .006 (from .003)" т.к. gate 75 редко открывается ниже цели 80 (sources:159-162).
+OMISSION: "Индекс 8-10 к тику 3000" без оговорки — источники: после фиксов "Assembly crossed 6 only on seed 1 (9); others 5..6" (sources:111,118-124).
+OMISSION: "Сид 8: cid 2 — 94.6% перепродаж, 9.3 ед." без оговорок — источники: "лидерство в 3 из 10 окон; сид 7: просто основная еда; Метрика говорит кандидат, не деньги" (sources:35).
+OMISSION: нет журнала лжи — источники: "3777 лжи, поверили 99.9%, выводы хрупкие: смещение выжившего, наказаны 14%" (sources:37).
+OMISSION: нет про язык — источники: "info даёт не язык, общий словарь не сложился; 0.38->0.74 только внутри клеток, рождение языка — преувеличение" (sources:38-39).
+OMISSION: "Исправить учёт квитанций..." как будущее — источники: уже "FIFO receipt lots now preserve eligibility", "most_traded_share/cid now use cumulative", "inactive bins do not become evidence" (sources:168-171).
+OMISSION: нет коллапса 3000 тиков — источники: "endpoints (31/725/14 alive) reproduced... not same horizon; Before 179 tests, most_traded_share often 0, assembly 3..5" (sources:126-129).
+OMISSION: нет про UI/слои — источники: "Интерфейс не смотрелся живым глазом с включёнными слоями", "Реки — точки, A_STORE как оборона" (sources:41-42).

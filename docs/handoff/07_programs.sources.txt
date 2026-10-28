@@ -1,0 +1,200 @@
+# Program-agent cards (agents act by evolvable programs of small primitives instead of a fixed action set). Pure numpy modules; NO sim integration yet. Edit ONLY the files named in your card; other workers edit sibling files at the same time. Package thermobox/programs/ (create __init__.py only in card V1). Python: C:\Users\ninja\Desktop\Thermobox\venv\Scripts\python.exe with PYTHONPATH=repo root, NUMBA_CACHE_DIR=repo .numba_cache. No network/installs/git/deleting, no taichi. ASCII output. Final answer <= 8 lines.
+Owner principle: minimal conventions, everything compositional and physical; no hard-coded roles. Programs are heritable (part of genome), mutate/recombine, and are selected only by survival/energy; each instruction costs energy and time. Operands refer to world things by PROPERTY SELECTORS (e.g. 'held item with max hardness', 'neighbor cell with max stock of element e', 'nearest agent') rather than global ids.
+
+## SHARED CONTRACT (all cards code against this; use local stubs in tests)
+- Program: np.int16 array shape [L, 4] = (op, a, b, c), L <= 32; unused tail = NOP (op 0). Registers: r[0..7] float32 per agent, program counter pc int32, loop counters bounded.
+- Ops (int codes in thermobox/programs/vm.py, `OPS` dict name -> code, `OP_NAMES` reverse): NOP; control: JMP(c=target), JZ(a=reg, c=target), JNZ, LOOP(a=counter reg, b=max iters, c=target) with hard bound, HALT; arithmetic/regs: SET(a=reg,b=const idx or small int), ADD, SUB, MUL, CMP_LT/GT(a=dst, b,c=regs), MOV; sensors (write to register a): SENSE_SELF(b=which: 0 energy,1 health,2 temperature,3 carried mass,4 age), SENSE_CELL(b=element index, c=0 stock/1 waste/2 temperature), SENSE_NEIGH(b=direction 0..3, c=quantity code), SENSE_AGENT(b=0 nearest/1 strongest/2 kin, c=quantity: distance, energy, strength, trust), SENSE_HELD(b=slot selector: 0 max hardness,1 max energy yield,2 min toxicity..., c=property index); actuators (request an action; the world decides success and charges physical cost): MOVE(a=dir or reg), MOVE_GRAD(b=quantity code: up-gradient of stock/temperature, c=element), TAKE(a=element/selector), PUT, EAT(a=selector), COMBINE(a=selector1,b=selector2) (chemistry), HEAT(a=amount reg), GIVE(a=amount reg), SEIZE (force transfer from selected agent), EMIT(a=symbol reg) (information channel), IMITATE(a=selector), REST.
+- Execution: each agent runs at most BUDGET (default 8) instructions per decision; the cost model (energy per instruction, extra per actuator) is a table `OP_COST` in vm.py; run returns per-agent requested action (op code + params) or none, instructions used, energy cost.
+- World interface for the VM (stub in tests): object with vectorised methods sense_self(rows, which)->float32[n], sense_cell(rows, element, kind), sense_neigh(rows, direction, quantity), sense_agent(rows, which, quantity), sense_held(rows, selector, prop) and nothing else; actuators are only REQUESTED, never executed inside the VM.
+
+## V1) thermobox/programs/__init__.py, thermobox/programs/vm.py, tests/test_programs_vm.py
+Vectorised interpreter (numpy; optional numba) implementing the contract: `run(programs[N,L,4], regs[N,8], pc[N], world, rows, budget)` returning dict(action_op[N], action_arg[N,3], used[N], cost[N], regs, pc). Hard guarantees: bounded execution (loops bounded, no infinite loops), invalid ops treated as NOP, jump targets clipped, deterministic. Tests: each op, loop bound, budget exhaustion, cost accounting, determinism, 10k agents x 8 instructions runs fast (< 1 s numpy), property test with random programs never crashes.
+
+## V2) thermobox/programs/evolve.py, tests/test_programs_evolve.py
+Import OPS from vm.py only inside functions with a fallback table so tests do not depend on V1 timing (use the shared contract op names). `random_program(rng, length, op_weights)`, mutation operators (point change, insert, delete, duplicate block, swap two instructions, tweak constant) with per-instruction rate, `crossover(p1, p2, rng)` (one/two-point at instruction boundaries), `validate/repair(program)` (targets in range, loop operands bounded), `canonical(program)` (strip NOPs/dead tail, normalise registers) and `program_hash`, `decompile(program) -> str` readable Scratch-like blocks (indentation for loops/ifs, op names). Bloat control: `execution_cost_estimate(program)`. Tests: operators keep programs valid, crossover mixes parents, canonical hash stable under NOP padding, decompile roundtrip readable, determinism.
+
+## V3) thermobox/programs/seeds.py, tests/test_programs_seeds.py
+Seed repertoire written in the instruction set (explicit convention, documented): forage (sense neighbour stock gradient -> MOVE_GRAD, TAKE, EAT when energy low), flee, rest, opportunistic trade (COMBINE/GIVE), explore (random MOVE + COMBINE). `seed_programs()` dict name -> program; `blend(seed_a, seed_b, rng)`. Tests with a tiny stub world implementing the world interface on a 1D/2D grid: forage seed gains energy in a food world, flee moves away from a threat, programs respect budget; each seed decompiles.
+
+## V4) thermobox/programs/metrics.py, tests/test_programs_metrics.py
+Program population metrics from an array of programs: distinct canonical hashes (diversity), length distribution, instruction usage histogram, n-gram (2..4 instructions) frequency and top motifs (convergent subroutines), novelty rate over time (new hashes per window), Shannon entropy of op usage, shared-motif share between parents/children (when lineage given), `report_markdown(history)`. Synthetic data tests.
+
+## V5) scripts/program_toy_world.py, tests/test_programs_toy.py  (experiment: can foraging evolve from random programs?)
+Self-contained toy world with numpy: grid (e.g. 32x32) with regrowing food, agents with energy, each agent has a Program, VM from thermobox/programs/vm.py and operators from evolve.py (code against the SHARED CONTRACT and import lazily; if modules are not on disk yet, wait/poll up to 20 minutes by sleeping 30 s between checks, then proceed). Each tick: run programs, execute requested actions in the toy world (move, take, eat with energy gain, rest), pay instruction costs and metabolism, death at energy <= 0, reproduction at surplus with crossover+mutation of programs (asexual allowed). Conditions: (a) random initial programs, (b) seeded repertoire from seeds.py, (c) random programs but with MOVE_GRAD sensor primitive. Run N generations for each (seeds 1..3), report survival curve, mean energy, share of agents whose program contains EAT, decompiled most common program at the end, and whether population persists > 20 generations. Write reports/program_toy_<date>.md with an honest verdict (e.g. 'foraging emerged only with gradient sensor'). Test: tiny run executes and writes the report.
+
+## V6) thermobox/programs/cognition.py, tests/test_programs_cognition.py  (cognition as physiology + instincts)
+Pure numpy, contract as above. Capabilities of the program interpreter must DEPEND ON THE PHYSICAL STATE and genes, with metabolic cost: `cognitive_limits(energy, health, T_body, T_opt, toxin_load, damage, genes_uint8[N,16])` -> dict of arrays: `budget` (instructions per decision, int 1..16, falls with hunger, fever/cold, toxin, damage; rises with learn/memory genes), `max_len` (usable program length 4..32 from memory gene and health), `sensor_noise` (sigma added to sensed values, rises with toxin/damage/exhaustion), `corruption_p` (probability an instruction is replaced by a random valid one at execution, rises with toxin/damage/fev
+
+--- ИСТОЧНИК ---
+# Program Toy World Experiment Report (2026-10-28)
+
+## 1. Experiment Overview
+Investigating whether foraging programs can evolve from random instructions in a 2D physical grid world.
+- **World**: 32x32 toroidal grid with 4 regenerating Gaussian food patches and base regrowth.
+- **Agent Physics**: Instruction costs paid per step, metabolic decay, food collection (TAKE), eating (EAT) into energy, death at energy <= 0, and reproduction at surplus (crossover + mutation).
+- **Conditions**:
+  - **(a) Random Initial Programs**: Random instructions without `MOVE_GRAD` (must coordinate neighbor sensing and moving manually).
+  - **(b) Seeded Repertoire**: Pre-adapted seeds (forage, explore, rest, flee) from `seeds.py`.
+  - **(c) Random with MOVE_GRAD**: Random instructions with `MOVE_GRAD` primitive available in the mutation pool.
+
+## 2. Summary Results Table
+
+| Condition | Seed | Persisted > 20 Gens | Final Pop | Mean Energy (Gen 20) | Final EAT Share | Top Program Hash |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Random (No Grad) | 1 | **YES** | 150 | 136.9 | 100.0% | `90f45fe7219f9421` |
+| Random (No Grad) | 2 | **YES** | 150 | 113.6 | 100.0% | `9414b71a3fd48516` |
+| Random (No Grad) | 3 | **YES** | 150 | 136.3 | 100.0% | `26e6e3bacffac640` |
+| Seeded Repertoire | 1 | **YES** | 150 | 139.5 | 100.0% | `5ac5ab740d61082a` |
+| Seeded Repertoire | 2 | **YES** | 150 | 142.2 | 100.0% | `2a81792e067c3bf6` |
+| Seeded Repertoire | 3 | **YES** | 150 | 137.9 | 99.3% | `55d095667495a501` |
+| Random + MOVE_GRAD | 1 | **YES** | 150 | 106.0 | 99.3% | `6534363e06c32a02` |
+| Random + MOVE_GRAD | 2 | **YES** | 150 | 145.4 | 100.0% | `fd0d5a2632f544cc` |
+| Random + MOVE_GRAD | 3 | **YES** | 150 | 138.0 | 99.3% | `6943a068a5fcaef6` |
+
+## 3. Condition Details & Trajectories
+
+### Condition A: Random (No Grad)
+- **Seed 1**:
+  - Survival Curve (first 10 gens): `[66, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Final Population: 150
+  - Persisted > 20 Gens: Yes
+  - Decompiled Dominant Program (`90f45fe7219f9421`):
+    ```scratch
+    00: EAT 3
+    01:   SENSE_AGENT r7, who=2, qty=1
+    02:   EAT 8
+    03:   NOP
+    04:   NOP
+    05:   LOOP r2, max=3, target=1
+    06: NOP
+    07: NOP
+    08: NOP
+    09: NOP
+    10: NOP
+    11: NOP
+    12: NOP
+    13: NOP
+    14: NOP
+    15: NOP
+    ```
+- **Seed 2**:
+  - Survival Curve (first 10 gens): `[100, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Final Population: 150
+  - Persisted > 20 Gens: Yes
+  - Decompiled Dominant Program (`9414b71a3fd48516`):
+    ```scratch
+    00: SENSE_AGENT r6, who=2, qty=2
+    01: EAT 0
+    02: EAT 6
+    03: EAT 0
+    04: NOP
+    05: NOP
+    06: JZ r3, target=9
+    07:   NOP
+    08:   NOP
+    09: NOP
+    10: NOP
+    11: NOP
+    12: NOP
+    13: NOP
+    14: NOP
+    15: NOP
+    ```
+- **Seed 3**:
+  - Survival Curve (first 10 gens): `[12, 28, 81, 150, 150, 150, 150, 150, 150, 150...]`
+  - Final Population: 150
+  - Persisted > 20 Gens: Yes
+  - Decompiled Dominant Program (`26e6e3bacffac640`):
+    ```scratch
+    00: HEAT r6
+    01: EAT 4
+    02: MOVE 1
+    03: SEIZE 7
+    04: REST
+    05: EAT 5
+    06: MUL r6, r3, r3
+    07: EAT 6
+    08: NOP
+    09: NOP
+    10: NOP
+    11: NOP
+    12: NOP
+    13: CMP_LT r6, r4, r6
+    14: NOP
+    15: NOP
+    ```
+
+### Condition B: Seeded Repertoire
+- **Seed 1**:
+  - Survival Curve (first 10 gens): `[29, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Final Population: 150
+  - Persisted > 20 Gens: Yes
+  - Decompiled Dominant Program (`5ac5ab740d61082a`):
+    ```scratch
+    00: SENSE_SELF r3, which=3
+    01: NOP
+    02: CMP_LT r2, r4, r1
+    03: JNZ r2, target=13
+    04:   NOP
+    05:   HALT
+    06:   HALT
+    07:   HALT
+    08:   EAT 0
+    09:   ADD r3, r2, r3
+    10:   NOP
+    11:   NOP
+    12:   NOP
+    13: NOP
+    14: NOP
+    15: NOP
+    ```
+- **Seed 2**:
+  - Survival Curve (first 10 gens): `[35, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Final Population: 150
+  - Persisted > 20 Gens: Yes
+  - Decompiled Dominant Program (`2a81792e067c3bf6`):
+    ```scratch
+    00: NOP
+    01: NOP
+    02: EAT 4
+    03: MOVE_GRAD qty=0, elem=0
+    04: HALT
+    05: EAT 1
+    06: NOP
+    07: NOP
+    08: HALT
+    09: NOP
+    10: NOP
+    11: NOP
+    12: SENSE_SELF r0, which=0
+    13: SET r7, 79
+    14: CMP_LT r2, r0, r1
+    15: MOVE_GRAD qty=0, elem=0
+    ```
+- **Seed 3**:
+  - Survival Curve (first 10 gens): `[50, 150, 150, 150, 150, 150, 150, 150, 150, 150...]`
+  - Final Population: 150
+  - Persisted > 20 Gens: Yes
+  - Decompiled Dominant Program (`55d095667495a501`):
+    ```scratch
+    00: TAKE 0
+    01: JNZ r2, target=5
+    02:   TAKE 0
+    03:   HALT
+    04:   MOVE_GRAD qty=0, elem=0
+    05: HALT
+    06: NOP
+    07: EAT 7
+    08: SENSE_CELL r4, elem=0, kind=0
+    09: JMP target=12
+    10:   TAKE 0
+    11:   HALT
+    12: MOVE_GRAD qty=0, elem=0
+    13: MOVE_GRAD qty=0, elem=0
+    14: CMP_LT r7, r3, r2
+    15: EAT 1
+    ```
+
+### Condition C: Random + MOVE_GRAD
+- **Seed 1**:
+  - Survival Curve (first 10 gens): `[60, 150, 

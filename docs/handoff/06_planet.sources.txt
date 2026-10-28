@@ -1,0 +1,117 @@
+### Обновление 16:20 (измерено, прогоны ведущего)
+- **GPU:** все шесть ядер G1-G6 прошли Vulkan-смоуки на 200 000 агентов (мс/тик: g1 2.68, g2 9.08 после исправления потери массы Codex, g3 5.49, g4 16.05, g5 63.98, g6 31.05; CPU Taichi: 1.01, 17.96, 14.89, 76.73, 178.4, 2.47). Сумма ядер без g6 около 97 мс/тик = расчётные ~10 тик/с на 200k; это НЕ скорость собранного симулятора (сборки нет).
+- **Физика (`--flags physics`):** после правок Codex gpt-6.1-sol high (1360 с, 203k токенов) мои прогоны, 1000 агентов, 1500 тиков: сид 1 и 2 живых 2000/2000 (потолок), рождений 9864/9612, относительный дрейф массы ~1e-6, T_mean 0.998, термических смертей 11%, невязка тепла -0.017/-0.026 в конце (в середине прогона было ~1700). Флаг остаётся выключенным по умолчанию (не проверено на сидах 3+, дольше 1500 тиков, с другими слоями).
+- **Планета, причина вымирания найдена:** `PlanetLayer` умножал ёмкость экосистемы на карту со средним 0.174 по суше (клетка суши в 3.1 раза беднее базового мира: 81.6 против 253). Не размер карты и не размножение (рождения идут после тика 96). Исправлена нормировка (среднее множитель 1 по продуктивной суше, контраст биомов сохранён), ёмкость 248. Прогон 180x90, 2000 агентов, стаи по 2: до исправления 269 живых к тику 300, после -- 1348 живых к тику 110, рождения идут (финал ждёт отчёта `reports/planet_band2_fixed`). "Племена" (метрика) пока в основном одиночки (медиана размера 1-3): утверждать про племена рано.
+- **Масштаб:** для 10 млн агентов при плотности 0.43 на клетку суши нужно ~23 млн клеток суши (~80 млн клеток планеты, ~1200 раз больше 360x180). Альтернатива: крупная клетка с ярусной популяцией (gpu/LITE_DESIGN.md).
+- **Локальная толпа (Qwen3.5-4B, ремонт):** 2/24, 0/24, 0/24, 24/24; хуже OpenCode muse-spark-1.3: 4/4 с первой попытки, ~0.009 USD.
+- **Планета после исправления нормировки (итог, 180x90, 2000 агентов, стаи по 2, 300 тиков):** живых 807 (до исправления 265), рождений 304 (было 111), смертей 1497; последний интервал: смертей 14 при рождениях 24, то есть население стабилизировалось и растёт; начальный отход всё ещё ~60% (стартовая раскладка по клеткам и бедные клетки). Групп (метрика) 163, медиана размера 3, P90 11, максимум 23, доля внутригрупповых связей 0.65; насилие 1.2% смертей. Это малые группы, не "племена": устойчивости групп, обычаев и границ не измерялось. Скорость 2.4 тик/с на 2000 агентов (карта 180x90).
+
+
+--- ИСТОЧНИК ---
+# Planet Simulation Report: Seed 1
+
+## Execution Status
+- **Tick**: 300 / 300 (dt: 10 ticks)
+- **Time Elapsed**: 123.36 s
+- **Performance**: Recent TPS: 2.22 | Overall TPS: 2.43
+- **Population**: 807 alive / 4000 max capacity (Initial: 2000)
+- **Geography/Planet Layer**: PlanetLayer
+- **Land Cells**: 4641 / 16200 (28.6% land)
+- **Total Planet Capacity**: 1151087.9
+
+## Population by Continent
+Continents identified via 4-connected flood-fill on planetary land mask (wrapping longitude across the date line):
+
+| Continent | Land Cells (Area %) | Alive Population | Pop Share (%) | Density (agents/cell) |
+|---|---|---|---|---|
+| Continent 1 | 3888 (83.8%) | 585 | 72.5% | 0.150 |
+| Continent 2 | 378 (8.1%) | 143 | 17.7% | 0.378 |
+| Continent 3 | 131 (2.8%) | 19 | 2.4% | 0.145 |
+| Continent 4 | 101 (2.2%) | 27 | 3.3% | 0.267 |
+| Continent 5 | 66 (1.4%) | 23 | 2.9% | 0.348 |
+| Continent 6 | 32 (0.7%) | 4 | 0.5% | 0.125 |
+| Continent 7 | 12 (0.3%) | 2 | 0.2% | 0.167 |
+| Continent 8 | 7 (0.2%) | 0 | 0.0% | 0.000 |
+| Continent 9 | 5 (0.1%) | 1 | 0.1% | 0.200 |
+| Continent 10 | 3 (0.1%) | 0 | 0.0% | 0.000 |
+| Ocean / Off-Continent | 0 (0.0%) | 1 | 0.1% | N/A |
+
+## Emergent Tribes & Social Groups
+- **Tribe Layer**: Active (TribeLayer)
+- **Tribe Count**: 163.0
+- **Size Distribution**: Median = 3.0, P90 = 11.0, Max = 23.0
+- **In-Group Bond Share**: 0.6526555881394591
+- **Kin Bond Share**: 0.14695340501792115
+- **Bond Turnover**: 0.009138785625774474
+
+## Violence and Trade
+- **Total Trades**: 37
+- **Between-Group Trade Share**: 1.000
+- **Violent Deaths**: 18 (1.2% of all deaths)
+- **Between-Group Seizure/Violence Share**: 0.624
+
+## Vital Rates
+- **Cumulative Births**: 304 (Recent interval: 24)
+- **Cumulative Deaths**: 1497 (Recent interval: 14, Violent: 0)
+- **Birth Rate**: 0.002993 per agent/tick (2.40 births/tick)
+- **Death Rate**: 0.001746 per agent/tick (1.40 deaths/tick)
+- **Violent Death Rate**: 0.000000 per agent/tick
+- **Net Population Change (interval)**: +10
+
+
+--- ИСТОЧНИК ---
+# Planet Simulation Report: Seed 1
+
+## Execution Status
+- **Tick**: 300 / 300 (dt: 10 ticks)
+- **Time Elapsed**: 118.08 s
+- **Performance**: Recent TPS: 2.43 | Overall TPS: 2.54
+- **Population**: 265 alive / 4000 max capacity (Initial: 2000)
+- **Geography/Planet Layer**: PlanetLayer
+- **Land Cells**: 4641 / 16200 (28.6% land)
+- **Total Planet Capacity**: 378734.1
+
+## Population by Continent
+Continents identified via 4-connected flood-fill on planetary land mask (wrapping longitude across the date line):
+
+| Continent | Land Cells (Area %) | Alive Population | Pop Share (%) | Density (agents/cell) |
+|---|---|---|---|---|
+| Continent 1 | 3888 (83.8%) | 169 | 63.8% | 0.043 |
+| Continent 2 | 378 (8.1%) | 73 | 27.5% | 0.193 |
+| Continent 3 | 131 (2.8%) | 10 | 3.8% | 0.076 |
+| Continent 4 | 101 (2.2%) | 6 | 2.3% | 0.059 |
+| Continent 5 | 66 (1.4%) | 4 | 1.5% | 0.061 |
+| Continent 6 | 32 (0.7%) | 0 | 0.0% | 0.000 |
+| Continent 7 | 12 (0.3%) | 2 | 0.8% | 0.167 |
+| Continent 8 | 7 (0.2%) | 0 | 0.0% | 0.000 |
+| Continent 9 | 5 (0.1%) | 0 | 0.0% | 0.000 |
+| Continent 10 | 3 (0.1%) | 0 | 0.0% | 0.000 |
+| Ocean / Off-Continent | 0 (0.0%) | 1 | 0.4% | N/A |
+
+## Emergent Tribes & Social Groups
+- **Tribe Layer**: Active (TribeLayer)
+- **Tribe Count**: 87.0
+- **Size Distribution**: Median = 2.0, P90 = 7.400000000000006, Max = 12.0
+- **In-Group Bond Share**: 0.7970588235294118
+- **Kin Bond Share**: 0.23676470588235293
+- **Bond Turnover**: 0.005188679245283019
+
+## Violence and Trade
+- **Total Trades**: 40
+- **Between-Group Trade Share**: 0.795
+- **Violent Deaths**: 23 (1.2% of all deaths)
+- **Between-Group Seizure/Violence Share**: 0.713
+
+## Vital Rates
+- **Cumulative Births**: 111 (Recent interval: 6)
+- **Cumulative Deaths**: 1846 (Recent interval: 7, Violent: 0)
+- **Birth Rate**: 0.00226
+
+--- ИСТОЧНИК ---
+# DECISIONS
+- 04:40 Codex quota exhausted until 06:13. Free xkiro/kiro tasks all failed earlier (timeouts). Decision: do not spawn weak/expensive workers on delicate balance code; wait for Codex reset, keep tree committed. Rationale: balance edits are subtle and a bad patch is costlier than 1.5 h idle.
+- 04:40 Emergence partial state (commit "Emergence worker partial"): honest belief metric (acc ~0.75 vs random-guess error 0.31), violence real in seed2 (3-16% deaths), but seeds 1 and 3 nearly go extinct (31 and 14 alive at tick 3000, from 1000), most_traded_share reads 0 (metric regression/bug), assembly_max 3-5. Needs follow-up: stabilize population (carrying capacity from ecology), fix Menger metric.
+- 2026-10-28 continuation: keep paid fertility at 55 surplus / .006 attempts / age 96, FIFO resale provenance with separate lifetime/recent leaders and active-bin stability, stock-funded ambient mineral contact and energy-accounted unsaturated addition. Five seeds / 5000 ticks: alive 1664/1892/1570/1979/1851, violence 4.517/8.746/3.458/9.786/9.319 percent. Seed 4 at cap 4000 ends 1968, vs 1979 at cap 2000; only 32/5000 required-run ticks hit a cap. 189 tests pass; 20k/64 ticks measures 5.139 tps. Assembly 9/6/5/6/6: beyond 6 only on seed 1; stable money and growth on every seed remain unproven. See EMERGENCE_NOTES.md and reports/emergence_continuation/summary.json. No commits, installs, network, play.py/ui/ or public API edits.
+- 10:25 User requirement (design): infrastructure/transport/production chains must EMERGE from the same primitives (matter with graph-derived properties, left in cells, modulating action costs via one generic property->effect law). No building-cell types, no per-structure code. Geography (terrain, rivers, geology) is allowed as world data; roads/vehicles/storage are NOT special objects. Queued as geography worker after the gaps worker.
+- 10:25 Gemini story mining on seed 7 (docs/STORIES_seed7.md) flagged: 87% of deaths are starvation (7740/8895), max_assembly flat at 10 from tick 250, attack outcomes ~50/50 repelled vs success, attacks per 500 ticks grew 619 -> 3624 with population. Gemini's causal wording in stories ('blood feud', 'ambush zones') is guesswork, only counts are facts.
+- 10:30 Plan to release-for-tests (14:00): (a) ~10:50 gaps worker finishes; then launch 3 parallel Codex workers by file zones: info-channels (+deception ledger), world structure (geography + emergent infrastructure + base x multipliers), social/biology (

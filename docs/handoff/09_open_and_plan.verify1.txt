@@ -1,0 +1,10 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  40s  tok=13684/158  cost=~USD 0.001400; approx base uncached tariff; bands/peak/cache may differ
+ERROR "Деньги не доказаны: Причина: нехватка промежуточных материалов" — sources:5 относит нехватку материалов к индексу сборки, sources:6 про деньги говорит только "кандидат, не деньги".
+OMISSION "521 тест проходит ... 189 тестов проходят" — источники разных срезов: sources:42 521+1 xfail vs sources:33 189 tests; одновременная "стабильность" без оговорки вводит в заблуждение.
+OMISSION "Сиды 1-3: 2000/2000/1927 живых" — опущено sources:32: те же сиды 1 и 3 почти вымерли (31 и 14 alive), most_traded_share=0 (metric regression/bug), assembly_max 3-5.
+OMISSION Индекс сборки 6-10: sources:5 "упирается в 6-10 ... соединения глубже 5-6 редки" — как открытая проблема в отчёте отсутствует, есть только успех max_assembly 9/10/8.
+OMISSION Коллапс без тяжести: report:15 опущено sources:44 "collapse 700->73 at t250".
+OMISSION CPU-лимит: report:21 "20k @ 5 тик/с" — опущено sources:11,36 "100k @ ~1 тик/с".
+OMISSION Контент мира: опущено sources:12 "реки — точки; деньги, охрана и дань не возникли; A_STORE как оборона в базовом режиме".
+OMISSION Оговорка Gemini: report引用 counts без sources:35 "('blood feud','ambush zones') is guesswork, only counts are facts"; report:10 частично покрывает преувеличение про язык.
+ERROR "переписать jit-ядро ... в новом jit-ядре" report:26,33 — sources:22 "журнал лжи в старом jit-ядре", sources:45 "jit lie logging"; "новом/переписать" не sourced.

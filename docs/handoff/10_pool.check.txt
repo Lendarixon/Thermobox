@@ -1,0 +1,2 @@
+unverified numbers: ['2.33, 0', '91', '98,4']
+unverified paths: ['Не.sh']

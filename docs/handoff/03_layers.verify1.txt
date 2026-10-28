@@ -1,0 +1,4 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  54s  tok=24548/733  cost=~USD 0.002601; approx base uncached tariff; bands/peak/cache may differ
+ERROR "Энергия на передачу ~0.83 (рост в 240 раз)" — источники: энергия УПАЛА ~200→~0.83, вырос efficiency >240x (sources.txt:54); формулировка инвертирует направление.
+OMISSION Отчёт даёт только коллапсы комбинаций, опуская важную оговорку источников "остальные пары живут (577/1355/576)" (sources.txt:14).
+OMISSION Отчёт даёт только настроенные значения modifiers/info, опуская базовые коллапсы из источников: modifiers "до — 293" / Before 81 (sources.txt:8,105-106); info baseline success ~0.012, energy ~37.8k (sources.txt:27-36).

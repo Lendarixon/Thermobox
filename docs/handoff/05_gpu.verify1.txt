@@ -1,0 +1,12 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  15s  tok=13098/300  cost=~USD 0.001370; approx base uncached tariff; bands/peak/cache may differ
+Plan discussion (no files edited, non-mutating reads only: `docs/handoff/05_gpu.md:1-37`, `05_gpu.sources.txt:1-187`, `05_gpu.check.txt:1-2`):
+
+ERROR "Архитектура: двухуровневая популяция" — sources: "retain FULL GpuState layout. LITE promotion/demotion is out of scope" (`05_gpu.sources.txt:139`), LITE only design proposal (`:88-96`).
+ERROR "[ИЗМЕРЕНО] Vulkan замеры (standalone cards): `gpu/bench_gpu_sim.py`" — sources give numbers with no file (`:70-85`); `bench_gpu_sim.py` is integrated simulator (`:124-126`).
+ERROR "[ИЗМЕРЕНО] Правила безопасности" — sources state them as "Hard rules"/"Goal", not measurements (`:5-11`); chemistry rule is plan (`:3`).
+ERROR "Причина: недоступность `venv\Scripts\python.exe`" — sources: `pyvenv.cfg` points to `Python312\python.exe`, access denied there, exit 103 `No Python at '"...Python312...'` (`:38-42`), explicitly "does NOT establish Python missing" (`:43`).
+ERROR "амортизация 37.28 ms/tick (измерено)" as meeting "<=40ms" — sources: same number measured over 20 ticks (`:126`) but "Performance target <=40 ms remains unverified until lead Vulkan runs" (`:147`), "Not verified: behavioural parity... only 20 ticks" (`:127`).
+ERROR "Цель: 100k–1M" only — sources also propose 10M LITE + 500k-1M FULL tier (`:94-96`); report presents 10M as hypothesis to fix, omitting design scope.
+OMISSION "Result: NOT ACCEPTED... All fixes are unverified candidates" (`:20-22`) + "0 collected/0 executed/0 passed, no timings" (`:63-65`) — report omits NOT ACCEPTED verdict.
+OMISSION Paired "Taichi CPU backend" numbers for every Vulkan number (`:70-85`, e.g. g5/200k 177.02ms) — report quotes only Vulkan side.
+OMISSION "prerequisites not met... nothing ran on Vulkan" (`:58-59`), process/game checks inconclusive (`:53-57`), `launch.py status` "did NOT say Stopped" (`:51-52`), workers crashed cp1251 (`:127`), pool "nor to sensing" (`:128`).

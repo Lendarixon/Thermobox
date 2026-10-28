@@ -1,0 +1,139 @@
+## 4. Слои мира (новое, все выключены по умолчанию)
+
+Общий протокол `thermobox/layers.py`: механика подключается как слой, без спец-кода под "здания/язык/роли".
+
+| Слой (флаг) | Что сделано | Один слой: живых к t2000 из 1000 | Честно по эмерджентности |
+|---|---|---|---|
+| geography | планета: континенты, горы, реки (точками!), климат, шероховатость, руды; цена движения | 801 | карта ок (`reports/terrain_seed3.png`), реки выглядят точками |
+| modifiers | "база x множители" + износ -> жизнь | 1866 / 1925 (после настройки; до — 293) | работает |
+| matter_effects | один закон "свойства вещества -> эффект действия", отложения в клетках | 1934 | **слабо**: отложения в ~97% клеток, множитель движения на них 0.967 (дороги дают ~3%), корреляция с трафиком +0.2; транспорта/цепочек не возникло; в прогоне со всеми слоями отложения упали 82 -> 17 клеток |
+| info_channels | канал: цена, шум, приватные лексиконы, престиж-имитация | 1814 (до настройки) / 778 из 600 на пробе | согласие внутри клеток 0.48 -> 0.71, успех передачи 0.25-0.29, взаимная информация низкая (0.3 бит): **локальные конвенции, не общий язык** |
+| sexes | локус пола, выражение, выбор партнёра, профиль компетентности | 1923 | метрики подозрительны: ассортативность 0.93-0.97 с самого начала, sex_ratio 3.6 к t2500 (малая популяция) — возможно артефакт |
+| discovery_metrics + журнал обмана | метрики открытий, DeceptionLedger, liar_report | 1927 | журнал подключён только к слою info (старое ядро лжи не пишет) |
+
+**Комбинации (мои прогоны, сид 11):** все слои вместе: 700 -> **73 к t250**, 240 к t2500 (**не жизнеспособно**); geography+matter: **121 из 700 к t1000** (коллапс); остальные пары живут (577/1355/576). Поэтому флаги по умолчанию OFF; включайте по одному.
+
+
+
+--- ИСТОЧНИК ---
+# InfoLayer Tuning Log
+
+## Experiment Setup
+- Command: `python scripts/emerge_probe.py info_channels 1500`
+- Environment: 600 initial agents, 32x32 world, seed=2, 1500 ticks.
+
+## Baseline (Before Tuning)
+
+| Tick | Alive | Success Rate | Energy Spent | Within-Cell Agreement | Distinct Patterns | MI (bits) |
+|-----:|------:|-------------:|-------------:|----------------------:|------------------:|----------:|
+|  250 |   444 |        0.011 |      5867.52 |                 0.147 |             0.989 |     1.108 |
+|  500 |   507 |        0.012 |     10755.36 |                 0.152 |             0.989 |     1.021 |
+|  750 |   600 |        0.012 |     16700.16 |                 0.142 |             0.990 |     0.882 |
+| 1000 |   669 |        0.012 |     23175.36 |                 0.133 |             0.991 |     0.696 |
+| 1250 |   699 |        0.012 |     30206.88 |                 0.149 |             0.991 |     0.851 |
+| 1500 |   743 |        0.012 |     37823.28 |                 0.154 |             0.991 |     0.770 |
+
+*Summary*: Communication failed almost completely (success rate flat at ~1.2%, random noise level), agreement within cells stagnated around 0.15 (1/8 baseline noise), and energy spent was ~37.8k (~200 energy per successful transmission).
+
+---
+
+## Tuned (After Tuning)
+
+| Tick | Alive | Success Rate | Energy Spent | Within-Cell Agreement | Distinct Patterns | MI (bits) |
+|-----:|------:|-------------:|-------------:|----------------------:|------------------:|----------:|
+|  250 |   471 |        0.251 |       784.85 |                 0.480 |             0.945 |     0.096 |
+|  500 |   561 |        0.261 |      1441.75 |                 0.608 |             0.930 |     0.064 |
+|  750 |   641 |        0.270 |      2239.66 |                 0.675 |             0.940 |     0.289 |
+| 1000 |   696 |        0.276 |      3131.93 |                 0.649 |             0.955 |     0.247 |
+| 1250 |   779 |        0.284 |      4120.97 |                 0.573 |             0.965 |     0.279 |
+| 1500 |   778 |        0.290 |      5180.52 |                 0.713 |             0.990 |     0.294 |
+
+*Summary*: Communication conventions emerge honestly and reliably:
+- Success rate steadily increases from 0.251 to 0.290 (target >= 0.25 met).
+- Within-cell association agreement rises to 0.713 (target > 0.5 met).
+- Energy spent per successful transmission fell from ~200.0 to ~0.83 (>240x efficiency gain).
+- Population remained robustly viable (778 alive of 600 start, well 
+
+--- ИСТОЧНИК ---
+# MatterLayer Tuning & Emergent Infrastructure Notes
+
+## Diagnosis & Root Cause
+Prior to this fix, running `scripts/emerge_probe.py matter_effects 1500` (600 agents on 32x32 world) resulted in `matter_cells_with_deposit = 0` across all 1500 ticks:
+1. **Trigger Dependency**: Deposits were only evaluated for agents whose `last_action == A_STORE`, which autonomous action selection rarely chose.
+2. **Belief Overwrite Bug**: In `get_believed_properties()`, if an agent had trained L2 weights on food consumption (energy yield), `np.any(np.abs(w) > 1e-5)` was true for the model, which overwrote all 10 property predictions including untrained physical dimensions (hardness, density) with zero. Consequently, agents believed minerals had zero hardness and zero road utility.
+3. **Lifecycle Invocation**: `sim.step()` did not dispatch `layer.after_step()`.
+
+## Implementation & Affordance Law
+1. **Lifecycle Hooking**: `MatterLayer._hook_sim_step()` hooks `sim.step()` in `__init__` and `on_init()` to guarantee `after_step()` runs once per tick, avoiding duplicate execution if invoked directly.
+2. **Belief Blending**: Fixed `get_believed_properties()` to only overwrite properties where L2 has non-zero trained feature weights (`np.any(np.abs(w[p]) > 1e-4)`). Untrained dimensions preserve noisy perceptual baselines, and `K_PROP` memory slots override with direct observations.
+3. **Traffic Counter**: Maintained decayed per-cell traffic counter `traffic[C]` (`traffic *= 0.95` per tick + visit accumulation).
+4. **Action-Independent Affordance Step**:
+   - **Deposit**: Agents evaluate carried cargo. Expected benefit combines road movement cost reduction scaled by cell traffic revisit frequency (`road_reduction * (traffic / 10.0)`) plus carry weight relief, minus the value of keeping the item (believed nutritional exergy and spoilage). Deposit occurs with probability `sigmoid(gain)` when beneficial (`gain > 0`), or unconditionally when `last_action == A_STORE`. High nutritional exergy goods (food) have large negative gains and are kept.
+   - **Pickup**: Agents evaluate stored cell matter. If stored matter's believed utility to the agent (exergy/nutrition) exceeds the cost of removal (loss of road benefit in traffic + carry cost), or if an explicit `A_HARVEST` occurs in untrafficked cells, the agent picks it up.
+   - **Mass Conservation**: Maintained strictly. Unstable matter decays by `(1 - P_STABILITY) * decay_rate` and is emitted to ecology waste/stock.
+5. **Metrics & State**: A
+
+--- ИСТОЧНИК ---
+# Modifiers Layer Tuning Report
+
+## Summary of Changes
+1. **Default Stack Coefficients (`thermobox/modifiers.py`)**:
+   - `assim`: Replaced severe toxin scaling `1/(1 + toxin)` with realistic `1/(1 + 0.1*toxin)` and raised health baseline from `0.4 + 0.6*health` to `0.8 + 0.2*health`. Previously, ambient cell toxicity cut assimilation efficiency in half everywhere, triggering catastrophic starvation spirals.
+   - `percept`: Raised health floor from `0.3 + 0.7*health` to `0.8 + 0.2*health` and softened toxin scaling to `1/(1 + 0.1*toxin)`, preventing perception radius from collapsing to zero and blinding agents.
+   - `risk`: Reduced hunger scaling from `1.0 + 1.5*hunger` to `1.0 + 0.25*hunger`, preventing excessive Gumbel decision noise and erratic suicidal aggression.
+   - `strength` & `speed`: Softened hunger/health penalties (`0.7 + 0.3*health`, `1.0 - 0.2*hunger`).
+   - `learn`: Softened hunger penalty to `1.0 - 0.2*hunger` and toxin scaling to `1/(1 + 0.1*toxin)`.
+   - `fecund`: Softened penalties to `0.7 + 0.3*health`, `1.0 - 0.2*hunger`, and `1/(1 + 0.1*toxin)`.
+   - `metab`: Adjusted to `1.0 - 0.15*hunger` and `0.8 + 0.2*health`.
+
+2. **Context Scaling (`thermobox/world_mod.py`)**:
+   - Accounted for genetic toxin resistance (`G_TOXRES`) in both `_build_ctx` and `after_step`: `toxin_exposure = tox_vals * (1.0 - toxres)`, matching sim physics.
+
+3. **Wear Accumulator Tuning (`thermobox/modifiers.py` & `thermobox/world_mod.py`)**:
+   - Calibrated default `wear_k` to `0.0006` and `recovery_rate` to `0.08` so accumulated wear over a 2000-tick lifetime modulates lifespans smoothly rather than instantly crashing to minimum.
+   - Set lifespan multiplier lower bound to `0.6` (range `[0.6, 1.3]`), ensuring `mod_mean_lifespan_mult` stays strictly within `0.6..1.3`.
+
+4. **Test Bounds Updates (`tests/test_modifiers.py`)**:
+   - Updated lower bound assertion in `test_lifespan_multiplier_bounds` from `0.4` to `0.6` to reflect the tuned lower bound requirement.
+
+---
+
+## Before / After Comparison Table
+
+| Metric / Scenario | Seed 1 (Before) | Seed 1 (After) | Seed 2 (Before) | Seed 2 (After) |
+|---|---|---|---|---|
+| **Alive (Tick 500)** | 25 | **1548** | 1303 | **1689** |
+| **Alive (Tick 2000)** | 81 | **1866** | 1636 | **1925** |
+| **Total Births** | 175 | **6835** | 6831 | **7833** |
+| **Total Deaths** | 1094 | **5969** | 6195 | **6908** |
+| **Min mod_mean_lifespan_mult** | 0.4000 | **0.8512** | 0.4000 | **0.8734** |
+| **Final mod_mean_lifespan_mult** | 0.4000 | *
+
+--- ИСТОЧНИК ---
+Слои мира (World Layers)
+
+Слои мира (`thermobox/layers.py`) представляют собой унифицированный протокол плагинов для опциональных механизмов симуляции. Архитектурное требование: **все явления эмерджентно возникают из единого набора физико-химических и информационных примитивов**; любые специализированные механизмы не оформляются в виде ad-hoc исключений (special cases) внутри `sim.py`.
+
+### Архитектурные принципы слоев
+
+1. **Единый стек примитивов (`base x multipliers`)**: базовые значения признаков (трейтов) агентов домножаются на мультипликаторы активных слоев: $\text{trait}_{\text{eff}} = \text{base} \times \prod \text{multiplier}_L$.
+2. **Свойства материи определяют законы эффектов (`matter properties -> effect law`)**: отсутствие предопределенных жестких типов зданий/построек. Инфраструктура возникает из соединений с молекулярными свойствами (`P_HARDNESS`, `P_DENSITY`, `P_STABILITY`, `P_POWER`) через общий закон эффектов (`thermobox.matter_effects`).
+3. **Каналы как общий перенос информации (`channels = general information transfer`)**: язык и коммуникация не захардкожены, а возникают как зашумленная, энергозатратная передача сигналов по каналам с индивидуальными словарями (lexicons). Отсутствуют специальные сущности «язык», «сословие» или «роль».
+4. **Строгое сохранение массы**: каждый слой, хранящий вещество вне агентов или экологии, обязан сообщать его массу через хук `mass_total()`, учитываемый в общем термодинамическом леджере `Sim.ledger()`.
+
+### Протокол `thermobox/layers.py` (все хуки класса `Layer`)
+
+- **Жизненный цикл (Lifecycle)**:
+  - `on_init()`: вызывается один раз в конце `Sim.__init__` (и после загрузки состояния). Позволяет инициализировать массивы, скорректировать емкость клеток `eco.cap`, расселить агентов.
+  - `before_step()`: вызывается в начале каждого такта симуляции (до `ecology.step`).
+  - `after_step()`: вызывается в конце каждого такта (после гибели, репродукции и сбора метрик).
+- **Мир и перемещение (World / Movement)**:
+  - `passable(x, y)`: булев массив проходимости клеток `(x, y)` для агентов (по умолчанию все `True`).
+  - `move_cost_multiplier(idx, x0, y0, x1, y1, load)`: массив коэффициентов (>0) стоимости перемещения когорты `idx` из `(x0, y0)` в `(x1, y1)` с учетом переносимой массы `load`.
+- **Стек характеристик (Trait Stack: base x multipliers)**:
+  - `trait_multiplier(name, idx)`: коэффициент (>0) к эффективному значению признака `name` (`strength`, `speed`, `assim`, `learn`, `percept`, `fecund`, `metab`, `risk` и др.).
+  - `lifespan_multiplier(idx)`: коэффициент (>0) к базовой продолжительности жизни (фактор износа / среды).
+  - `harvest_multiplier(idx)`: коэффициент к эффективности сбора ресурсов.
+  - `spoilage_multiplier(idx)`: коэффициент к скорости энтропийной порчи инвентаря.
+- **Информационный обмен (Information Exchange)**:
+  - `exchange_phase()`: вызывается на такте обмена вместо встроенного точного копирования слотов. Возвращает `True`, если слой взял на себя фазу социального обмена (в этом слу

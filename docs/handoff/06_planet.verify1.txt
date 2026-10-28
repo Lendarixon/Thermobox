@@ -1,0 +1,8 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  40s  tok=14018/165  cost=~USD 0.001435; approx base uncached tariff; bands/peak/cache may differ
+ERROR "Карта содержит 6 континентов" [06_planet.md:5] — источники перечисляют Continent 1-10 + Ocean [06_planet.sources.txt:27-36,79-88].
+ERROR "протестирован только на сиде 1, 1500 тиках" [06_planet.md:15] — планета: Tick 300/300, итог 300 тиков [sources:14,66; sources:7]; 1500 тиков/1000 агентов — это физика [sources:3].
+ERROR caveat "сидов 3+ и 1500+ с другими слоями" для фикса планеты [06_planet.md:15,25] — в источниках это оговорка флага physics [sources:3], не PlanetLayer.
+ERROR "Проверить файл отчёта: reports/planet_band2_fixed" [06_planet.md:31] — источник: "финал ждёт отчёта reports/planet_band2_fixed" [sources:4], т.е. pending, а не готовый артефакт.
+ERROR "Запустить симуляцию с флагом --flags physics, сид 1, 1500 тиков, 1000 агентов" как проверка планеты [06_planet.md:32] — конфиг планеты: 180x90, 2000 агентов, стаи по 2, 300 тиков без physics [sources:7]; physics-конфиг отдельный [sources:3].
+OMISSION промежуточные числа из того же источника: "до 269 к тику 300, после 1348 к тику 110, ёмкость 248" [sources:4] — отчёт даёт только финал 265/807 и ёмкости 378734.1/1151087.9 [06_planet.md:10-11], расхождение не объяснено.
+OMISSION оговорка GPU: "~97 мс/тик = расчётные ~10 тик/с на 200k; это НЕ скорость собранного симулятора (сборки нет)" [sources:2] — отчёт в [06_planet.md:18] пересказывает неточно без указания что 10 тик/с это расчёт из Vulkan-смоуков g1-g6.

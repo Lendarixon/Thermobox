@@ -1,0 +1,171 @@
+## MatterPool layer (thermobox/world_pool.py), all opt-in, default OFF
+- Lumps: K slots per cell (cid, qty) + cell temperature; planet seeded with compounds, not free atoms; take/put split and merge; trash and decay as lumps; fire emerges from exothermic fuel+ambient oxidiser reactions when T >= max(barrier, 1.6).
+- Round 2 (WORKER numbers in POOL_NOTES.md, lead read them and re-ran tests, not the 3x800-tick runs): lumps/cell 8.00 -> 3.17-3.50; evictions 0.5-1.3M -> 0-106; ignitions per paid heat seed1 14/272, seed2 0/187, seed3 39/129; mass drift <= 3.4e-7.
+- Seed 2 cause (Codex check, quick CPU checks, no Sim.step): the random chemistry's oxidiser is a saturated single-bond homodimer (valence 1) and candidate_reactions could not exchange bond partners; with a generic partner-exchange operator 35 fuel cids and 822/1024 cells appear (lead reproduced the Codex snippet via the worker: "5 1 0 35 822"). Stage A: flag exchange_fire.
+- Stage B (opt-in thermodynamics="formation"): one formation-energy state function, U=6*T primary, conservative edge diffusion, per-cell solar work budget, fire returns all released energy (net -dH*extent), eco.overflow. WORKER measurements: energy residual <= 8.4e-7, mass drift <= 5.1e-8 in a 4-agent 40-tick check. Known bad: in that small check agents on seeds 1 and 3 all died within 40 ticks in formation mode (economics not tuned); no population claim.
+- Stage C (flag honest_sensing, default off): noisy sensor observe_local, learning only from witnessed local measurements. WORKER fixture: attribution 18/18, exploitation choice 40/40, false positives 0 (sensor seeds 0..19). 
+- CONSISTENCY CAVEAT (lead): the pool's learning/decision rules (_afford probability 0.2*sigmoid(b-1.5)+0.005, exploration 0.03, 3-sigma rule, target 6*resid/loss with C=6 constant, positive-only updates) are layer-private conventions parallel to the main agent decider, like world_soil. Memory storage (K_CLASS/K_PROP slots, noisy beliefs) is shared. Principled fix, not done: heat/take/put as ordinary actions of the main decider (or evolving programs) with the common energy reward.
+- Soil layer (world_soil.py): effect on harvest ~zero (LAND_NOTES.md); the owner called "soil" a convention; the pool is the replacement concept. Soil stays opt-in/off.
+
+
+
+--- ИСТОЧНИК ---
+# MatterPool work log
+
+Status: implementation complete; pool tests pass; full 3-seed runs pass gates.
+CPU only; no Vulkan/taichi anywhere. Default Sim and WorldConfig unchanged.
+
+## Design (as built in thermobox/world_pool.py)
+
+- **Lumps**: per cell a fixed table of K=8 `(cid, qty)` slots plus a cell
+  temperature array `T_cell` (ambient 1.0, reduced units). A lump is
+  arbitrarily big; quantities are molecule counts like the rest of the sim.
+- **split/merge**: `take(cell, cid, qty)` splits off at most what exists
+  (cell-local, never teleport). `put(cell, cid, qty)` coalesces into the same
+  cid slot; when the table is full the smallest lump moves into a neighbour
+  cell holding the same cid, else it dissolves into `eco.stock` as its actual
+  atoms. Moved/dissolved mass is reported as `pool_merged_mass`.
+  Untouched lumps stay big: no per-gram objects.
+- **Planet from compounds**: each cell is seeded with 2-3 lumps of interned
+  dimers/trimers built from the element table (choice weighted by
+  `elem_rarity`, deterministic from seed). No free atoms: asserted
+  (`cid >= n_elements`, oxidiser included). Seeded mass is registered into
+  `sim._mass_initial` at `enable_pool` time (same pattern as PhysicsLayer),
+  so pre-existing parcels do not read as ledger drift.
+- **Ecology bridge**: `eco.stock` is the bioavailable fraction, fed ONLY by
+  weathering of lumps through the existing shared law
+  `Ecology.weathering_retention(cid, T_cell)` (Arrhenius around T=1) and by
+  full-table eviction-dissolution. Mass is never created; ecology.py untouched.
+  Trash/corpses/spoilage reach lumps because `Sim._die`/spoilage emit into
+  the waste store and a strided scavenging flow absorbs waste into lumps
+  (mass-conserving; `on_death` only counts `trash_seen`).
+- **Atmosphere**: infinite-reservoir oxidiser = dimer of the commonest element
+  (a ready combination). Per-element atoms taken/emitted (`_atm_atoms`) are
+  counted in `mass_total()`, so fire's gas exchange stays ledger-closed.
+- **Fire (no recipe)**: at init, a private-RNG search over
+  `candidate_reactions` keeps exothermic reactions consuming a lump plus the
+  oxidiser (`fire_rxns`, no hard-coded chemistry). Each tick, cells with
+  `T >= max(barrier, ignition_T=1.6)` burn via `chem.react` at T (Arrhenius
+  draw, max 2 molecules/tick); net heat (`heat - barrier`, double-count
+  guarded against `heat_sink`) raises T; products with <=2 atoms leave as gas,
+  the rest become ash lumps. Heat diffuses (0.10) and cools to ambient (0.05);
+  agents above `tolerable_T=2.0` lose health proportionally. Burning stops
+  when fuel/oxidiser/T run out.
+- **Affordance**: `heat(i, energy)` (paid spark), `agent_take/agent_put`
+  (inventory <-> lumps, overflow-safe). Beliefs are L2 + K_PROP + noise
+  (never truth); K_CLASS benefit is learned surprise-style from experienced
+  burn gains, with expiry like world_soil. Nothing says "make fire".
+- **Buildings (note, out of scope)**: a building is a lump with durable
+  structure; `lump_stability(cid)` exposes P_STABILITY so MatterLayer-style
+  move/spoil effects can read it. No building code was added.
+
+## Measured
+
+- `tests/test_world_pool.py`: 11 passed (mass conservation across
+  take/put/merge/fire at 1e-6 relative; determinism; cold/fuel-free cells
+  never burn; fire ends; forced heat ignites and teaches; hot cells hurt;
+  checkpoint roundtrip; invalid params).
+- Existing suites: test_sim + test_world_soil + test_world_matter +
+  test_ledger + test_layers = 57 passed.
+- Full runs (layer ON, 3 seeds x 800 ticks x 1000 agents, 32x32, CPU, 84 s):
+  - seed 1: alive=676 drift=4.23e-07 ignitions=12 events=22 burned=393.1
+    lumps/cell=8.00 maxT=1.37 heats=301 learning=147
+  - seed 2: alive=619 drift=4.37e-07 ignitions=0 events=0 burned=0.0
+    lumps/cell=7.99 maxT=2.33 heats=270 learning=142
+  - seed 3: alive=584 drift=4.82e-07 ignitions=10 events=43 burned=1277.1
+    lumps/cell=8.00 maxT=1.74 heats=160 learning=83
+  - Gates (alive>=300, drift<=1e-4): PASS all seeds.
+- Quick smoke: 150 ticks x 100 agents, seed 1: 2 ignitions / 10 events in 4 s.
+
+## Honest log / what did not emerge
+
+- Fire is possible but not reliable: seed 2 had 270 paid heats, peak T 2.33
+  (above the ignition floor), yet zero ignitions -- heating without
+  applicable fuel/reaction in the hot cells does nothing, as designed. No
+  tuning was done to force it; ignition depends on which fuel cids the
+  reaction search found and where heat lands.
+- Lump tables saturate: lumps/cell hits the K=8 ceiling (scavenging fills
+  every slot; evictions then dissolve to stock continuously, see merged mass
+  80k-135k). The "big lumps stay big" ideal holds for seeded rock, but trash
+  inflow fragments the table into full small slots. A larger K or slower
+  scavenging would change this; left as measured.
+- Most `pool_learning_updates` come from expired (unrewarded) heats, not from
+  witnessed fire --
+
+--- ИСТОЧНИК ---
+## Recommendation
+
+Choose **Package 1**, including the shared energy prerequisite. Its first benefit follows from a demonstrated missing generic operation, rather than an assumed biomass property or a forced ignition target. **35 existing compound routes and 822/1024 initially supplied cells** are stronger evidence for this direction than adding more search trials to a grammar that cannot open seed 2's oxidiser. The seed-2 witness has delta H=-1.31126 and barrier=0.727815 with the present formula. Neither 1.6 nor -0.05 needs to move.
+
+Round 2 has already solved the storage-capacity problem sufficiently for this stage: only 0–1% full cells and 0–106 evictions versus up to 1.3M before. Raising K again would not address A/B. The observed **63.6–100%** paid-heat misses and **0–25%** witnessed share among witnessed+expired records justify fixing sensing and causal attribution together. They do not justify giving agents the private fuel table.
+
+Keep **C=6 temporarily**, explicitly described as a reduced thermal-cell approximation. A physically resolved heat capacity should ultimately come from matter and the extent actually heated. Whole-cell composition by itself would make a paid spark hundreds of times weaker (0.001104 rather than 0.5 T in the comparison), while a small specimen can legitimately heat much more. Package 3 is the appropriate later replacement when that spatial/thermal representation is in scope. Package 1 does **not** claim to solve composition-dependent C or guarantee single-spark ignition.
+
+Do not ship a short exchange-only patch as “energy conserved”. The verified formation/exergy sign conflict and dropped reaction output would remain. If the budget cannot cover the common repair, the honest deliverable is a structural exchange experiment, not an owner-compliant completed physics feature.
+
+### Precise implementation brief for the coding model
+
+Implement the following sequence only. Do not add Package 2/3 synthesis, smell transport, specimens, new biological species, threshold tuning, seed-conditioned behavior, or a simulation-duration experiment to compensate for failed invariants. Production estimates allow ordinary factoring into the explicitly listed helper modules.
+
+**1. Freeze compatibility and select the coherent mode before initialization.**
+
+- Add keyword-only `thermodynamics="legacy"` to `Sim.__init__`, accepting `"legacy"` or `"formation"`. Pass the choice into Chem/Ecology. Keep WorldConfig and all current defaults unchanged. Save/load the mode; missing fields in old checkpoints mean legacy. Enable the new exchange/corrected energy paths only in formation mode. A formation-mode world uses one law throughout; legacy remains a comparison mode whose global physical consistency is not claimed.
+- In formation mode, reject `cfg.physics=True` and enabled optional WorldConfig layer flags for the first implementation. Support the base CPU sim plus its one PoolLayer; reject a second temperature owner when enabling the pool. This is an explicit support limit, not silently maintaining two thermal fields.
+- Old pool checkpoints remain legacy. Do not silently reinterpret their stored energy or pending beliefs. Never change material graphs/quantities merely to migrate a checkpoint.
+
+**2. Add deterministic general graph exchange and operational yields.**
+
+- New `thermobox/chem_contact.py`: pure graph helpers used by Chem. Public Chem helper `exchange_reactions(a, b)` enumerates every bond pair and both cross reconnections for dimers; for larger compounds take the first 32 bond pairs in canonical tuple order, both pairings. Use disjoint vertex indices even when a==b; consumes then has coefficient 2. Validate each connected component with `intern`. Reject no-ops; deduplicate by sorted stoichiometric maps. No cids or element identities are singled out. Preserve existing join/split/order rewrite behavior.
+- Build candidates with `_reaction(consumes, products, ())`. Do not filter by energy while generating them. For `cand
+
+--- ИСТОЧНИК ---
+# PoolLayer GPU port (Taichi) — design, numbers, honest gaps
+
+Status: implemented; `tests/test_gpu_pool.py` 10 passed (Taichi CPU backend).
+Default tick order and `tests/test_gpu_sim.py` unchanged (pool is opt-in,
+default OFF). No Vulkan executed anywhere.
+
+## Design (gpu/k_pool.py)
+
+- **State**: per cell a fixed table of K slots `(cid i32, qty f32)` plus
+  `T_cell f32`, held in device fields owned by the pool engine (not in
+  `gpu/layout.py`, which is frozen). K shapes the tables at build time and is
+  mirrored in the params table.
+- **One parameter table**: every pool constant (K, ignition_T, tolerable_T,
+  heat_cap, diffusion_rate, cooling_rate, dust floor 0.05, heat-per-energy
+  via heat_cap, burn_cap, ox_per_tick, T_ambient) lives in `params_f32` /
+  `params_i32` uploaded once from the host; kernels read them, never inline
+  literals for pool physics (Arrhenius `A=1`, `0.05` stability floor, `0.02`
+  damage slope and `1e-9` empty-slot epsilon are arithmetic details shared
+  with `ref_pool.py`, not pool constants).
+- **Fire table**: host-precomputed rows (fuel cid, barrier, heat_per,
+  consume, ash cid, ash_qty, gas_mass) linearised from one unit `chem.react`
+  per fuel by `discover_fire_rows` / `sync_new_compounds`. Rows upload first,
+  the row count (`I_N_FUEL`) publishes last — same rule as `gpu/bridge.py`.
+  The device applies one burning fuel per hot cell per tick with the
+  counter-RNG Arrhenius draw (`gpu/rng.py`, stream 900+fuel-row).
+- **Ownership, no cross-cell races**: one thread per cell owns its lump row,
+  T, and its eco stock/waste contributions — `stock`/`waste` rows are only
+  touched by their own cell's thread, so no atomics there. Atomics touch only
+  global scalar counters (events, masses) and the shared `atm_mass`.
+- **step_device(tick) = 5 launches**: weather_absorb, fire, diffuse, commit,
+  damage. No host download in the hot path. `take`/`put`/`metrics`/
+  `sync_new_compounds` are explicit-sync host wrappers (same pattern as
+  `k_life` harvest/emit wrappers).
+- **Reference**: `gpu/ref_pool.py` is the float32 numpy mirror (same
+  formulas, same counter RNG via `ref_uniform`).
+
+## Deliberate deviations from world_pool.py (stubs / not ported)
+
+- **Eviction neighbour move not ported**: the CPU moves the victim lump into
+  a neighbour holding the same cid, else mineralises. A neighbour move is a
+  cross-cell write (race); the GPU always mineralises the victim into the
+  OWN cell's eco stock (mass-conserving, counted). Parity tests use worlds
+  where the CPU would also mineralise.
+- **Atmosphere is a scalar mass, not per-element atoms**: gas exchange adds
+  `gas_mass` to `atm_mass f32` (mass-conserving by construction: fuel mass
+  minus ash mass). The CPU `_atm_atoms` element vector is not ported.
+- **Host chemistry search is bounded and linearised**: fire discovery runs
+  host-side (`sync_new_compounds`, max 8 new cids, 64 trials each) and the
+  device applies a linear per-unit row — no `chem.react` on device, no
+  multi-re

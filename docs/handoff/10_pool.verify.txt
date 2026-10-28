@@ -1,0 +1,6 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  45s  tok=5942/155  cost=~USD 0.000625; approx base uncached tariff; bands/peak/cache may differ
+ERROR `GPU-порт: CPU-only, no Vulkan/Taichi` [10_pool.md:12] — sources say `10 passed (Taichi CPU backend)` + `No Vulkan executed anywhere` [sources:124,126], i.e. Taichi IS used.
+OMISSION GPU deviations not disclosed — `Eviction neighbour move not ported`, `Atmosphere scalar mass not per-element`, `bounded linearised host search max 8 cids/64 trials` [sources:160-170].
+OMISSION formation support limits — must `reject cfg.physics=True + layer flags`, `one PoolLayer/no second T owner`, `old checkpoints stay legacy` [sources:112-114].
+ERROR `thermodynamics="formation" как legacy comparison mode` [10_pool.md:24] — sources: `legacy remains a comparison mode`, formation is new coherent law [sources:112].
+OMISSION formation law + honest caveats — `U=6*T, edge diffusion, solar budget, fire -dH*extent, eco.overflow` [sources:5]; `most updates from expired not witnessed fire` [sources:92-93]; `shared energy prerequisite for Package 1` [sources:98,104].

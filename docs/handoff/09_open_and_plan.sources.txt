@@ -1,0 +1,68 @@
+## 5. Что НЕ получилось / открытые проблемы
+
+- **Все слои вместе и geography+matter коллапсируют** — не диагностировано до конца (гипотеза: суммарная цена движения/затрат на фоне уже голодного мира).
+- **87% смертей — голод** (сид 7: 7740 из 8895); популяция упирается в потолок 2000; рождения=смерти. Баланс "еда/метаболизм" слабое место.
+- **Индекс сборки** упирается в 6-10; по Gemini-пробе дело не в правилах, а в нехватке промежуточных материалов; агентные соединения глубже 5-6 редки.
+- **Деньги не доказаны.** Сид 8: сырой элемент cid 2 занимает 94.6% перепродаж, но всего 9.3 ед. и лидерство в 3 из 10 окон; сид 7: просто основная еда. Метрика говорит "кандидат", не "деньги".
+- **Исходы насилия ~50/50** (258 repelled / 252 success): исход почти не зависит от силы? Не проверено.
+- **Журнал лжи**: за 1500 тиков/500 агентов 3777 лжи, поверили 99.9% (слушатель сохраняет почти всё — слабый фильтр доверия). "Лучшие" лжецы (сид 3): 1852 (+33 энергии к контролю), 1150 (+19, 3 детей), 925 (+9), 446 (+6); для 1163 — шум. **Выводы хрупкие**: сравнивается энергия на конец прогона (смещение выжившего), не причинность. Наказаны 14% (в основном ограблены).
+- Слой info даёт **не язык**, а локальное согласие таблиц; общий словарь не сложился.
+- Gemini-разбор прогона со всеми слоями (`docs/STORIES_all11.md`): "рождение общего языка" в тексте Gemini — преувеличение; по данным 0.38 -> 0.74 только внутри клеток.
+- **Миллионы агентов: не достигнуто** (20k @ 5 тик/с, 100k @ 1 тик/с на CPU). GPU-порт (Taichi/Vulkan) **не делался** (по плану и gpu-safety). Дорожная карта: уровни детализации (фоновая масса плотностями + индивидуальные "решающие" агенты), потом GPU.
+- Реки на карте — точки; деньги, охрана и дань не возникли; "A_STORE" как оборонная поза остаётся в базовом режиме.
+- Интерфейс не смотрелся живым глазом с включёнными слоями (только dummy-рендер + тесты `tests/test_ui_layers.py`).
+
+
+
+--- ИСТОЧНИК ---
+## 9. Дальше (предложение)
+
+1. Диагностика коллапса geography+matter и "всех слоёв" (где именно расходуется энергия).
+2. Баланс еды/метаболизма (87% голод) и порядковая шкала ценности.
+3. Фильтр доверия при приёме информации (сейчас верят 99.9%), журнал лжи в старом jit-ядре.
+4. Менгер на более долгих прогонах и нескольких сидах.
+5. Уровни детализации -> миллионы; потом GPU.
+Подробности: `DECISIONS.md`, `usage_log.md`, `HANDOFF.md`, `ARCHITECTURE.md`, заметки по слоям (`INFO_TUNING.md`, `MATTER_NOTES.md`, `MODIFIERS_TUNING.md`, `GAPS_NOTES.md`, `DEPTH_NOTES.md`, `EMERGENCE_NOTES.md`, `PERF_NOTES.md`, `PLAYER_NOTES.md`).
+
+
+
+--- ИСТОЧНИК ---
+# DECISIONS
+- 04:40 Codex quota exhausted until 06:13. Free xkiro/kiro tasks all failed earlier (timeouts). Decision: do not spawn weak/expensive workers on delicate balance code; wait for Codex reset, keep tree committed. Rationale: balance edits are subtle and a bad patch is costlier than 1.5 h idle.
+- 04:40 Emergence partial state (commit "Emergence worker partial"): honest belief metric (acc ~0.75 vs random-guess error 0.31), violence real in seed2 (3-16% deaths), but seeds 1 and 3 nearly go extinct (31 and 14 alive at tick 3000, from 1000), most_traded_share reads 0 (metric regression/bug), assembly_max 3-5. Needs follow-up: stabilize population (carrying capacity from ecology), fix Menger metric.
+- 2026-10-28 continuation: keep paid fertility at 55 surplus / .006 attempts / age 96, FIFO resale provenance with separate lifetime/recent leaders and active-bin stability, stock-funded ambient mineral contact and energy-accounted unsaturated addition. Five seeds / 5000 ticks: alive 1664/1892/1570/1979/1851, violence 4.517/8.746/3.458/9.786/9.319 percent. Seed 4 at cap 4000 ends 1968, vs 1979 at cap 2000; only 32/5000 required-run ticks hit a cap. 189 tests pass; 20k/64 ticks measures 5.139 tps. Assembly 9/6/5/6/6: beyond 6 only on seed 1; stable money and growth on every seed remain unproven. See EMERGENCE_NOTES.md and reports/emergence_continuation/summary.json. No commits, installs, network, play.py/ui/ or public API edits.
+- 10:25 User requirement (design): infrastructure/transport/production chains must EMERGE from the same primitives (matter with graph-derived properties, left in cells, modulating action costs via one generic property->effect law). No building-cell types, no per-structure code. Geography (terrain, rivers, geology) is allowed as world data; roads/vehicles/storage are NOT special objects. Queued as geography worker after the gaps worker.
+- 10:25 Gemini story mining on seed 7 (docs/STORIES_seed7.md) flagged: 87% of deaths are starvation (7740/8895), max_assembly flat at 10 from tick 250, attack outcomes ~50/50 repelled vs success, attacks per 500 ticks grew 619 -> 3624 with population. Gemini's causal wording in stories ('blood feud', 'ambush zones') is guesswork, only counts are facts.
+- 10:30 Plan to release-for-tests (14:00): (a) ~10:50 gaps worker finishes; then launch 3 parallel Codex workers by file zones: info-channels (+deception ledger), world structure (geography + emergent infrastructure + base x multipliers), social/biology (sexes, expression, mate choice, competence profile, discovery metrics); all must finish 12:45. (b) 12:45-13:30 integration: tests, seeds 1-3 viability gates, speed >= 5 tps @20k, UI smoke; any feature failing its gate ships default-OFF. (c) 13:30-13:45 MORNING_REPORT + release notes. Millions of agents are NOT feasible tonight: roadmap = LOD/cohort aggregation for background mass life (principle 6/9) + GPU Taichi port later; today's measured ceiling ~20k agents at 5 tps CPU, 100k at ~1 tps.
+- 10:30 Independent verification of depth results (my seeds 1-3, 3000 ticks, 1000 agents): alive 2000/2000/1927, assembly_max 9/10/8, violence share of deaths 4.2/9.1/3.8%.
+
+
+--- ИСТОЧНИК ---
+# HANDOFF (updated 13:10)
+State: everything committed locally (no push). 521 tests pass (1 xfail by design). Read MORNING_REPORT.md first.
+Run: `venv\Scripts\python.exe play.py` (baseline, layers OFF). Layers opt-in: `--flags geography,sexes,...` (play.py and headless.py).
+Do NOT enable all layers together (collapse 700->73 at t250); geography+matter also collapses. Layers individually viable.
+Next steps: (1) diagnose combo collapse via headless pair runs (reports/gate/*) (2) food/metabolism balance (87% deaths starvation) (3) trust filter for incoming info + jit lie logging (4) Menger on more seeds (5) LOD for millions of agents, then GPU.
+Workers: Codex good but costly (hit quota twice); Gemini direct: `agy --mode accept-edits --dangerously-skip-permissions --effort high --model gemini-3.8-flash-high -p "..."` (owner-approved, only inside Thermobox); emode Gemini circuit breaker blocks 20-45 min after failures; xkiro/kiro unusable; OpenCode has no shell.
+Layer protocol: thermobox/layers.py; layer files thermobox/world_*.py; prompts in prompts/.
+
+
+--- ИСТОЧНИК ---
+# Дизайн двухуровневой популяции (LITE GPU Design) для 10M агентов на 16 GB GPU
+
+## 1. Оценка реализуемости и обоснование архитектуры
+Текущий макет агента (`gpu/layout.py`, `thermobox/contracts.py:AGENT_FIELDS`) хранит все целочисленные и булевы поля как `i32`, а вещественные как `f32`. Размер одного агента составляет ровно 1792 байта (56 Б скаляры + 64 Б геном + 96 Б инвентарь + 64 Б сатурация + 1152 Б память из 32 слотов + 360 Б веса L2-модели).
+- При 1M агентов: 1.792 ГБ (укладывается в память).
+- При 10M агентов: 17.92 ГБ только под массивы агентов, что физически превышает объем видеопамяти 16 GB GPU (AMD Radeon RX 9070 XT).
+- Решение: двухуровневая архитектура (Tiered Population):
+  1. **LITE-агенты** (160 байт, норматив <= 256 байт): глобальная популяция до 10M особей, симулируемая легковесными ядрами.
+  2. **FULL-агенты** (1792 байта): до 500k–1M особей в фокусе внимания (вокруг игрока, камеры и ключевых событий) с полным сохранением контракта симулятора.
+
+## 2. Спецификация структуры LITE-агента (160 байт)
+Все поля выровнены под 4-байтные типы Taichi/Vulkan (`ti.i32` / `ti.f32`):
+- `alive_flags` (i32, 4 Б): бит активности, маска состояний, маркер tier.
+- `id` (i32, 4 Б): глобальный уникальный идентификатор агента (< 2^31).
+- `x`, `y` (2 x i32, 8 Б): дискретные координаты на сетке планеты.
+- `energy` (f32, 4 Б): свободный запас химической эксергии (топливо).
+- `body_mass` (f32, 4 Б): физическая масса тела согласно `PHYSICS_PLAN.md`.
+- `health` (f32, 4 Б): целостность о

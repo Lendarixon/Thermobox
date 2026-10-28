@@ -1,0 +1,8 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  28s  tok=14584/147  cost=~USD 0.001488; approx base uncached tariff; bands/peak/cache may differ
+ERROR "Вулкан-процесс: scripts/gpu_run.py. Заблокирован global lock" — источники 05_gpu.sources.txt:6 говорят лишь one GPU process at a time via lead/Codex; про блокировку/невозможность до lead-run ничего нет.
+ERROR "Не указано в источниках, обрабатываются ли edge flows" — источники 05_gpu.sources.txt:128 прямо говорят NOT wired to formation/energy-consistent CPU mode (U, edge flows, _atm_H).
+ERROR "Правила безопасности: PHYSICS_PLAN.md" — PHYSICS_PLAN.md не входит в разрешённые источники (file 2); правила только 05_gpu.sources.txt:5-11.
+OMISSION Отчёт скрывает 05_gpu.sources.txt:29-31: P6 defers GPU physics, no temperature/matter-based bodies/physics-only knowledge.
+OMISSION Отчёт опускает 05_gpu.sources.txt:128 детали пула: 5 kernel launches/tick, eviction always mineralises into own cell, atmosphere is one scalar, cause not investigated.
+OMISSION Отчёт опускает 05_gpu.sources.txt:139-147,179-183: retain FULL layout, tick order, chemistry only at explicit sync, target <=40ms unverified, валидация уже идёт через codex-runtime python с TI_OFFLINE_CACHE=0.
+ERROR "[ИЗМЕРЕНО] Vulkan замеры / Pool GPU" без оговорки — 05_gpu.sources.txt:20-22,58-59,63-65: NOT ACCEPTED, nothing ran on Vulkan в той проверке, 0 collected/executed/passed, no runtime timings.

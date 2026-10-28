@@ -1,0 +1,92 @@
+# MORNING_REPORT (Thermobox, ночной прогон 2026-10-28, итог 13:10)
+
+Всё закоммичено локально (git, без push, 27+ коммитов). Тесты: **521 passed, 1 xfailed** (финальный прогон 13:04, `venv\Scripts\python.exe -m pytest -q tests`, 3,5 мин).
+
+## 1. Как запустить
+
+```powershell
+cd C:\Users\ninja\Desktop\Thermobox
+venv\Scripts\python.exe play.py                       # игра, стабильная база (слои выключены), 1500 агентов
+venv\Scripts\python.exe play.py --flags geography,sexes   # опционально включить слои (см. п.4)
+venv\Scripts\python.exe play.py --tui                 # текстовый режим
+venv\Scripts\python.exe headless.py --ticks 3000 --agents 1000 --seed 1 --out reports/run_x   # без окна + отчёт с метриками
+venv\Scripts\python.exe headless.py --ticks 2000 --agents 1000 --seed 1 --flags modifiers --out reports/run_y
+venv\Scripts\python.exe -m pytest -q tests
+venv\Scripts\python.exe scripts\liar_report.py 3 1500 500 --out docs/LIARS_x.md   # кто врёт и что получил
+venv\Scripts\python.exe scripts\terrain_preview.py 3 96 96 reports/terrain.png   # карта планеты
+```
+Управление, F1-справка, автопилот P, правила делегирования X: `README_PLAY.md`, `docs/PLAYER_GUIDE.md`. Если лаунчер venv ругается на Python: `README_PLAY.md` (PYTHONPATH на site-packages).
+Окно в этом прогоне **визуально не открывалось на живом мониторе** (мониторы выключены): проверено рендером кадров (`scripts/shot.py`, `reports/ui_shot.png`) и dummy-драйвером.
+
+## 2. Что работает (с доказательствами)
+
+| Что | Доказательство |
+|---|---|
+| Базовый мир (химия-графы, эколог., рынок, знания, насилие, генетика, метрики) | 521 тест; мои независимые прогоны, слои выключены, сиды 1/2/3 по 3000 тиков, 1000 агентов: живы 1958/2000/1862; сиды 7/8 (5000 тиков): 1854/1539 |
+| Сохранение массы/энергии | относительный дрейф массы ~1e-6 по всем прогонам; абсолютный дрейф выводится в report.md |
+| Химия не в плато | индекс сборки 8-10 к тику 3000 (сиды 1-3, мои прогоны 9/10/8), до 14 на глубоком прогоне воркера; 1000-7000 соединений |
+| Игрок | pygame-окно (рендер проверен), панели знаний с затуханием уверенности, туман только из знаний агента, пауза/скорость, правила если-то, автопилот, преемник; бездействующий игрок живёт 600+ тиков на 4/5 сидов (сид 2 — 167, по данным воркера) |
+| Скорость | 20k агентов: 5.0-5.9 тик/с; 50k: 2.3; 100k: 1.05 (PERF_NOTES.md, замеры воркера по 64 тика; 20k перепроверил) |
+| Кросс-проверка | 3 Gemini-аудита (docs/AUDIT_*.md), 8 пакетов доп. тестов Gemini, независимые прогоны ведущего |
+
+
+
+--- ИСТОЧНИК ---
+# HANDOFF (updated 13:10)
+State: everything committed locally (no push). 521 tests pass (1 xfail by design). Read MORNING_REPORT.md first.
+Run: `venv\Scripts\python.exe play.py` (baseline, layers OFF). Layers opt-in: `--flags geography,sexes,...` (play.py and headless.py).
+Do NOT enable all layers together (collapse 700->73 at t250); geography+matter also collapses. Layers individually viable.
+Next steps: (1) diagnose combo collapse via headless pair runs (reports/gate/*) (2) food/metabolism balance (87% deaths starvation) (3) trust filter for incoming info + jit lie logging (4) Menger on more seeds (5) LOD for millions of agents, then GPU.
+Workers: Codex good but costly (hit quota twice); Gemini direct: `agy --mode accept-edits --dangerously-skip-permissions --effort high --model gemini-3.8-flash-high -p "..."` (owner-approved, only inside Thermobox); emode Gemini circuit breaker blocks 20-45 min after failures; xkiro/kiro unusable; OpenCode has no shell.
+Layer protocol: thermobox/layers.py; layer files thermobox/world_*.py; prompts in prompts/.
+
+
+--- ИСТОЧНИК ---
+# Playing Thermobox
+
+Run `venv\Scripts\python.exe play.py` from this folder. It opens a 1280x720
+pygame window. Default: 1,500 agents, 48x48 cells, seed 1. No network or installs
+are required. Options: `--seed 7 --agents 300 --width 32 --height 24`.
+
+If this machine's venv launcher reports a missing Python installation, use:
+
+```powershell
+$env:PYTHONPATH = 'C:\Users\ninja\Desktop\Thermobox\venv\Lib\site-packages'
+$env:NUMBA_CACHE_DIR = 'C:\Users\ninja\Desktop\Thermobox\.numba_cache'
+$env:NUMBA_NUM_THREADS = '6'
+$env:OMP_NUM_THREADS = '6'
+$env:OPENBLAS_NUM_THREADS = '1'
+& 'C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe' play.py
+```
+
+Play opens paused with a first-run help overlay. Press Space to start, or F1 to
+close/reopen help while staying paused. The line below the map suggests the next
+useful action. Default speed is one tick every half-second, with the tick counter
+and a progress strip showing time passage. Space pauses even inside a menu.
+
+Three starter rules are already active: below 80 energy (scaled by metabolism),
+eat carried biomass food; otherwise seek and harvest plants when hungry without
+food; rest below 90% health. Seeking walks toward a useful visible plant patch
+if this cell is depleted, and explores using personal visit history if no useful
+patch is visible. It does not read hidden resources. These rules also work in
+the headless Sim without the UI. X lets you edit, remove, or add rules. Manual
+commands override delegation for one decision turn.
+
+P toggles AUTOPILOT, which uses the exact same decision function as NPCs instead
+of your rules. It can explore, trade and take risks too; it is not a survival
+guarantee. Its ON/OFF state is shown above the map and in your agent panel.
+Manual commands still go first. Turn it off with P to return to your rules.
+
+To act manually, harvest plants with H, then use C to choose a carried compound and
+quantity to consume. Energy falls over time. Experimenting can discover recipes;
+R lists only recipes exposed in your memories. Trade and seizure resolve locally:
+another agent must be in your cell. Offers are barter, with no guaranteed buyer.
+
+| Key | Action |
+| --- | --- |
+| Arrows / WASD | Queue one move |
+| H / B | Harvest plants / choose biomass or element |
+| C | Choose inventory compound and quantity to consume |
+| R | Choose a known reaction |
+| T | Choose give compound, quantity, then a known wanted compound |
+| F | Target the nearest currently seen agent

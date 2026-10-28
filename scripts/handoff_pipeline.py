@@ -70,7 +70,7 @@ SECTIONS = {
         ask="Опиши физический режим: аудит условностей, целевая модель, что реализовано, что измерено после правок, что остаётся условностью."),
     "05_gpu": dict(
         title="Порт на GPU",
-        src=lambda: [read("gpu/TASKS.md", limit=6500), read("VERIFY_GPU.md", limit=3500), gpu_facts(), read("gpu/LITE_DESIGN.md", limit=2500)],
+        src=lambda: [read("gpu/TASKS.md", limit=6500), read("VERIFY_GPU.md", limit=3500), gpu_facts(), read("gpu/LITE_DESIGN.md", limit=2500), read("docs/STATE_FREEZE.md", r"^## Integrated GPU simulator", r"^## MatterPool", 3500), read("GPU_SIM_NOTES.md", limit=3500)],
         ask="Опиши порт на GPU: архитектура, правила безопасности, замеры (таблица), что не готово (нет интегрированного симулятора, если не сказано обратное), почему 10 млн агентов не влезают."),
     "06_planet": dict(
         title="Планета и социальные группы",
@@ -88,6 +88,14 @@ SECTIONS = {
         title="Открытые проблемы и план",
         src=lambda: [read(MR, r"^## 5\.", r"^## 6\."), read(MR, r"^## 9\.", r"^---"), read("DECISIONS.md", limit=4000), read("HANDOFF.md", limit=2000), read("gpu/LITE_DESIGN.md", limit=1500)],
         ask="Составь список открытых проблем (по приоритету, с причиной и доказательством) и план следующих шагов; отдели то, что измерено, от гипотез."),
+    "10_pool": dict(
+        title="Слой MatterPool: куски вещества, мусор, огонь, формационная термодинамика",
+        src=lambda: [read("docs/STATE_FREEZE.md", r"^## MatterPool", r"^## Not done", 6000), read("POOL_NOTES.md", limit=6500), read("POOL_OPTIONS.md", r"^## Recommendation", None, 4000), read("POOL_GPU_NOTES.md", limit=3000)],
+        ask="Опиши слой MatterPool: идея владельца, устройство, три этапа (обмен партнёрами, формационная термодинамика, честное восприятие), порт на GPU, что измерено и кем (лид или работник), что не получилось, и отдельным пунктом оговорку о согласованности обучения."),
+    "11_freeze_state": dict(
+        title="Состояние на точке заморозки",
+        src=lambda: [read("docs/STATE_FREEZE.md", limit=9000)],
+        ask="Составь сводку точки заморозки: коммиты, тесты и кем запущены, замеры GPU, открытые вопросы. Различай запущено лидом и заявлено работником."),
 }
 
 SYSTEM = ("Ты техписатель, готовишь отчёт для ДРУГОГО ИИ-агента, который ничего не знает о проекте. Пиши по-русски, плотно и конкретно. "

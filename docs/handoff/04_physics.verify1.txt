@@ -1,0 +1,10 @@
+== oc:opencode-go/muse-spark-1.3-contributor  [opencode-go/muse-spark-1.3-contributor]  OK  11s  tok=16529/153  cost=~USD 0.001684; approx base uncached tariff; bands/peak/cache may differ
+ERROR: "[ИЗМЕРЕНО] Модули `physics/elements.py`, `physics/thermo.py`, `physics/props.py` верифицированы статически" — sources.txt:102,121: `NOT ACCEPTED`, `Every corrected item is unexecuted, pending test gate`.
+ERROR: "## Что работает (с доказательствами)" + Final runs — sources.txt:102: `No passing tests, 60-tick hash, long-run closure, viable simulation is claimed` верификатором.
+OMISSION: отчёт опускает sources.txt:38-39: `No survival floor, thermostat, synthetic food, free newborn matter, residual-as-work correction, or seed-specific rule`.
+OMISSION: отчёт опускает sources.txt:62-66: абсолютные остатки массы `-11.186/-7.670`, solar `13,824,000`, `float32 residuals reported, not repaired`.
+OMISSION: отчёт опускает sources.txt:59-62,75-77: рождения `1685/1662` в окне 1251..1500, capacity by t250, согласие completed-step/headless, порог `<1e-6`.
+ERROR: "[ИЗМЕРЕНО] Время выполнения: 492.1 с ... 3.05 и 3.07 тик/с" — sources.txt:84-87: `simultaneous final runs`, `longer than 1-2 min`, `No performance claim is made`.
+ERROR: "`pytest` на `reports/physics_verify_test_manifest.txt` после настройки `PYTHONPATH`" — sources.txt:108-115: запуск `venv\Scripts\python.exe`, `NUMBA_CACHE_DIR`, UTF-8, `exit 103`, `Collected: 0`, 20 файлов.
+ERROR: "Проверить `sim/layer hooks`" — такого пути нет; sources.txt:106,125: `sim.py, layers.py, contracts.py`, `shared sim/chem contracts still cap at 16`.
+OMISSION: отчёт опускает sources.txt:89-91,96: first-candidate провал теплозамыкания `-5694/-5458`, причина `omitted inventory-mineralization heat`, нет `mineral-assembly cost and body metabolic heating`; before-run провал via `2482 toxin deaths`.
