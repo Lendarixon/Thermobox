@@ -361,3 +361,87 @@ def test_edge_cases():
     res2 = st2.download_agents()
     assert res2["energy"][0] == 0.0  # Paid available energy to 0
     assert res2["health"][1] == 1.0  # Victim undamaged
+
+
+def _twin_social_states(n=48, width=6, height=6, seed=7):
+    """Two identical GpuStates for reference-vs-optimized comparison."""
+    from thermobox.contracts import N_GENES
+    layout.init("cpu")
+    cfg = WorldConfig(seed=seed, n_agents=n, width=width, height=height, n_elements=10)
+    chem = Chem(11, cfg.n_elements)
+    eco = Ecology(cfg, chem, np.random.default_rng(seed))
+    rng = np.random.default_rng(seed)
+    a = alloc_agents(n)
+    a["alive"][:] = True
+    a["id"][:] = np.arange(n) + 1
+    a["x"][:] = rng.integers(0, width, n)
+    a["y"][:] = rng.integers(0, height, n)
+    a["genome"][:] = rng.integers(0, 256, (n, N_GENES)).astype(np.int32)
+    a["energy"][:] = 20.0 + rng.random(n) * 30.0
+    a["health"][:] = 0.5 + rng.random(n) * 0.5
+    acts = np.array([A_OFFER, A_ACCEPT, A_SEIZE, A_REST])
+    a["last_action"][:] = acts[rng.integers(0, 4, n)]
+    for i in range(n):
+        a["inv_cid"][i, 0] = int(rng.integers(0, chem.n_compounds))
+        a["inv_qty"][i, 0] = 1.0 + rng.random() * 4.0
+        a["inv_cid"][i, 1] = int(rng.integers(0, chem.n_compounds))
+        a["inv_qty"][i, 1] = 0.5 + rng.random() * 2.0
+        a["inv_age"][i, :2] = rng.random(2)
+    st_ref = layout.GpuState(n, width, height, cfg.n_elements)
+    st_opt = layout.GpuState(n, width, height, cfg.n_elements)
+    st_ref.upload_agents(a)
+    st_opt.upload_agents(a)
+    st_ref.upload_cells(eco)
+    st_opt.upload_cells(eco)
+    return cfg, chem, st_ref, st_opt
+
+
+def _assert_states_match(st_ref, st_opt, float_rtol=1e-5, float_atol=1e-7):
+    r = st_ref.download_agents()
+    o = st_opt.download_agents()
+    assert r.keys() == o.keys()
+    for k, v in r.items():
+        if np.issubdtype(np.asarray(v).dtype, np.integer):
+            np.testing.assert_array_equal(o[k], v, err_msg=k)
+        else:
+            np.testing.assert_allclose(o[k], v, rtol=float_rtol, atol=float_atol, err_msg=k)
+    rc = st_ref.download_cells()
+    oc = st_opt.download_cells()
+    for k, v in rc.items():
+        if np.issubdtype(np.asarray(v).dtype, np.integer):
+            np.testing.assert_array_equal(oc[k], v, err_msg="cell:" + k)
+        else:
+            np.testing.assert_allclose(oc[k], v, rtol=float_rtol, atol=float_atol,
+                                       err_msg="cell:" + k)
+    np.testing.assert_array_equal(st_opt.counters.to_numpy(), st_ref.counters.to_numpy())
+    np.testing.assert_allclose(st_opt.scalars.to_numpy(), st_ref.scalars.to_numpy(),
+                               rtol=1e-4, atol=1e-4)
+
+
+def test_opt_spoil_matches_reference_exact_decay():
+    cfg, chem, st_ref, st_opt = _twin_social_states()
+    ref = k_social.build(st_ref, cfg, chem=chem, optimized=False)
+    opt = k_social.build(st_opt, cfg, chem=chem, optimized=True)
+    for dt in (5.0, 0.37):
+        ref.spoil(dt=dt)
+        opt.spoil(dt=dt)
+        _assert_states_match(st_ref, st_opt)
+    # Masked path (LUT vs per-slot exp) on a subset
+    idx = np.arange(0, st_ref.n_cap, 3)
+    ref.spoil(idx=idx, dt=0.37)
+    opt.spoil(idx=idx, dt=0.37)
+    _assert_states_match(st_ref, st_opt)
+
+
+def test_opt_full_step_matches_reference():
+    cfg, chem, st_ref, st_opt = _twin_social_states()
+    ref = k_social.build(st_ref, cfg, chem=chem, optimized=False)
+    opt = k_social.build(st_opt, cfg, chem=chem, optimized=True)
+    for t in (3, 4):
+        st_ref.tick[None] = t
+        st_opt.tick[None] = t
+        st_ref.seed[None] = 99
+        st_opt.seed[None] = 99
+        ref.step(tick=t)
+        opt.step(tick=t)
+        _assert_states_match(st_ref, st_opt)

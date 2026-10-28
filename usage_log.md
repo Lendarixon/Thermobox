@@ -74,3 +74,4 @@
 16:47 | OWNER: reports (qwen36) only after everything finished; pipeline killed, server stopped. scripts/handoff_pipeline.py + handoff_verify.py ready, NOT to run until final freeze
 16:57 | OWNER: codex ended (limit); killed last codex_run (gpusim). partial files in tree: gpu/gpu_sim.py 26KB, bridge.py 11KB, bench, tests/test_gpu_sim.py; codex resets 19:22
 17:02 | oc_run.py (direct opencode in repo, --auto, shell ok): 4 muse-spark jobs: gpusim(resume), land, gpuopt, gpufloor; month cap 45 USD
+17:04 | gpu module tests 91 pass on in-tree edits (kept, committed); tests/test_gpu_sim.py 5 fail (Taichi exceptions; codex partial) -> oc_gpusim resumes; local: seg_reduce mellum 1/2, fixed_hist coder 2/2 installed

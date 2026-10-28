@@ -487,6 +487,14 @@ def build(st, cfg: WorldConfig, **tables):
                             a_inv_age[vic, s] = 0.0
 
     @ti.func
+    def row_total_qty(cids, qtys, cid):
+        tot = 0.0
+        for s in ti.static(range(INV_SLOTS)):
+            if cids[s] == cid:
+                tot += qtys[s]
+        return tot
+
+    @ti.func
     def try_barter_pair(i, j, tick):
         traded = 0
         # Cache both rows locally once. No writes happen before the first
@@ -507,6 +515,16 @@ def build(st, cfg: WorldConfig, **tables):
         cached_j = ti.Vector.zero(ti.i32, INV_SLOTS)
         value_i_j = ti.Vector.zero(ti.f32, INV_SLOTS)
         value_j_j = ti.Vector.zero(ti.f32, INV_SLOTS)
+        g_time_i = 0.0
+        g_time_j = 0.0
+        g_risk_i = 0.0
+        g_risk_j = 0.0
+        if ti.static(optimized):
+            # Genome never changes during barter: hoist per-pair constants.
+            g_time_i = ti.cast(a_genome[i, G_TIMEPREF], ti.f32) / 255.0
+            g_time_j = ti.cast(a_genome[j, G_TIMEPREF], ti.f32) / 255.0
+            g_risk_i = ti.cast(a_genome[i, G_RISK], ti.f32) / 255.0
+            g_risk_j = ti.cast(a_genome[j, G_RISK], ti.f32) / 255.0
         for s_i in range(INV_SLOTS):
             if traded == 1:
                 break
@@ -546,14 +564,32 @@ def build(st, cfg: WorldConfig, **tables):
                             base_j_c2 = get_base_value(j, c2, tick)
 
                         marginal_i_c1 = base_i_c1 / (1.0 + q1_have / 4.0)
-                        marginal_i_c2 = base_i_c2 / (1.0 + inv_total_qty(i, c2) / 4.0)
-                        marginal_j_c1 = base_j_c1 / (1.0 + inv_total_qty(j, c1) / 4.0)
+                        tot_i_c2 = 0.0
+                        tot_j_c1 = 0.0
+                        if ti.static(optimized):
+                            tot_i_c2 = row_total_qty(row_cid_i, row_qty_i, c2)
+                            tot_j_c1 = row_total_qty(row_cid_j, row_qty_j, c1)
+                        else:
+                            tot_i_c2 = inv_total_qty(i, c2)
+                            tot_j_c1 = inv_total_qty(j, c1)
+                        marginal_i_c2 = base_i_c2 / (1.0 + tot_i_c2 / 4.0)
+                        marginal_j_c1 = base_j_c1 / (1.0 + tot_j_c1 / 4.0)
                         marginal_j_c2 = base_j_c2 / (1.0 + q2_have / 4.0)
 
-                        disc_i = 0.80 + 0.19 * ti.cast(a_genome[i, G_TIMEPREF], ti.f32) / 255.0
-                        disc_j = 0.80 + 0.19 * ti.cast(a_genome[j, G_TIMEPREF], ti.f32) / 255.0
-                        spread_i = 0.05 + 0.20 * (1.0 - ti.cast(a_genome[i, G_RISK], ti.f32) / 255.0)
-                        spread_j = 0.05 + 0.20 * (1.0 - ti.cast(a_genome[j, G_RISK], ti.f32) / 255.0)
+                        disc_i = 0.0
+                        disc_j = 0.0
+                        spread_i = 0.0
+                        spread_j = 0.0
+                        if ti.static(optimized):
+                            disc_i = 0.80 + 0.19 * g_time_i
+                            disc_j = 0.80 + 0.19 * g_time_j
+                            spread_i = 0.05 + 0.20 * (1.0 - g_risk_i)
+                            spread_j = 0.05 + 0.20 * (1.0 - g_risk_j)
+                        else:
+                            disc_i = 0.80 + 0.19 * ti.cast(a_genome[i, G_TIMEPREF], ti.f32) / 255.0
+                            disc_j = 0.80 + 0.19 * ti.cast(a_genome[j, G_TIMEPREF], ti.f32) / 255.0
+                            spread_i = 0.05 + 0.20 * (1.0 - ti.cast(a_genome[i, G_RISK], ti.f32) / 255.0)
+                            spread_j = 0.05 + 0.20 * (1.0 - ti.cast(a_genome[j, G_RISK], ti.f32) / 255.0)
 
                         asks_i_c1 = (marginal_i_c1 / disc_i) * (1.0 + spread_i)
                         bids_i_c2 = marginal_i_c2 * disc_i * (1.0 - spread_i)
@@ -582,8 +618,8 @@ def build(st, cfg: WorldConfig, **tables):
 
                                             if can_i == 1 and can_j == 1:
                                                 before_q1_i = q1_have
-                                                before_q2_i = inv_total_qty(i, c2)
-                                                before_q1_j = inv_total_qty(j, c1)
+                                                before_q2_i = tot_i_c2
+                                                before_q1_j = tot_j_c1
                                                 before_q2_j = q2_have
 
                                                 gain_i = (base_i_c2 * 4.0 * ti.log(1.0 + q2 / (4.0 + before_q2_i))
@@ -628,6 +664,21 @@ def build(st, cfg: WorldConfig, **tables):
             agent_traded[i] = 0
 
     @ti.kernel
+    def k_reset_flags():
+        # Fused reset: one pass over n_cap instead of two.
+        for i in range(n_cap):
+            victim_claimed[i] = 0
+            agent_traded[i] = 0
+
+    @ti.kernel
+    def k_spoil_table(dt: ti.f32):
+        # One exp per compound (max_c entries, typically 256) instead of one
+        # per agent slot. Bit-identical inputs to ti.exp, so rem matches.
+        for c in range(max_c):
+            s = ti.max(0.0, prop_field[c, P_STABILITY])
+            spoil_decay[c] = ti.exp(-0.01 * dt / (0.1 + s))
+
+    @ti.kernel
     def k_seize_pair(att: ti.i32, vic: ti.i32, tick: ti.i32, seed: ti.i32):
         do_seizure_pair(att, vic, tick, seed)
 
@@ -642,6 +693,7 @@ def build(st, cfg: WorldConfig, **tables):
 
     @ti.kernel
     def k_seize_all(tick: ti.i32, seed: ti.i32):
+        ti.loop_config(block_dim=_BLOCK)
         for cell_owner in range(n_cells):
             for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
                 att = st_cell_agents[occupant]
@@ -666,6 +718,7 @@ def build(st, cfg: WorldConfig, **tables):
 
     @ti.kernel
     def k_spoil_all(dt: ti.f32):
+        ti.loop_config(block_dim=_BLOCK)
         # One owner per cell: emit_waste is a compound row transaction.
         for cell_owner in range(n_cells):
             for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
@@ -695,6 +748,7 @@ def build(st, cfg: WorldConfig, **tables):
 
     @ti.kernel
     def k_spoil_mask(dt: ti.f32):
+        ti.loop_config(block_dim=_BLOCK)
         # One owner per cell: emit_waste is a compound row transaction.
         for cell_owner in range(n_cells):
             for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
@@ -723,11 +777,69 @@ def build(st, cfg: WorldConfig, **tables):
                                 ti.atomic_add(st_scalars[1], lost * mass_field[cid])
 
     @ti.kernel
+    def k_spoil_all_fast(dt: ti.f32):
+        # LUT variant of k_spoil_all for dt baked into spoil_decay by
+        # k_spoil_table. One owner per cell (same emit constraint).
+        ti.loop_config(block_dim=_BLOCK)
+        for cell_owner in range(n_cells):
+            for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
+                i = st_cell_agents[occupant]
+                if a_alive[i] == 1:
+                    for s in range(INV_SLOTS):
+                        cid = a_inv_cid[i, s]
+                        qty = a_inv_qty[i, s]
+                        if cid >= 0 and qty > 0.0:
+                            rem = qty * spoil_decay[cid]
+                            if rem <= 1e-9:
+                                rem = 0.0
+                            if rem == 0.0:
+                                a_inv_cid[i, s] = -1
+                                a_inv_qty[i, s] = 0.0
+                                a_inv_age[i, s] = 0.0
+                            else:
+                                a_inv_qty[i, s] = rem
+                                a_inv_age[i, s] += dt
+                            lost = qty - a_inv_qty[i, s]
+                            if lost > 0.0:
+                                cell = a_y[i] * width + a_x[i]
+                                emit_waste(cell, cid, lost)
+                                ti.atomic_add(st_scalars[1], lost * mass_field[cid])
+
+    @ti.kernel
+    def k_spoil_mask_fast(dt: ti.f32):
+        # LUT variant of k_spoil_mask (dt baked into spoil_decay).
+        ti.loop_config(block_dim=_BLOCK)
+        for cell_owner in range(n_cells):
+            for occupant in range(st_cell_start[cell_owner], st_cell_start[cell_owner + 1]):
+                i = st_cell_agents[occupant]
+                if a_alive[i] == 1 and spoil_mask[i] == 1:
+                    for s in range(INV_SLOTS):
+                        cid = a_inv_cid[i, s]
+                        qty = a_inv_qty[i, s]
+                        if cid >= 0 and qty > 0.0:
+                            rem = qty * spoil_decay[cid]
+                            if rem <= 1e-9:
+                                rem = 0.0
+                            if rem == 0.0:
+                                a_inv_cid[i, s] = -1
+                                a_inv_qty[i, s] = 0.0
+                                a_inv_age[i, s] = 0.0
+                            else:
+                                a_inv_qty[i, s] = rem
+                                a_inv_age[i, s] += dt
+                            lost = qty - a_inv_qty[i, s]
+                            if lost > 0.0:
+                                cell = a_y[i] * width + a_x[i]
+                                emit_waste(cell, cid, lost)
+                                ti.atomic_add(st_scalars[1], lost * mass_field[cid])
+
+    @ti.kernel
     def k_barter_pair(i: ti.i32, j: ti.i32, tick: ti.i32):
         try_barter_pair(i, j, tick)
 
     @ti.kernel
     def k_barter_all(tick: ti.i32, seed: ti.i32):
+        ti.loop_config(block_dim=_BLOCK)
         for cell in range(n_cells):
             start = st_cell_start[cell]
             end = st_cell_start[cell + 1]
@@ -753,6 +865,7 @@ def build(st, cfg: WorldConfig, **tables):
 
     @ti.kernel
     def k_bin_count():
+        ti.loop_config(block_dim=_BLOCK)
         for c in range(n_cells):
             cell_counts[c] = 0
         for i in range(n_cap):
@@ -762,6 +875,7 @@ def build(st, cfg: WorldConfig, **tables):
 
     @ti.kernel
     def k_bin_collect():
+        ti.loop_config(block_dim=_BLOCK)
         for i in range(n_cap):
             if a_alive[i] == 1:
                 c = a_y[i] * width + a_x[i]
@@ -787,11 +901,18 @@ def build(st, cfg: WorldConfig, **tables):
 
         def step_device(self, tick, seed):
             """Current-position bins supplied by integrator; no host reads."""
-            reset_barter()
-            k_barter_all(int(tick), int(seed))
-            reset_seizure()
-            k_seize_all(int(tick), int(seed))
-            k_spoil_all(1.0)
+            if optimized:
+                k_reset_flags()
+                k_barter_all(int(tick), int(seed))
+                k_seize_all(int(tick), int(seed))
+                k_spoil_table(1.0)
+                k_spoil_all_fast(1.0)
+            else:
+                reset_barter()
+                k_barter_all(int(tick), int(seed))
+                reset_seizure()
+                k_seize_all(int(tick), int(seed))
+                k_spoil_all(1.0)
 
         def bin_cells(self):
             """Bin alive agents by cell into st_cell_start and st_cell_agents."""
@@ -806,7 +927,20 @@ def build(st, cfg: WorldConfig, **tables):
             if dt == 0:
                 return
             self.bin_cells()
-            if idx is None:
+            if optimized:
+                k_spoil_table(float(dt))
+                if idx is None:
+                    k_spoil_all_fast(float(dt))
+                else:
+                    indices = np.asarray(idx)
+                    mask = np.zeros(n_cap, dtype=np.int32)
+                    if indices.dtype == np.bool_:
+                        mask[indices] = 1
+                    else:
+                        mask[indices.astype(np.intp)] = 1
+                    spoil_mask.from_numpy(mask)
+                    k_spoil_mask_fast(float(dt))
+            elif idx is None:
                 k_spoil_all(float(dt))
             else:
                 indices = np.asarray(idx)
@@ -858,11 +992,11 @@ def build(st, cfg: WorldConfig, **tables):
                 # Combat only removes occupants; neither it nor barter moves
                 # agents. Dead bin entries are filtered by each consumer.
                 s = st_seed[None]
-                reset_barter()
+                k_reset_flags()
                 k_barter_all(t, s)
-                reset_seizure()
                 k_seize_all(t, s)
-                k_spoil_all(1.0)
+                k_spoil_table(1.0)
+                k_spoil_all_fast(1.0)
             else:
                 self.market(tick=t)
                 self.seize(tick=t)

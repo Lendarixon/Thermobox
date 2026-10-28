@@ -263,6 +263,7 @@ def need_attention(memcap, energy, health, kind, prop, base_metab):
 def build(st, cfg, **tables):
     """Build knowledge subsystem kernel runner closed over GpuState fields."""
     optimized = bool(tables.get("optimized", os.environ.get("THERMOBOX_G4_OPT", "1") != "0"))
+    _BLOCK = int(os.environ.get("THERMOBOX_G4_BLOCK", "128"))
     m_kind = st.agents["m_kind"]
     m_subj = st.agents["m_subj"]
     m_val = st.agents["m_val"]
@@ -328,6 +329,7 @@ def build(st, cfg, **tables):
 
     @ti.kernel
     def k_observe_places(tick: ti.i32, seed: ti.i32):
+        ti.loop_config(block_dim=_BLOCK)
         for i in range(n_cap):
             if alive[i] != 0:
                 rad_f = 1.0 + 4.0 * (ti.cast(genome[i, G_PERCEPT], ti.f32) / 255.0) + 0.5
@@ -367,6 +369,7 @@ def build(st, cfg, **tables):
 
     @ti.kernel
     def k_compress(tick: ti.i32):
+        ti.loop_config(block_dim=_BLOCK)
         for i in range(n_cap):
             if alive[i] != 0:
                 for set_idx in range(MEM_SETS):
@@ -606,6 +609,7 @@ def build(st, cfg, **tables):
 
     @ti.kernel
     def k_exchange_init():
+        ti.loop_config(block_dim=_BLOCK)
         for j, s in ti.ndrange(n_cap, MEM_SLOTS):
             claim_id[j, s] = 2147483647  # INT32_MAX
         for i in range(n_cap):
@@ -616,6 +620,7 @@ def build(st, cfg, **tables):
     def k_exchange_candidates(tick: ti.i32, seed: ti.i32,
                              fixed_trust: ti.f32, use_fixed_trust: ti.i32,
                              fixed_lie: ti.f32, use_fixed_lie: ti.i32):
+        ti.loop_config(block_dim=_BLOCK)
         for i in range(n_cap):
             if alive[i] != 0:
                 c = ti.cast(y[i], ti.i32) * width + ti.cast(x[i], ti.i32)
@@ -787,7 +792,7 @@ def build(st, cfg, **tables):
     def k_exchange_candidates_fast(tick: ti.i32, seed: ti.i32,
                              fixed_trust: ti.f32, use_fixed_trust: ti.i32,
                              fixed_lie: ti.f32, use_fixed_lie: ti.i32):
-        ti.loop_config(block_dim=128)
+        ti.loop_config(block_dim=_BLOCK)
         for position in range(cell_start[st.n_cells]):
             i = cell_agents[position]
             if alive[i] != 0:
@@ -829,9 +834,16 @@ def build(st, cfg, **tables):
                                 # Read each sender slot once. Insertion into a
                                 # three-element ranking is equivalent to three
                                 # repeated argmax scans (fresh, effective, -slot).
+                                # Per-slot results are cached in locals so the
+                                # claim pass below reuses them bit-identically
+                                # (no writes to m_* happen in between).
                                 winners = ti.Vector([-1, -1, -1])
                                 freshness = ti.Vector([-1, -1, -1])
                                 weights = ti.Vector([-1e30, -1e30, -1e30])
+                                slot_rec = ti.Vector.zero(ti.f32, MEM_SLOTS)
+                                slot_prior = ti.Vector.zero(ti.f32, MEM_SLOTS)
+                                slot_tgt = ti.Vector([-1] * MEM_SLOTS)
+                                slot_ok = ti.Vector.zero(ti.i32, MEM_SLOTS)
                                 for s in range(MEM_SLOTS):
                                     k_kind = m_kind[i, s]
                                     if k_kind != K_EMPTY:
@@ -847,6 +859,10 @@ def build(st, cfg, **tables):
                                                                     tick, DEFAULT_DECAY, check_p)
                                         prior_w = b_prior if b_slot >= 0 else 0.0
                                         if rec > prior_w:
+                                            slot_rec[s] = rec
+                                            slot_prior[s] = b_prior
+                                            slot_tgt[s] = b_slot
+                                            slot_ok[s] = 1
                                             candidate = s
                                             fresh = 1 if b_slot < 0 else 0
                                             weight = eff
@@ -874,24 +890,16 @@ def build(st, cfg, **tables):
                                 
                                 for cand_step in range(3):
                                     winner = w0 if cand_step == 0 else (w1 if cand_step == 1 else w2)
-                                    if winner >= 0:
+                                    if winner >= 0 and slot_ok[winner] == 1:
                                         k_kind = m_kind[i, winner]
                                         k_subj = m_subj[i, winner]
                                         v0 = m_val[i, winner, 0]
                                         v1 = m_val[i, winner, 1]
                                         v2 = m_val[i, winner, 2]
-                                        dt = tick - m_stamp[i, winner]
-                                        if dt < 0:
-                                            dt = 0
-                                        eff = m_conf[i, winner] * ti.exp(-DEFAULT_DECAY * ti.cast(dt, ti.f32))
-                                        h_exp = ti.cast(m_hops[i, winner] + 1, ti.f32)
-                                        conf = eff * trust * (0.9 ** h_exp)
-                                        
+                                        conf = slot_rec[winner]
+                                        b_slot = slot_tgt[winner]
+                                        b_prior = slot_prior[winner]
                                         start = slot_start(k_subj, k_kind)
-                                        check_p = 1 if k_kind == K_PROP else 0
-                                        b_slot, b_prior = best_slot(m_kind, m_subj, m_val, m_conf, m_stamp,
-                                                                    j, start, k_kind, k_subj, v0,
-                                                                    tick, DEFAULT_DECAY, check_p)
                                         if not (b_slot >= 0 and b_prior >= conf):
                                             stream_lie = STREAM_EXCHANGE_LIE + claimed_count * 2
                                             stream_flip = STREAM_EXCHANGE_LIE_FLIP + claimed_count * 2
@@ -946,6 +954,7 @@ def build(st, cfg, **tables):
 
     @ti.kernel
     def k_exchange_commit(tick: ti.i32):
+        ti.loop_config(block_dim=_BLOCK)
         for i in range(n_cap):
             if alive[i] != 0:
                 sender_id = a_id[i]

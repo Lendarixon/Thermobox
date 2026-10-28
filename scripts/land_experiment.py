@@ -54,15 +54,21 @@ class HarvestLog:
 
 
 def forced_apply(sim, layer, max_qty=2.0):
-    """Scripted behaviour: every alive agent drops carried matter on its cell."""
+    """Scripted behaviour: agents return inedible carried matter to the soil.
+
+    Edible biomass (food cids) is skipped: dumping meals on the ground is
+    starvation, not fertilisation. Only waste/limiting-rich compounds go in.
+    """
     a = sim.a
+    skip = set(int(c) for c in sim.food_cids)
     n = 0
     for i in np.flatnonzero(a['alive']):
         cargo = inv.contents(a, int(i))
-        if not cargo:
+        options = {c: q for c, q in cargo.items() if c not in skip}
+        if not options:
             continue
-        cid = max(cargo, key=lambda c: cargo[c])
-        if layer.apply(int(i), int(cid), min(max_qty, cargo[cid])) > 0:
+        cid = max(options, key=lambda c: options[c])
+        if layer.apply(int(i), int(cid), min(max_qty, options[cid])) > 0:
             n += 1
     return n
 

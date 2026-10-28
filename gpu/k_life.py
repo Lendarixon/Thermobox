@@ -12,6 +12,7 @@ Port from thermobox/sim.py + thermobox/genetics.py:
 - scalars: [0]=heat dissipated, [1]=mass emitted
 """
 import numpy as np
+import os
 import taichi as ti
 
 from thermobox.contracts import (
@@ -50,6 +51,11 @@ CHILD_ENDOWMENT = float(genetics.CHILD_ENDOWMENT)
 BIRTH_COST = float(genetics.BIRTH_COST)
 REPRO_RESERVE = float(genetics.REPRO_RESERVE)
 KNOWLEDGE_FRACTION = float(genetics.KNOWLEDGE_FRACTION)
+
+
+def _floor_legacy():
+    """Old launch sequence for A/B comparison (THERMOBOX_FLOOR_LEGACY=1)."""
+    return os.environ.get("THERMOBOX_FLOOR_LEGACY", "0") == "1"
 
 
 def build(st, cfg, **tables):
@@ -733,21 +739,46 @@ def build(st, cfg, **tables):
             self._apply_scalars()
 
         def step(self, tick: int | None = None):
-            """Full life step: bin_agents -> metabolism -> births -> bin_agents."""
+            """Full life step on device: bin -> metab -> births -> bin.
+
+            Unlike metabolism()/births() (which sync each stage to host for
+            tests), this keeps all accounting on device and mirrors the
+            scalars once: no .to_numpy() in the hot path.
+            """
             if tick is not None:
                 st.tick[None] = int(tick)
             else:
                 st.tick[None] += 1
             cur_tick = int(st.tick[None])
             self.bin_agents()
-            self.metabolism(cur_tick)
-            self.births(cur_tick)
+            self.step_device(cur_tick)
+            self._sync_scalars()
             self.bin_agents()
 
     engine = LifeEngine()
     engine.init_child_func = init_child
     engine.birth_alive = birth_alive
     engine.birth_heat = birth_heat
+    engine.floor_stages = (("metab_device", _k_metab_device),
+                           ("birth_prep", _k_birth_prep),
+                           ("device_free", _k_device_free),
+                           ("births", _k_births),
+                           ("device_totals", _k_device_totals))
+    engine.kernel_launches_per_tick = len(engine.floor_stages)
+    # Stage handles for gpu/bench_floor.py (tick-taking stages need the arg).
+    engine.stage_kernels = dict(metab_device=_k_metab_device,
+                                birth_prep=_k_birth_prep,
+                                device_free=_k_device_free,
+                                births=_k_births,
+                                device_totals=_k_device_totals,
+                                bin_clear=_k_bin_clear,
+                                bin_count=_k_bin_count,
+                                bin_prefix=_k_bin_prefix_sum,
+                                bin_scatter=_k_bin_scatter,
+                                cache_toxicity=_k_cache_toxicity,
+                                metabolism=_k_metabolism,
+                                snapshot=_k_birth_snapshot,
+                                clear_heat=_k_clear_birth_heat)
     return engine
 
 

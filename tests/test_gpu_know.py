@@ -441,3 +441,84 @@ def test_external_module_ti_funcs_interface():
     assert res[1] == pytest.approx(0.9)
     assert 0.0 < res[2] <= 1.0
     assert np.isfinite(res[3])
+
+
+def _twin_know_states(n_cap=48, width=6, height=6, seed=11):
+    """Two identical GpuStates (agents + bins) for reference-vs-optimized."""
+    layout.init("cpu")
+    cfg = WorldConfig(seed=seed, n_agents=n_cap, width=width, height=height,
+                      max_agents=n_cap)
+    rng = np.random.default_rng(seed)
+    a = alloc_agents(n_cap)
+    a["alive"][:] = True
+    a["id"][:] = np.arange(1, n_cap + 1)
+    a["x"][:] = rng.integers(0, width, n_cap)
+    a["y"][:] = rng.integers(0, height, n_cap)
+    a["genome"][:] = rng.integers(0, 256, (n_cap, a["genome"].shape[1])).astype(np.int32)
+    a["energy"][:] = 100.0
+    a["health"][:] = 1.0
+    for i in range(n_cap):
+        for s in range(0, 12):
+            kind = int(rng.integers(1, 8))
+            a["m_kind"][i, s] = kind
+            a["m_subj"][i, s] = int(rng.integers(0, 20))
+            a["m_val"][i, s] = rng.random(3).astype(np.float32)
+            a["m_conf"][i, s] = 0.2 + 0.8 * rng.random()
+            a["m_stamp"][i, s] = int(rng.integers(0, 5))
+            a["m_hops"][i, s] = int(rng.integers(0, 3))
+    st_ref = layout.GpuState(n_cap, width, height, cfg.n_elements)
+    st_opt = layout.GpuState(n_cap, width, height, cfg.n_elements)
+    st_ref.upload_agents(a)
+    st_opt.upload_agents(a)
+    live = np.flatnonzero(a["alive"])
+    cells = a["y"][live].astype(np.int32) * width + a["x"][live].astype(np.int32)
+    order = np.argsort(cells, kind="stable")
+    indices = np.zeros(n_cap, np.int32)
+    indices[:len(live)] = live[order]
+    starts = np.zeros(width * height + 1, np.int32)
+    starts[1:] = np.cumsum(np.bincount(cells, minlength=width * height))
+    for st in (st_ref, st_opt):
+        st.cell_start.from_numpy(starts)
+        st.cell_agents.from_numpy(indices)
+        st.tick[None] = 10
+        st.seed[None] = 4242
+    return cfg, st_ref, st_opt
+
+
+def _assert_know_match(st_ref, st_opt):
+    r = st_ref.download_agents()
+    o = st_opt.download_agents()
+    for k in ("m_kind", "m_subj", "m_src", "m_hops"):
+        np.testing.assert_array_equal(o[k], r[k], err_msg=k)
+    for k in ("m_val", "m_conf"):
+        np.testing.assert_allclose(o[k], r[k], rtol=1e-5, atol=1e-7, err_msg=k)
+
+
+def test_opt_exchange_matches_reference():
+    cfg, st_ref, st_opt = _twin_know_states()
+    ref = k_know.build(st_ref, cfg, optimized=False)
+    opt = k_know.build(st_opt, cfg, optimized=True)
+    ref.exchange(tick=10)
+    opt.exchange(tick=10)
+    _assert_know_match(st_ref, st_opt)
+
+
+def test_opt_exchange_fixed_trust_matches_reference():
+    cfg, st_ref, st_opt = _twin_know_states()
+    ref = k_know.build(st_ref, cfg, optimized=False)
+    opt = k_know.build(st_opt, cfg, optimized=True)
+    ref.exchange(tick=10, trust=0.7, lie_prob=0.1)
+    opt.exchange(tick=10, trust=0.7, lie_prob=0.1)
+    _assert_know_match(st_ref, st_opt)
+
+
+def test_opt_observe_compress_match_reference():
+    cfg, st_ref, st_opt = _twin_know_states()
+    ref = k_know.build(st_ref, cfg, optimized=False)
+    opt = k_know.build(st_opt, cfg, optimized=True)
+    ref.observe_places(tick=10)
+    opt.observe_places(tick=10)
+    _assert_know_match(st_ref, st_opt)
+    ref.compress(tick=10)
+    opt.compress(tick=10)
+    _assert_know_match(st_ref, st_opt)
