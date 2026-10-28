@@ -27,7 +27,9 @@ from thermobox.contracts import (
     P_HARDNESS,
     P_POWER,
     P_STABILITY,
+    P_ENERGY_YIELD,
     A_HARVEST,
+    A_REST,
     A_STORE,
     WorldConfig,
 )
@@ -256,12 +258,14 @@ def test_state_dict_roundtrip(sim, layer):
     layer.decay_rate = 0.04
     layer.deposit(7, 1, 10.5)
     layer.deposit(20, 3, 5.0)
+    layer.traffic[7] = 12.5
 
     state = layer.state_dict()
     assert isinstance(state, dict)
     assert "cm_cid" in state
     assert "cm_qty" in state
     assert "decay_rate" in state
+    assert "traffic" in state
 
     # Restore into a fresh layer
     fresh_layer = MatterLayer(sim)
@@ -271,6 +275,7 @@ def test_state_dict_roundtrip(sim, layer):
     assert np.allclose(fresh_layer.cm_qty, layer.cm_qty)
     assert fresh_layer.mass_total() == pytest.approx(layer.mass_total())
     assert fresh_layer.decay_rate == pytest.approx(layer.decay_rate)
+    assert np.allclose(fresh_layer.traffic, layer.traffic)
     assert fresh_layer.metrics() == layer.metrics()
 
 
@@ -284,6 +289,7 @@ def test_metrics(sim, layer):
     assert m_empty["matter_cells_with_deposit"] == 0
     assert m_empty["matter_deposited_mass"] == 0.0
     assert m_empty["matter_mean_move_multiplier_on_deposits"] == 1.0
+    assert "matter_traffic_mass_corr" in m_empty
 
     # Populate two cells
     layer.deposit(10, 3, 10.0)
@@ -293,3 +299,66 @@ def test_metrics(sim, layer):
     assert m_pop["matter_cells_with_deposit"] == 2
     assert m_pop["matter_deposited_mass"] > 0.0
     assert m_pop["matter_mean_move_multiplier_on_deposits"] < 1.0
+    assert "matter_traffic_mass_corr" in m_pop
+
+
+# ---------------- 9. Affordance Step: Emergent Road Deposits ----------------
+
+
+def test_affordance_emergent_deposit_in_high_traffic(sim, layer):
+    """Agents deposit hard dense mineral when cell has high traffic without explicit A_STORE."""
+    layer.decay_rate = 0.0
+    agent = 1
+    sim.a["alive"][agent] = True
+    sim.a["x"][agent] = 8
+    sim.a["y"][agent] = 8
+    sim.a["last_action"][agent] = A_REST  # NOT A_STORE!
+    cell = 8 * sim.cfg.width + 8
+
+    # Set high traffic on this cell
+    layer.traffic[cell] = 50.0
+
+    # Give agent hard dense mineral (elem 3)
+    c_elem = 3
+    inv.add(sim.a, agent, c_elem, 8.0)
+    m_initial = _total_system_mass(sim, layer)
+
+    # Agent runs affordance after_step
+    layer.after_step()
+
+    # Verify mineral was deposited and mass strictly conserved
+    m_after = _total_system_mass(sim, layer)
+    assert m_after == pytest.approx(m_initial, rel=1e-6)
+    assert layer.cm_qty[cell, 0] > 0.0
+    assert layer.cm_cid[cell, 0] == c_elem
+
+
+def test_affordance_preserves_valuable_food(sim, layer):
+    """Agents do not deposit food as road, and pick up deposited food if present."""
+    layer.decay_rate = 0.0
+    agent = 2
+    sim.a["alive"][agent] = True
+    sim.a["x"][agent] = 5
+    sim.a["y"][agent] = 5
+    sim.a["last_action"][agent] = A_REST
+    cell = 5 * sim.cfg.width + 5
+
+    # High traffic cell
+    layer.traffic[cell] = 40.0
+
+    # Give food to agent (cid 19)
+    c_food = int(sim.eco.bio_cids[0])
+    inv.add(sim.a, agent, c_food, 8.0)
+
+    # Affordance after_step: food should NOT be deposited as road
+    layer.after_step()
+    assert inv.total_qty(sim.a, agent, c_food) == pytest.approx(8.0)
+    assert layer.cm_qty[cell, 0] == 0.0
+
+    # If food is placed in a cell, agent picks it up
+    layer.deposit(cell, c_food, 5.0)
+    # Clear some inventory to allow pickup
+    inv.remove(sim.a, agent, c_food, 4.0)
+    layer.after_step()
+    # Stored food in cell should be picked up
+    assert layer.cm_qty[cell, 0] < 5.0

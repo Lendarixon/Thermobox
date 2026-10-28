@@ -261,7 +261,7 @@ class InfoLayer(Layer):
                 lr_t = 0.25 * (float(a["genome"][t_idx, G_LEARN]) / 255.0 + 0.1)
                 channels.learn_ostensive(self.lexicons, listener=l_idx, pattern=ref_pat, referent_meaning=meaning, lr=lr_l)
                 channels.learn_ostensive(self.lexicons, listener=t_idx, pattern=ref_pat, referent_meaning=meaning, lr=lr_t)
-                channels.imitate_convention(self.lexicons, learner=l_idx, teacher=t_idx, meaning=meaning, weight=max(0.6, weight))
+                channels.imitate_convention(self.lexicons, learner=l_idx, teacher=t_idx, meaning=meaning, weight=max(0.7, weight))
 
                 # Shared attention on current location referent
                 cell_meaning = stable_meaning(K_PLACE, yi * width + xi, self.n_meanings)
@@ -269,7 +269,11 @@ class InfoLayer(Layer):
                     cell_pat = channels.encode(self.lexicons, speaker=t_idx, meaning=cell_meaning, rng=rng)
                     channels.learn_ostensive(self.lexicons, listener=l_idx, pattern=cell_pat, referent_meaning=cell_meaning, lr=lr_l)
                     channels.learn_ostensive(self.lexicons, listener=t_idx, pattern=cell_pat, referent_meaning=cell_meaning, lr=lr_t)
-                    channels.imitate_convention(self.lexicons, learner=l_idx, teacher=t_idx, meaning=cell_meaning, weight=0.6)
+                    channels.imitate_convention(self.lexicons, learner=l_idx, teacher=t_idx, meaning=cell_meaning, weight=0.7)
+
+                # Cultural transmission of general vocabulary during face-to-face encounter
+                extra_m = int(rng.integers(0, self.n_meanings))
+                channels.imitate_convention(self.lexicons, learner=l_idx, teacher=t_idx, meaning=extra_m, weight=0.6)
             else:
                 channels.imitate_convention(self.lexicons, learner=j, teacher=i, meaning=meaning, weight=weight)
 

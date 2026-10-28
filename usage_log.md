@@ -36,3 +36,5 @@
 11:55 | agy direct flash-high x2: tune_info, tune_matter started
 12:00 | agy direct headless cannot run shell (permission auto-denied; only --dangerously-skip-permissions works) -> 5 jobs produced nothing; waiting owner decision / emode circuit reopens 12:21
 11:56 | agy direct --dangerously-skip-permissions (owner approved) flash-high x5: tune_mod layers_tests ui_layers tune_info tune_matter
+12:20 | agy direct: layers_tests + ui_layers done and verified by lead (53 tests); tune_* still running
+12:37 | agy direct flash-high: liar wiring started; tune_mod/tune_info finished (lead verifying)

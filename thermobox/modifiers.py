@@ -127,36 +127,36 @@ def default_stack() -> ModifierStack:
         return np.maximum(0.0, np.asarray(ctx.get("toxin_exposure", 0.0), dtype=np.float32))
 
     # 1. strength: health scales strength, hunger lowers strength
-    stack.add("strength", "health_scale", lambda ctx: 0.2 + 0.8 * _health(ctx))
-    stack.add("strength", "hunger_scale", lambda ctx: 1.0 - 0.5 * _hunger(ctx))
+    stack.add("strength", "health_scale", lambda ctx: 0.7 + 0.3 * _health(ctx))
+    stack.add("strength", "hunger_scale", lambda ctx: 1.0 - 0.2 * _hunger(ctx))
 
     # 2. speed: health scales speed, hunger lowers speed
-    stack.add("speed", "health_scale", lambda ctx: 0.3 + 0.7 * _health(ctx))
-    stack.add("speed", "hunger_scale", lambda ctx: 1.0 - 0.4 * _hunger(ctx))
+    stack.add("speed", "health_scale", lambda ctx: 0.7 + 0.3 * _health(ctx))
+    stack.add("speed", "hunger_scale", lambda ctx: 1.0 - 0.2 * _hunger(ctx))
 
     # 3. assim: toxin lowers assim, health scales assim
-    stack.add("assim", "toxin_scale", lambda ctx: 1.0 / (1.0 + _toxin(ctx)))
-    stack.add("assim", "health_scale", lambda ctx: 0.4 + 0.6 * _health(ctx))
+    stack.add("assim", "toxin_scale", lambda ctx: 1.0 / (1.0 + 0.1 * _toxin(ctx)))
+    stack.add("assim", "health_scale", lambda ctx: 0.8 + 0.2 * _health(ctx))
 
     # 4. learn: hunger lowers learn, toxin lowers learn
-    stack.add("learn", "hunger_scale", lambda ctx: 1.0 - 0.5 * _hunger(ctx))
-    stack.add("learn", "toxin_scale", lambda ctx: 1.0 / (1.0 + 0.5 * _toxin(ctx)))
+    stack.add("learn", "hunger_scale", lambda ctx: 1.0 - 0.2 * _hunger(ctx))
+    stack.add("learn", "toxin_scale", lambda ctx: 1.0 / (1.0 + 0.1 * _toxin(ctx)))
 
     # 5. percept: health scales percept, toxin lowers percept
-    stack.add("percept", "health_scale", lambda ctx: 0.3 + 0.7 * _health(ctx))
-    stack.add("percept", "toxin_scale", lambda ctx: 1.0 / (1.0 + 0.5 * _toxin(ctx)))
+    stack.add("percept", "health_scale", lambda ctx: 0.8 + 0.2 * _health(ctx))
+    stack.add("percept", "toxin_scale", lambda ctx: 1.0 / (1.0 + 0.1 * _toxin(ctx)))
 
     # 6. fecund: health scales fecund, hunger lowers fecund, toxin lowers fecund
-    stack.add("fecund", "health_scale", lambda ctx: 0.2 + 0.8 * _health(ctx))
-    stack.add("fecund", "hunger_scale", lambda ctx: 1.0 - 0.7 * _hunger(ctx))
-    stack.add("fecund", "toxin_scale", lambda ctx: 1.0 / (1.0 + _toxin(ctx)))
+    stack.add("fecund", "health_scale", lambda ctx: 0.7 + 0.3 * _health(ctx))
+    stack.add("fecund", "hunger_scale", lambda ctx: 1.0 - 0.2 * _hunger(ctx))
+    stack.add("fecund", "toxin_scale", lambda ctx: 1.0 / (1.0 + 0.1 * _toxin(ctx)))
 
     # 7. metab: hunger lowers metab (metabolic suppression), health scales metab
-    stack.add("metab", "hunger_scale", lambda ctx: 1.0 - 0.3 * _hunger(ctx))
-    stack.add("metab", "health_scale", lambda ctx: 0.5 + 0.5 * _health(ctx))
+    stack.add("metab", "hunger_scale", lambda ctx: 1.0 - 0.15 * _hunger(ctx))
+    stack.add("metab", "health_scale", lambda ctx: 0.8 + 0.2 * _health(ctx))
 
     # 8. risk: hunger raises risk
-    stack.add("risk", "hunger_scale", lambda ctx: 1.0 + 1.5 * _hunger(ctx))
+    stack.add("risk", "hunger_scale", lambda ctx: 1.0 + 0.25 * _hunger(ctx))
 
     return stack
 
@@ -164,7 +164,7 @@ def default_stack() -> ModifierStack:
 class WearAccumulator:
     """Accumulates wear from hunger, toxin, and stress, with recovery and lifespan scaling."""
 
-    def __init__(self, n: int, k: float = 1.0, recovery_rate: float = 0.1) -> None:
+    def __init__(self, n: int, k: float = 0.0006, recovery_rate: float = 0.08) -> None:
         self.n = int(n)
         self.k = float(k)
         self.recovery_rate = float(recovery_rate)
@@ -196,11 +196,11 @@ class WearAccumulator:
         return self.wear
 
     def lifespan_multiplier(self, k: float | None = None) -> np.ndarray:
-        """Return 1/(1+k*wear) bounded to [0.4, 1.3]. Good conditions give up to 1.3."""
+        """Return 1/(1+k*wear) bounded to [0.6, 1.3]. Good conditions give up to 1.3."""
         scale_k = self.k if k is None else float(k)
         denom = np.maximum(1.0 + scale_k * self.wear, 1e-6)
         raw = 1.0 / denom
-        return np.clip(raw, 0.4, 1.3).astype(np.float32)
+        return np.clip(raw, 0.6, 1.3).astype(np.float32)
 
     def reset(self, idx: int | slice | np.ndarray | None = None) -> None:
         """Reset wear to 0 for specified index, slice, mask, or all agents."""

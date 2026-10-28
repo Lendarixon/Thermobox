@@ -15,7 +15,7 @@ import numpy as np
 
 from .layers import Layer
 from .modifiers import default_stack, WearAccumulator, ModifierStack
-from .contracts import A_SEIZE, G_LONGEV
+from .contracts import A_SEIZE, G_LONGEV, G_TOXRES
 
 
 class ModifiersLayer(Layer):
@@ -25,8 +25,8 @@ class ModifiersLayer(Layer):
         self,
         sim: Any,
         stack: ModifierStack | None = None,
-        wear_k: float = 1.0,
-        recovery_rate: float = 0.1,
+        wear_k: float = 0.0006,
+        recovery_rate: float = 0.08,
     ) -> None:
         super().__init__(sim)
         self.stack: ModifierStack = stack if stack is not None else default_stack()
@@ -76,7 +76,8 @@ class ModifiersLayer(Layer):
                 [float(self.sim.eco.toxicity(int(c))) for c in unique_cells],
                 dtype=np.float32,
             )
-            toxin_exposure = tox_vals[inv_map]
+            toxres = genome[:, G_TOXRES]
+            toxin_exposure = (tox_vals[inv_map] * (1.0 - toxres)).astype(np.float32)
         else:
             toxin_exposure = np.zeros(n, dtype=np.float32)
 
@@ -153,7 +154,9 @@ class ModifiersLayer(Layer):
                 [float(self.sim.eco.toxicity(int(c))) for c in unique_cells],
                 dtype=np.float32,
             )
-            toxin[alive_idx] = tox_vals[inv_map]
+            genome = self.sim.a["genome"][alive_idx].astype(np.float32) / 255.0
+            toxres = genome[:, G_TOXRES]
+            toxin[alive_idx] = (tox_vals[inv_map] * (1.0 - toxres)).astype(np.float32)
 
         stress = np.zeros(n, dtype=np.float32)
         attacked = self.sim.a["attacked_by"] >= 0

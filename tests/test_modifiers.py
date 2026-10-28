@@ -5,7 +5,7 @@ Verifies:
 - monotonic effects of drivers (hunger, health, toxin)
 - clipping of multiplier product to [0.1, 10.0]
 - wear accumulates under hunger and recovers
-- lifespan multiplier bounds [0.4, 1.3]
+- lifespan multiplier bounds [0.6, 1.3]
 - vectorization shapes for N agents
 """
 import numpy as np
@@ -152,7 +152,7 @@ def test_wear_accumulates_under_hunger_and_recovers():
 
 
 def test_lifespan_multiplier_bounds():
-    """Verify lifespan_multiplier bounds [0.4, 1.3] and recovery to max bonus."""
+    """Verify lifespan_multiplier bounds [0.6, 1.3] and recovery to max bonus."""
     n = 4
     acc = WearAccumulator(n=n, k=1.0, recovery_rate=0.2)
 
@@ -165,8 +165,8 @@ def test_lifespan_multiplier_bounds():
         acc.update(hunger=1.0, toxin=1.0, stress=1.0, dt=1.0)
 
     mult_bad = acc.lifespan_multiplier()
-    assert np.all(mult_bad >= 0.4), "Lifespan multiplier must not fall below 0.4"
-    np.testing.assert_allclose(mult_bad, np.full(n, 0.4, dtype=np.float32), atol=1e-4)
+    assert np.all(mult_bad >= 0.6), "Lifespan multiplier must not fall below 0.6"
+    np.testing.assert_allclose(mult_bad, np.full(n, 0.6, dtype=np.float32), atol=1e-4)
 
     # Reset resets wear to 0
     acc.reset()
@@ -221,7 +221,7 @@ def test_vectorization_shapes():
 
     life_mult = acc.lifespan_multiplier()
     assert life_mult.shape == (n,)
-    assert np.all((life_mult >= 0.4) & (life_mult <= 1.3))
+    assert np.all((life_mult >= 0.6) & (life_mult <= 1.3))
 
     # Partial reset via index array and boolean mask
     acc.reset([0, 5, 10])
@@ -260,4 +260,3 @@ def test_modifier_stack_api_flexibility():
     # 4. Unregistered trait returns base
     res_unreg = s3.effective(np.array([5.0, 15.0], dtype=np.float32), "unregistered", ctx)
     np.testing.assert_allclose(res_unreg, [5.0, 15.0])
-

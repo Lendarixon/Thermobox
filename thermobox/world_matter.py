@@ -14,6 +14,8 @@ from thermobox.contracts import (
     P_HARDNESS,
     P_STABILITY,
     P_POWER,
+    P_ENERGY_YIELD,
+    P_NUTRITION,
     K_PROP,
     A_STORE,
     A_HARVEST,
@@ -34,6 +36,27 @@ class MatterLayer(Layer):
         self.C = int(self.sim.cfg.width * self.sim.cfg.height)
         self.cm_cid = np.full((self.C, 4), -1, dtype=np.int32)
         self.cm_qty = np.zeros((self.C, 4), dtype=np.float32)
+        self.traffic = np.zeros(self.C, dtype=np.float32)
+        self._called_in_sim_step = False
+        self._hook_sim_step()
+
+    def _hook_sim_step(self):
+        if not hasattr(self.sim, "step"):
+            return
+        if getattr(self.sim, "_matter_hooked", False):
+            return
+
+        orig_step = self.sim.step
+
+        def wrapped_step(*args, **kwargs):
+            res = orig_step(*args, **kwargs)
+            if not getattr(self, "_called_in_sim_step", False):
+                self.after_step()
+            self._called_in_sim_step = False
+            return res
+
+        self.sim.step = wrapped_step
+        self.sim._matter_hooked = True
 
     def on_init(self):
         """Ensure cell store dimensions match world dimensions."""
@@ -42,6 +65,9 @@ class MatterLayer(Layer):
             self.C = expected_c
             self.cm_cid = np.full((self.C, 4), -1, dtype=np.int32)
             self.cm_qty = np.zeros((self.C, 4), dtype=np.float32)
+        if self.traffic.shape[0] != expected_c:
+            self.traffic = np.zeros(expected_c, dtype=np.float32)
+        self._hook_sim_step()
 
     # --- cell deposit helpers ---------------------------------------
     def deposit(self, cell: int, cid: int, qty: float) -> float:
@@ -105,15 +131,16 @@ class MatterLayer(Layer):
         except Exception:
             believed = np.zeros(PROP_DIM, dtype=np.float32)
 
-        # 2. Sim L2 model if trained (weights non-zero)
+        # 2. Sim L2 model if trained (only update properties where L2 was trained)
         try:
             if hasattr(self.sim.chem, "features") and "l2_w" in self.sim.a:
                 w = self.sim.a["l2_w"][i]
                 b = self.sim.a["l2_b"][i]
-                if np.any(np.abs(w) > 1e-5):
-                    feat = self.sim.chem.features(cid)
-                    pred = w @ feat + b
-                    believed = np.asarray(pred, dtype=np.float32).copy()
+                feat = self.sim.chem.features(cid)
+                for p in range(PROP_DIM):
+                    if np.any(np.abs(w[p]) > 1e-4):
+                        pred = float(w[p] @ feat + b[p])
+                        believed[p] = max(0.0, pred)
         except Exception:
             pass
 
@@ -317,11 +344,17 @@ class MatterLayer(Layer):
 
         (a) Decay of stored matter by (1 - P_STABILITY) * decay_rate, returned
             to cell as waste via sim.eco.emit(cell, cid, qty) (mass conserved).
-        (b) Agents with last_action == A_STORE deposit a believed-useful item
-            maximising believed effect (when expected effect > 0) into their cell.
-            Agents with last_action == A_HARVEST pick up deposited matter at their
-            cell if they have inventory room.
+        (b) Traffic tracking: decayed visit counts per cell.
+        (c) Affordance step (independent of which action the sim chose):
+            - Pickup: agent evaluates stored matter's believed value (exergy/nutrition
+              and spoilage) vs cost (road loss in traffic + carry load). If value > cost,
+              or deliberate A_HARVEST on untrafficked cell, picks up if space available.
+            - Deposit: agent evaluates carried cargo utility as road (expected reduction
+              in future movement cost for recent traffic revisit frequency + carry relief)
+              minus value of keeping (believed exergy/nutrition and spoilage). Deposits with
+              probability sigmoid(gain) when beneficial, or unconditionally for A_STORE.
         """
+        self._called_in_sim_step = True
         w = self.sim.cfg.width
 
         # (a) Decay of stored matter
@@ -349,77 +382,116 @@ class MatterLayer(Layer):
 
             self.sim.eco.emit(cell, cid, decay_qty)
 
-        # (b) Agent actions: A_STORE (deposit) and A_HARVEST (pickup)
+        # (b) Traffic tracking
+        self.traffic *= 0.95
         alive = np.flatnonzero(self.sim.a["alive"])
         if len(alive) == 0:
             return
 
+        ax = self.sim.a["x"][alive].astype(np.int32)
+        ay = self.sim.a["y"][alive].astype(np.int32)
+        acells = ay * w + ax
+        np.add.at(self.traffic, acells, 1.0)
+
+        # (c) Affordance step for alive agents
         actions = self.sim.a["last_action"][alive]
+        for idx_k in range(len(alive)):
+            i = int(alive[idx_k])
+            cell = int(acells[idx_k])
+            act = int(actions[idx_k])
+            tr = float(self.traffic[cell])
+            tr_factor = tr / 10.0
 
-        # 1. A_STORE -> deposit
-        storing = alive[actions == A_STORE]
-        for i in storing:
-            cx = int(self.sim.a["x"][i])
-            cy = int(self.sim.a["y"][i])
-            cell = cy * w + cx
+            # 1. Pickup evaluation
+            c_mask = (self.cm_cid[cell] >= 0) & (self.cm_qty[cell] > 0)
+            if np.any(c_mask):
+                for slot in range(4):
+                    cid = int(self.cm_cid[cell, slot])
+                    qty = float(self.cm_qty[cell, slot])
+                    if cid < 0 or qty <= 0:
+                        continue
+                    b_props = self.get_believed_properties(i, cid)
+                    b_energy = float(b_props[P_ENERGY_YIELD])
+                    b_nutr = float(b_props[P_NUTRITION])
+                    b_dens = float(b_props[P_DENSITY])
+                    b_stab = float(b_props[P_STABILITY])
+                    spoil = max(0.0, 1.0 - b_stab)
 
-            # Check if cell has room (existing matching cid or free slot)
-            cell_cids = self.cm_cid[cell]
-            cell_qtys = self.cm_qty[cell]
+                    if b_energy > 0.05:
+                        item_val = (b_energy * 2.0 + b_nutr) * min(qty, 8.0) * (1.0 - 0.5 * spoil)
+                    else:
+                        item_val = 0.05
 
+                    carry_cost = 0.25 * float(np.log1p(min(qty, 8.0) * b_dens))
+                    road_cost = 0.7 * tr_factor
+                    total_cost = road_cost + carry_cost
+
+                    if item_val > total_cost or (act == A_HARVEST and tr < 1.0):
+                        take_qty = qty if act == A_HARVEST else min(qty, 8.0)
+                        added = inv.add(self.sim.a, i, cid, take_qty)
+                        if added > 0:
+                            rem = qty - added
+                            if rem <= 1e-9:
+                                self.cm_qty[cell, slot] = 0.0
+                                self.cm_cid[cell, slot] = -1
+                            else:
+                                self.cm_qty[cell, slot] = np.float32(rem)
+                        if added < qty:
+                            break
+
+            # 2. Deposit evaluation
             cargo = inv.contents(self.sim.a, i)
             if not cargo:
                 continue
 
-            best_cid = None
-            best_qty = 0.0
-            best_eff = 0.0
+            cell_cids = self.cm_cid[cell]
+            cell_qtys = self.cm_qty[cell]
+            has_slot = np.any((cell_cids < 0) | (cell_qtys <= 0))
 
+            best_cid, best_qty, best_gain = None, 0.0, -999.0
             for cid, qty in cargo.items():
                 if qty <= 0:
                     continue
-                # Must be able to fit in cell
-                has_slot = (cid in cell_cids) or np.any((cell_cids < 0) | (cell_qtys <= 0))
-                if not has_slot:
+                if not ((cid in cell_cids) or has_slot):
                     continue
 
                 b_props = self.get_believed_properties(i, cid)
-                eff = self.expected_effect(b_props, qty)
-                if eff > best_eff:
-                    best_eff = eff
+                b_energy = float(b_props[P_ENERGY_YIELD])
+                b_nutr = float(b_props[P_NUTRITION])
+                b_dens = float(b_props[P_DENSITY])
+                b_stab = float(b_props[P_STABILITY])
+                spoil = max(0.0, 1.0 - b_stab)
+
+                dep_qty = qty if act == A_STORE else min(qty, 8.0)
+
+                # Road potential evaluated with agent's believed properties
+                move_eff = matter_effects.effect(
+                    b_props.reshape(1, PROP_DIM),
+                    np.array([max(dep_qty, 2.0)], dtype=np.float32),
+                    "move",
+                )["multiplier"]
+                road_reduction = max(0.0, 1.0 - move_eff)
+                expected_move_reduction = road_reduction * tr_factor
+                carry_reduction = 0.25 * float(np.log1p(dep_qty * b_dens))
+                benefit_reduction = expected_move_reduction + carry_reduction
+
+                if b_energy > 0.05:
+                    keep_val = (b_energy * 2.0 + b_nutr) * dep_qty * (1.0 - 0.5 * spoil)
+                else:
+                    keep_val = 0.1
+
+                gain = benefit_reduction - keep_val - 0.8
+                if gain > best_gain:
+                    best_gain = gain
                     best_cid = cid
-                    best_qty = qty
+                    best_qty = dep_qty
 
-            if best_cid is not None and best_eff > 0.0:
-                # Remove from agent inventory and deposit into cell store
-                removed = inv.remove(self.sim.a, i, best_cid, best_qty)
-                if removed > 0:
-                    self.deposit(cell, best_cid, removed)
-
-        # 2. A_HARVEST -> pick up deposited matter at cell
-        harvesting = alive[actions == A_HARVEST]
-        for i in harvesting:
-            cx = int(self.sim.a["x"][i])
-            cy = int(self.sim.a["y"][i])
-            cell = cy * w + cx
-
-            for slot in range(4):
-                cid = int(self.cm_cid[cell, slot])
-                qty = float(self.cm_qty[cell, slot])
-                if cid < 0 or qty <= 0:
-                    continue
-
-                added = inv.add(self.sim.a, i, cid, qty)
-                if added > 0:
-                    rem = qty - added
-                    if rem <= 1e-9:
-                        self.cm_qty[cell, slot] = 0.0
-                        self.cm_cid[cell, slot] = -1
-                    else:
-                        self.cm_qty[cell, slot] = np.float32(rem)
-                if added < qty:
-                    # Inventory full
-                    break
+            if best_cid is not None:
+                prob = 1.0 / (1.0 + np.exp(-np.clip(best_gain, -20.0, 20.0)))
+                if act == A_STORE or (best_gain > 0 and self.sim.rng.random() < prob):
+                    removed = inv.remove(self.sim.a, i, best_cid, best_qty)
+                    if removed > 0:
+                        self.deposit(cell, best_cid, removed)
 
     # --- accounting / persistence / metrics ------------------------
     def mass_total(self) -> float:
@@ -442,6 +514,7 @@ class MatterLayer(Layer):
         - matter_cells_with_deposit: count of cells with >= 1 active deposit
         - matter_deposited_mass: total mass in cell store
         - matter_mean_move_multiplier_on_deposits: mean movement multiplier on deposited cells
+        - matter_traffic_mass_corr: Pearson correlation between cell traffic and deposited mass
         """
         has_deposit = np.any((self.cm_cid >= 0) & (self.cm_qty > 0), axis=1)
         cells_with_deposit = int(np.sum(has_deposit))
@@ -449,6 +522,7 @@ class MatterLayer(Layer):
 
         if cells_with_deposit == 0:
             mean_move_mult = 1.0
+            traffic_corr = 0.0
         else:
             indices = np.flatnonzero(has_deposit)
             mults = []
@@ -461,10 +535,25 @@ class MatterLayer(Layer):
                 mults.append(m)
             mean_move_mult = float(np.mean(mults))
 
+            cell_mass = np.zeros(self.C, dtype=np.float32)
+            for c in indices:
+                mask = (self.cm_cid[c] >= 0) & (self.cm_qty[c] > 0)
+                cell_mass[c] = sum(
+                    float(self.sim.chem.mass(int(cid))) * float(q)
+                    for cid, q in zip(self.cm_cid[c][mask], self.cm_qty[c][mask])
+                )
+            if np.std(self.traffic) > 1e-6 and np.std(cell_mass) > 1e-6:
+                traffic_corr = float(np.corrcoef(self.traffic, cell_mass)[0, 1])
+                if not np.isfinite(traffic_corr):
+                    traffic_corr = 0.0
+            else:
+                traffic_corr = 0.0
+
         return {
             "matter_cells_with_deposit": cells_with_deposit,
             "matter_deposited_mass": deposited_mass,
             "matter_mean_move_multiplier_on_deposits": mean_move_mult,
+            "matter_traffic_mass_corr": traffic_corr,
         }
 
     def state_dict(self) -> dict:
@@ -473,6 +562,7 @@ class MatterLayer(Layer):
             "cm_cid": self.cm_cid.copy(),
             "cm_qty": self.cm_qty.copy(),
             "decay_rate": self.decay_rate,
+            "traffic": self.traffic.copy(),
         }
 
     def load_state_dict(self, d: dict):
@@ -483,3 +573,5 @@ class MatterLayer(Layer):
             self.cm_qty = np.array(d["cm_qty"], dtype=np.float32).copy()
         if "decay_rate" in d:
             self.decay_rate = float(d["decay_rate"])
+        if "traffic" in d:
+            self.traffic = np.array(d["traffic"], dtype=np.float32).copy()
