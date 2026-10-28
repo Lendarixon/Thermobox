@@ -53,6 +53,12 @@ class Layer:
     def spoilage_multiplier(self, idx):
         return np.ones(len(idx), dtype=np.float32)
 
+    # --- information exchange ---------------------------------------
+    def exchange_phase(self):
+        """Called once per tick where the sim would run its built-in exact slot exchange. Return True if this
+        layer handled social information exchange this tick (the sim then skips the built-in exact path)."""
+        return False
+
     # --- reproduction ----------------------------------------------
     def choose_mate(self, i, candidates):
         """Return a row from `candidates` (list of rows), -1 for 'accepts nobody', or None for 'no opinion'.
