@@ -71,6 +71,9 @@ def build(st, cfg, **tables):
 
     # Auxiliary field for bin_agents counting sort
     cell_offsets = ti.field(ti.i32, shape=(n_cells,))
+    cell_heat = ti.field(ti.f32, shape=(n_cells,))
+    cell_emitted = ti.field(ti.f32, shape=(n_cells,))
+    birth_heat = ti.field(ti.f32, shape=())
 
     # Constant arrays for traits & weights
     trait_lo_field = ti.field(ti.f32, shape=(16,))
@@ -106,12 +109,11 @@ def build(st, cfg, **tables):
     @ti.func
     def emit(cell, cid, qty):
         emit_conservative(cell, cid, qty)
-        ti.atomic_add(st.scalars[1], qty)
+        cell_emitted[cell] += qty
 
     @ti.func
-    def handle_death(i):
+    def handle_death(i, cell):
         """Execute agent death: emit inventory, dissipate remaining energy, free slot."""
-        cell = st.agents["y"][i] * width + st.agents["x"][i]
         for s in ti.static(range(INV_SLOTS)):
             cid = st.agents["inv_cid"][i, s]
             qty = st.agents["inv_qty"][i, s]
@@ -124,7 +126,7 @@ def build(st, cfg, **tables):
         # Dissipate remaining free energy to heat
         rem_energy = st.agents["energy"][i]
         if rem_energy > 0.0:
-            ti.atomic_add(st.scalars[0], rem_energy)
+            cell_heat[cell] += rem_energy
             st.agents["energy"][i] = 0.0
 
         st.agents["health"][i] = 0.0
@@ -133,7 +135,8 @@ def build(st, cfg, **tables):
 
         # Return slot to free list
         slot_pos = ti.atomic_add(free_len[None], 1)
-        free_list[slot_pos] = i
+        if slot_pos < n_cap:
+            free_list[slot_pos] = i
 
     @ti.func
     def init_child(parent_i, mate_j, child, cur_tick):
@@ -334,6 +337,8 @@ def build(st, cfg, **tables):
     @ti.kernel
     def _k_metabolism(cur_tick: ti.i32):
         for cell_owner in range(n_cells):
+            cell_heat[cell_owner] = 0.0
+            cell_emitted[cell_owner] = 0.0
             for occupant in range(st.cell_start[cell_owner], st.cell_start[cell_owner + 1]):
                 i = st.cell_agents[occupant]
                 if st.agents["alive"][i] != 0:
@@ -376,7 +381,7 @@ def build(st, cfg, **tables):
                     # 5. Apply cost & update energy
                     new_energy = ti.max(0.0, cur_energy - cost)
                     paid = cur_energy - new_energy
-                    ti.atomic_add(st.scalars[0], paid)
+                    cell_heat[cell_owner] += paid
                     st.agents["energy"][i] = new_energy
 
                     # 6. Update health, age_ticks, sat, wealth_peak
@@ -414,7 +419,11 @@ def build(st, cfg, **tables):
 
                     # 8. Check death
                     if new_energy <= 0.0 or new_health <= 0.0 or old_death:
-                        handle_death(i)
+                        handle_death(i, cell_owner)
+
+    @ti.kernel
+    def _k_clear_birth_heat():
+        birth_heat[None] = 0.0
 
     @ti.kernel
     def _k_birth_snapshot():
@@ -447,7 +456,7 @@ def build(st, cfg, **tables):
                                     child = free_list[prev - 1]
                                     # Parent pays endowment + birth heat
                                     st.agents["energy"][i] -= (endowment + cost)
-                                    ti.atomic_add(st.scalars[0], cost)
+                                    ti.atomic_add(birth_heat[None], cost)
 
                                     # Find living mate in same cell
                                     cell = st.agents["y"][i] * width + st.agents["x"][i]
@@ -479,7 +488,25 @@ def build(st, cfg, **tables):
             self.trait_hi = trait_hi_field
             self.cost_weights = cost_weights_field
             self.tox = tox
+            self._heat_f64 = float(st.scalars[0])
+            self._emitted_f64 = float(st.scalars[1])
+            self._last_s0 = float(st.scalars[0])
+            self._last_s1 = float(st.scalars[1])
             self.init_free_list()
+
+        def _sync_scalars(self):
+            cur_s0 = float(st.scalars[0])
+            if abs(cur_s0 - self._last_s0) > 1e-4:
+                self._heat_f64 = cur_s0
+            cur_s1 = float(st.scalars[1])
+            if abs(cur_s1 - self._last_s1) > 1e-4:
+                self._emitted_f64 = cur_s1
+
+        def _apply_scalars(self):
+            st.scalars[0] = np.float32(self._heat_f64)
+            st.scalars[1] = np.float32(self._emitted_f64)
+            self._last_s0 = float(st.scalars[0])
+            self._last_s1 = float(st.scalars[1])
 
         def init_free_list(self):
             """Scan current agents table and populate device free-list and next_id."""
@@ -505,6 +532,10 @@ def build(st, cfg, **tables):
             self.bin_agents()
             _k_cache_toxicity()
             _k_metabolism(int(st.tick[None]))
+            self._sync_scalars()
+            self._heat_f64 += float(np.sum(cell_heat.to_numpy(), dtype=np.float64))
+            self._emitted_f64 += float(np.sum(cell_emitted.to_numpy(), dtype=np.float64))
+            self._apply_scalars()
 
         def births(self, tick: int | None = None):
             """Run parent selection, mate finding, atomic free-list pop, and child creation."""
@@ -513,7 +544,11 @@ def build(st, cfg, **tables):
             self.init_free_list()
             self.bin_agents()
             _k_birth_snapshot()
+            _k_clear_birth_heat()
             _k_births(int(st.tick[None]))
+            self._sync_scalars()
+            self._heat_f64 += float(birth_heat[None])
+            self._apply_scalars()
 
         def step(self, tick: int | None = None):
             """Full life step: bin_agents -> metabolism -> births -> bin_agents."""

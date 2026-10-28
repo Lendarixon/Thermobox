@@ -509,7 +509,7 @@ class PhysicsLayer(Layer):
                     break
                 if not can_reproduce(self.body, int(i), self.elements, min_mass_factor=0.85):
                     continue
-                if self.body.fuel[i] < 35.0 or self.sim.a["age_ticks"][i] < 20:
+                if self.body.fuel[i] < 35.0:
                     continue
                 fec = float(self.physio["fecundity"][i])
                 if self.sim.rng.random() >= 0.05 * fec:

@@ -57,3 +57,4 @@
 15:02 | G2 CPU smoke fails an invariant (19133526 vs 19200000, 0.35% rel): open defect; vulkan smokes g1,g3-g6 running serialized
 15:10 | Vulkan smokes OK: g1 2.68ms(cpu 1.01), g3 5.49 (cpu 14.89), g4 16.05 (cpu 76.73) @200k agents; g5,g6 running; G2 mass defect -> agy G2fix; codex physics verifier also could not run python (edits unexecuted) -> lead rerun
 15:21 | OWNER: Gemini quota 30% left for ~79h -> audit docs/GEMINI_AUDIT.md; freeze new Gemini spawns; only PHYS_FIX and G2fix still running
+15:27 | emode fixed+synced (both installs): budget guard, agy_run, codex_run, crowd, circuit fix, policy; smoke: codex 12.2k tok trivial, agy 9.3k trivial
