@@ -46,7 +46,7 @@ from thermobox.layers import Layer
 from thermobox import genetics
 from thermobox.physics.elements import generate_elements, ElementTable
 from thermobox.physics.thermo import ThermalField, body_heat_exchange
-from thermobox.physics.props import derive_properties, toxicity_against
+from thermobox.physics.props import derive_properties, toxicity_against, toxicity_against_batch
 from thermobox.physics.body import (
     init_body,
     new_body,
@@ -79,7 +79,7 @@ class PhysicsLayer(Layer):
 
     name = "physics"
 
-    def __init__(self, sim, solar_flux: float = 1.0):
+    def __init__(self, sim, solar_flux: float = 0.0):
         super().__init__(sim)
         self.solar_flux = float(solar_flux)
 
@@ -95,7 +95,11 @@ class PhysicsLayer(Layer):
         # 2. ThermalField
         w = int(self.sim.cfg.width)
         h = int(self.sim.cfg.height)
-        self.thermal_field = ThermalField(width=w, height=h, rng=self.sim.rng)
+        # Ecology already imports 4 energy/cell/tick of sunlight. Its unused
+        # energy and chemical dissipation feed this field; do not add a second
+        # default sun. sigma=4 gives a reduced-unit equilibrium near T=1.
+        self.thermal_field = ThermalField(width=w, height=h, rng=self.sim.rng,
+                                          sigma=float(self.sim.eco.sunlight))
 
         # 3. Agent body container adhering to CONTRACT
         max_agents = int(self.sim.cfg.max_agents)
@@ -126,15 +130,18 @@ class PhysicsLayer(Layer):
         self._cumulative_fuel_in = 0.0
         self._cumulative_work_out = 0.0
         self._cumulative_catabolic_energy = 0.0
+        self._cumulative_matter_heat = 0.0
+        self.heat_flows = dict(core=0.0, metabolism=0.0, repair=0.0, growth=0.0, death=0.0, birth=0.0)
+        self._core_heat_checkpoint = float(self.sim.energy_heat)
+        self._core_reaction_heat = 0.0
+        self._compound_caps = []
 
         self.previous_energy = np.zeros(max_agents, dtype=np.float32)
 
     def on_init(self):
         """Called upon sim initialization to establish thermal capacity and body states."""
-        # Set heat capacity from ecology stock if available
-        if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
-            self.thermal_field.set_heat_capacity(self.sim.eco.stock * self.sim.chem.elem_mass, self.elements.cp)
-            self._prev_eco_stock = self.sim.eco.stock.copy()
+        self.thermal_field.heat_capacity = self._environment_capacity().reshape(
+            self.thermal_field.T.shape)
 
         # Initialize body composition for currently alive agents
         alive = np.flatnonzero(self.sim.a["alive"])
@@ -166,14 +173,53 @@ class PhysicsLayer(Layer):
         heat_cells = float(np.sum(self.thermal_field.T * self.thermal_field.heat_capacity))
         body_heat = float(np.sum(self.body.body_el[alive].astype(np.float64)
                                 * self.elements.cp * self.body.T_body[alive, None]))
-        self._initial_stored_energy = fuel_tot + heat_cells + body_heat
+        self._initial_stored_energy = fuel_tot + heat_cells + body_heat + self.sim._chemical_energy()
         self._cumulative_reaction_heat = 0.0
 
         self.previous_energy = self.sim.a["energy"].copy()
 
-        # Re-sync initial ledger mass if sim ledger is active
-        if hasattr(self.sim, "_mass_initial") and hasattr(self.sim, "_mass_total"):
-            self.sim._mass_initial = float(self.sim._mass_total())
+        self.register_initial_mass(self._initial_body_mass)
+        self._total_capacity_checkpoint = self._total_capacity()
+
+    def register_initial_mass(self, mass):
+        """Register only this layer's initial matter, never reset ledger drift."""
+        self.sim._mass_initial += float(mass)
+
+    def _environment_capacity(self):
+        """Minerals + biomass + waste + cargo, in mass*cp units, per cell.
+
+        Cargo shares its current cell temperature. Subcell advective heat is
+        unresolved: capacity remapping preserves cell energy (see tuning note).
+        """
+        eco, chem = self.sim.eco, self.sim.chem
+        for cid in range(len(self._compound_caps), chem.n_compounds):
+            atoms, _ = chem.graph(cid)
+            self._compound_caps.append(float(np.sum(
+                chem.elem_mass[list(atoms)].astype(np.float64) * self.elements.cp[list(atoms)])))
+        caps = np.asarray(self._compound_caps)
+        result = eco.stock.astype(np.float64) @ (chem.elem_mass.astype(np.float64) * self.elements.cp)
+        result += eco.bio.astype(np.float64) @ caps[eco.bio_cids]
+        valid = eco.waste_cid >= 0
+        result += np.sum(np.where(valid, eco.waste_qty * caps[np.maximum(eco.waste_cid, 0)], 0), axis=1)
+        valid = self.sim.a['inv_cid'] >= 0
+        cargo = np.sum(np.where(valid, self.sim.a['inv_qty'] * caps[np.maximum(self.sim.a['inv_cid'], 0)], 0), axis=1)
+        cells = self.sim.a['y'].astype(int) * self.sim.cfg.width + self.sim.a['x']
+        np.add.at(result, cells, cargo)
+        # A finite stationary substrate, one heat-capacity unit/cell.
+        return result + 1.0
+
+    def _total_capacity(self):
+        return float(np.sum(self._environment_capacity()) + np.sum(
+            self.body.body_el.astype(np.float64) * self.elements.cp))
+
+    def _refresh_capacity(self):
+        field = self.thermal_field
+        heat = field.T * field.heat_capacity
+        field.heat_capacity = self._environment_capacity().reshape(field.T.shape)
+        field.T = heat / field.heat_capacity
+
+    def before_step(self):
+        self._total_capacity_checkpoint = self._total_capacity()
 
     def _cell(self, i: int) -> int:
         """Helper to get cell index for agent row i."""
@@ -215,6 +261,7 @@ class PhysicsLayer(Layer):
             self.thermal_field.add_heat(int(c), float(q))
             total_q += float(q)
         self._cumulative_reaction_heat += total_q
+        self._core_reaction_heat += total_q
 
     def trait_multiplier(self, name: str, idx) -> np.ndarray:
         """Arrhenius enzyme performance relative to T_opt: cold and heat slow agents."""
@@ -288,7 +335,7 @@ class PhysicsLayer(Layer):
                 if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
                     self.sim.eco.stock[cell, :] += waste_el / self.sim.chem.elem_mass
                 self._mass_efflux += max(0.0, m_before - m_after)
-                self.thermal_field.add_heat(cell, heat + sensible)
+                self.thermal_field.add_heat(cell, sensible)
                 # Sim._die already dissipates the synchronized energy scalar.
 
     # --- Step lifecycle ----------------------------------------------------
@@ -297,33 +344,33 @@ class PhysicsLayer(Layer):
         """Execute physics loop: thermal field, metabolism, toxicity, wear, deaths, births."""
         dt = 1.0
 
-        # 1. Thermal field step: credit sensible heat of incoming mineral influx, then advance field
-        if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
-            if not hasattr(self, "_prev_eco_stock"):
-                self._prev_eco_stock = self.sim.eco.stock.copy()
-            cur_stock = self.sim.eco.stock
-            d_stock = np.maximum(0.0, cur_stock - self._prev_eco_stock)
-            dC = np.sum(d_stock * self.sim.chem.elem_mass * self.elements.cp, axis=-1)
-            total_d_heat = 0.0
-            for idx in np.flatnonzero(dC > 0):
-                q_inf = float(dC.ravel()[idx] * self.thermal_field.T_at(int(idx)))
-                self.thermal_field.add_heat(int(idx), q_inf)
-                total_d_heat += q_inf
-            self._cumulative_reaction_heat += total_d_heat
-            self._prev_eco_stock = cur_stock.copy()
-
+        # 1. Core chemical losses are thermal input, including unused sunlight.
+        # Reactions already delivered through heat_sink are excluded here.
+        core_heat = float(self.sim.energy_heat) - self._core_heat_checkpoint
+        self.heat_flows['core'] += core_heat
+        diffuse_heat = core_heat - self._core_reaction_heat
+        field = self.thermal_field
+        field.T += diffuse_heat / field.T.size / field.heat_capacity
+        self._core_reaction_heat = 0.0
+        # Element conservation makes the *global* capacity change the sensible
+        # heat of actual imported mineral matter, not recycling/transport.
+        # Boundary minerals enter at T=1. This is an explicit open boundary.
+        matter_heat = self._total_capacity() - self._total_capacity_checkpoint
+        self._cumulative_matter_heat += matter_heat
+        self._refresh_capacity()
+        field.T += matter_heat / field.T.size / field.heat_capacity
         field_res = self.thermal_field.step(
             dt=dt,
             solar_flux=self.solar_flux,
-            matter_heat_capacity=(self.sim.eco.stock * self.sim.chem.elem_mass, self.elements.cp)
-            if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock")
-            else None,
         )
-        self._cumulative_solar_in += field_res["solar_in"]
+        self._cumulative_solar_in = float(self.sim.eco.energy_in_total) + (
+            getattr(self, '_extra_solar_in', 0.0) + field_res['solar_in'])
+        self._extra_solar_in = self._cumulative_solar_in - float(self.sim.eco.energy_in_total)
         self._cumulative_radiation_out += field_res["radiation_out"]
 
         alive = np.flatnonzero(self.sim.a["alive"])
         if len(alive) == 0:
+            self._core_heat_checkpoint = float(self.sim.energy_heat)
             return
 
         # Ensure any newly alive agents (e.g. players) have valid bodies
@@ -331,15 +378,24 @@ class PhysicsLayer(Layer):
         base_mass = float(np.sum(self.elements.mass))
         for r in alive:
             if self.body.mass0[r] <= 0.0 and np.sum(self.body.body_el[r]) <= 0.0:
+                cell = self._cell(int(r))
+                stock = self.sim.eco.stock[cell] * self.sim.chem.elem_mass
+                # External actors must build bodies from existing minerals.
+                mass = min(base_mass, float(np.sum(stock)))
+                fractions = stock / max(float(np.sum(stock)), 1e-30)
                 new_body(
                     self.body,
                     int(r),
                     self.elements,
-                    mass0=base_mass,
-                    template_fractions=template,
+                    mass0=mass,
+                    template_fractions=fractions,
                     fuel0=float(self.sim.a["energy"][r]),
                     T_body=self.thermal_field.T_at(self._cell(int(r))),
                 )
+                self.sim.eco.stock[cell] -= self.body.body_el[r] / self.sim.chem.elem_mass
+                sensible = float(np.dot(self.body.body_el[r], self.elements.cp)) * float(self.body.T_body[r])
+                self.thermal_field.add_heat(cell, -sensible)
+                self._mass_influx += float(np.sum(self.body.body_el[r]))
 
         # 2. Ingestion matter accounting & fuel synchronization
         # When sim._consume credits energy to an agent, convert matter accounting
@@ -348,8 +404,7 @@ class PhysicsLayer(Layer):
             fuel_change = sim_e - float(self.body.fuel[r])
             self._cumulative_fuel_in += max(0.0, fuel_change)
             self._cumulative_work_out += max(0.0, -fuel_change)
-            prev_e = float(self.previous_energy[r])
-            if sim_e > prev_e:
+            if fuel_change > 0:
                 dE = sim_e - float(self.body.fuel[r])
                 if dE > 0:
                     self.body.fuel[r] = sim_e
@@ -360,7 +415,8 @@ class PhysicsLayer(Layer):
                     if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "stock"):
                         stock_mass = self.sim.eco.stock[cell] * self.sim.chem.elem_mass
                         avail = float(np.sum(stock_mass))
-                        dM = min(avail * 0.5, dE)
+                        dM = min(avail * 0.5, dE * float(self.physio['assim_eff'][r]),
+                                 max(0.0, 2 * base_mass - float(np.sum(self.body.body_el[r]))))
                         if avail > dM and dM > 0:
                             frac_stock = stock_mass / max(1e-6, avail)
                             transfer = dM * frac_stock
@@ -377,6 +433,12 @@ class PhysicsLayer(Layer):
                             self.thermal_field.add_heat(cell, -incoming_heat)
                             m_after = float(np.sum(self.body.body_el[r].astype(np.float64)))
                             self._mass_influx += max(0.0, m_after - m_before)
+                            # Irreversible assembly costs 0.1 energy/mass. Fuel
+                            # already paid for eating; this pays mineral growth.
+                            growth_cost = self.sim._pay(int(r), 0.1 * (m_after - m_before))
+                            self.body.fuel[r] = self.sim.a['energy'][r]
+                            self.thermal_field.add_heat(cell, growth_cost)
+                            self.heat_flows['growth'] += growth_cost
             else:
                 self.body.fuel[r] = max(0.0, sim_e)
 
@@ -384,19 +446,28 @@ class PhysicsLayer(Layer):
         toxic_loads = np.zeros(len(alive), dtype=np.float32)
         t_env_vec = np.array([self.thermal_field.T_at(self._cell(int(r))) for r in alive], dtype=np.float32)
 
-        if hasattr(self.sim, "eco") and hasattr(self.sim.eco, "waste_cid"):
-            for k, r in enumerate(alive):
-                cell = self._cell(int(r))
-                body_comp = self.body.body_el[r]
-                t_load = 0.0
-                for s in range(self.sim.eco.waste_cid.shape[1]):
-                    cid = int(self.sim.eco.waste_cid[cell, s])
-                    qty = float(self.sim.eco.waste_qty[cell, s])
-                    if cid >= 0 and qty > 0 and hasattr(self.sim, "chem"):
-                        atoms, bonds = self.sim.chem.graph(cid)
-                        tox = toxicity_against(body_comp, atoms, bonds, self.elements, T=float(t_env_vec[k]))
-                        t_load += tox * qty
-                toxic_loads[k] = min(10.0, t_load)
+        cells = self.sim.a['y'][alive].astype(int) * self.sim.cfg.width + self.sim.a['x'][alive]
+        eco = self.sim.eco
+        # Dose is concentration times exposed surface/body mass, not absolute
+        # molecules in the entire cell. Intrinsic susceptibility is unchanged.
+        environment_mass = eco.stock.astype(np.float64) @ self.sim.chem.elem_mass
+        environment_mass += eco.bio.astype(np.float64) @ eco.bio_mass
+        for cid in np.unique(eco.waste_cid):
+            if cid < 0:
+                continue
+            qty = np.sum(np.where(eco.waste_cid == cid, eco.waste_qty, 0), axis=1)
+            environment_mass += qty * self.sim.chem.mass(int(cid))
+        for cid in np.unique(eco.waste_cid[cells]):
+            if cid < 0:
+                continue
+            qty = np.sum(np.where(eco.waste_cid[cells] == cid, eco.waste_qty[cells], 0), axis=1)
+            exposed = np.flatnonzero(qty > 0)
+            atoms, bonds = self.sim.chem.graph(int(cid))
+            susceptibility = toxicity_against_batch(self.body.body_el[alive[exposed]], atoms, bonds, self.elements)
+            toxic_loads[exposed] += (susceptibility * qty[exposed] * self.sim.chem.mass(int(cid))
+                                    / np.maximum(environment_mass[cells[exposed]], 1e-6))
+        toxic_loads *= np.maximum(body_mass(self.body, alive), 1e-6) ** (-1/3)
+        self._last_toxic_load = toxic_loads.copy()
 
         # 4. Metabolism
         mass_before_metab = float(np.sum(self.body.body_el[alive].astype(np.float64)))
@@ -409,11 +480,14 @@ class PhysicsLayer(Layer):
             el=self.elements,
             heat_exchange_k=0.0,
             k0=0.005,
+            dissipation_fraction=1.0,
+            structural_energy_per_mass=0.0,
         )
         mass_after_metab = float(np.sum(self.body.body_el[alive].astype(np.float64)))
         self._mass_efflux += max(0.0, mass_before_metab - mass_after_metab)
         self._cumulative_work_out += float(np.sum(metab_res.useful_work))
         self._cumulative_catabolic_energy += float(np.sum(metab_res.catabolic_energy))
+        self.heat_flows['metabolism'] += float(np.sum(metab_res.heat))
 
         for k, r in enumerate(alive):
             cell = self._cell(int(r))
@@ -424,7 +498,8 @@ class PhysicsLayer(Layer):
             if cap_body > 0.0 and mass > 0.0:
                 old_t = float(self.body.T_body[r])
                 new_t, _ = body_heat_exchange(
-                    old_t, self.thermal_field.T_at(cell), mass, dt,
+                    old_t + float(metab_res.heat[k]) / cap_body,
+                    self.thermal_field.T_at(cell), mass, dt,
                     float(self.physio["surface_k"][r]), cp=cap_body / mass,
                     env_heat_capacity=cap_cell)
                 self.body.T_body[r] = new_t
@@ -466,6 +541,7 @@ class PhysicsLayer(Layer):
             q_rep = float(damage_res.heat[k])
             self.thermal_field.add_heat(cell, q_rep)
             self.sim.energy_heat += q_rep
+            self.heat_flows['repair'] += q_rep
 
         # Health derived smoothly from integrity and damage
         self.sim.a["health"][alive] = health(self.body.damage[alive], self.body.integrity[alive])
@@ -496,9 +572,16 @@ class PhysicsLayer(Layer):
 
         for r, cause in deaths_to_kill:
             if self.sim.a["alive"][r]:
+                heat_before_death = float(self.sim.energy_heat)
+                cell = self._cell(r)
                 self.deaths_causes_window.append(cause)
                 self.deaths_causes_total.append(cause)
                 self.sim.kill(r, cause=cause)
+                # Inventory overflow during _die also mineralizes chemical
+                # exergy. Capture that measured flow as well as residual fuel.
+                death_heat = float(self.sim.energy_heat) - heat_before_death
+                self.thermal_field.add_heat(cell, death_heat)
+                self.heat_flows['death'] += death_heat
 
         # 7. Matter-based reproduction
         alive = np.flatnonzero(self.sim.a["alive"])
@@ -548,6 +631,7 @@ class PhysicsLayer(Layer):
 
                 self.thermal_field.add_heat(cell, heat)
                 self.sim.energy_heat += float(heat)
+                self.heat_flows['birth'] += float(heat)
 
                 # Initialize child fields in sim.a
                 self.sim.a["alive"][child] = True
@@ -598,6 +682,8 @@ class PhysicsLayer(Layer):
                 self.sim._event("birth", child, dict(parent=int(self.sim.a["id"][i])))
 
         self.previous_energy = self.sim.a["energy"].copy()
+        self._refresh_capacity()
+        self._core_heat_checkpoint = float(self.sim.energy_heat)
 
     # --- Accounting and Metrics -------------------------------------------
 
@@ -635,17 +721,16 @@ class PhysicsLayer(Layer):
         heat_cells += float(np.sum(self.body.body_el[alive].astype(np.float64)
                                    * self.elements.cp * self.body.T_body[alive, None]))
         eb = energy_budget(
-            fuel_total=fuel_tot,
+            fuel_total=float(np.sum(self.sim.a['energy'], dtype=np.float64)) + self.sim._chemical_energy(),
             heat_total_cells=heat_cells,
             solar_in=self._cumulative_solar_in,
             radiated_out=self._cumulative_radiation_out,
-            chem_released=(self._cumulative_reaction_heat + self._cumulative_fuel_in
-                           + self._cumulative_catabolic_energy),
+            chem_released=self._cumulative_matter_heat,
             initial_energy=self._initial_stored_energy,
-            work_out=self._cumulative_work_out,
+            work_out=0.0,
         )
 
-        death_share = float(thermal_stress_deaths_share(self.deaths_causes_total))
+        death_share = self.deaths_causes_total.count('thermal') / max(1, self.sim.deaths)
 
         res = {
             "phys_T_mean": t_mean,
@@ -655,6 +740,8 @@ class PhysicsLayer(Layer):
             "phys_integrity_mean": integ_mean,
             "phys_damage_mean": dam_mean,
             "phys_heat_budget_residual": float(eb.residual),
+            "phys_heat_budget_relative": float(eb.residual / max(1.0, self._cumulative_solar_in,
+                                                               self._cumulative_radiation_out)),
             "thermal_stress_deaths_share": death_share,
             "phys_thermal_stress_deaths_share": death_share,
         }
@@ -689,6 +776,12 @@ class PhysicsLayer(Layer):
             "cumulative_fuel_in": self._cumulative_fuel_in,
             "cumulative_work_out": self._cumulative_work_out,
             "cumulative_catabolic_energy": self._cumulative_catabolic_energy,
+            "cumulative_matter_heat": self._cumulative_matter_heat,
+            "core_heat_checkpoint": self._core_heat_checkpoint,
+            "core_reaction_heat": self._core_reaction_heat,
+            "total_capacity_checkpoint": self._total_capacity_checkpoint,
+            "extra_solar_in": getattr(self, '_extra_solar_in', 0.0),
+            "heat_flows": self.heat_flows.copy(),
             "previous_energy": self.previous_energy.copy(),
             "pending_reaction_heat": self.thermal_field._pending_reaction_heat,
             "solar_flux": self.solar_flux,
@@ -725,6 +818,12 @@ class PhysicsLayer(Layer):
         self._cumulative_fuel_in = float(d.get("cumulative_fuel_in", 0.0))
         self._cumulative_work_out = float(d.get("cumulative_work_out", 0.0))
         self._cumulative_catabolic_energy = float(d.get("cumulative_catabolic_energy", 0.0))
+        self._cumulative_matter_heat = float(d.get('cumulative_matter_heat', 0.0))
+        self._core_heat_checkpoint = float(d.get('core_heat_checkpoint', self.sim.energy_heat))
+        self._core_reaction_heat = float(d.get('core_reaction_heat', 0.0))
+        self._total_capacity_checkpoint = float(d.get('total_capacity_checkpoint', self._total_capacity()))
+        self._extra_solar_in = float(d.get('extra_solar_in', 0.0))
+        self.heat_flows = dict(d.get('heat_flows', self.heat_flows))
         self.thermal_field._pending_reaction_heat = float(d.get("pending_reaction_heat", 0.0))
         self.solar_flux = float(d.get("solar_flux", self.solar_flux))
         self.thermal_field.sigma = float(d.get("sigma", self.thermal_field.sigma))

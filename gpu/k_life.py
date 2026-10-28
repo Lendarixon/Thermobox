@@ -73,6 +73,10 @@ def build(st, cfg, **tables):
     cell_offsets = ti.field(ti.i32, shape=(n_cells,))
     cell_heat = ti.field(ti.f32, shape=(n_cells,))
     cell_emitted = ti.field(ti.f32, shape=(n_cells,))
+    heat_error = ti.field(ti.f32, shape=(n_cells,))
+    emitted_error = ti.field(ti.f32, shape=(n_cells,))
+    waste_error = ti.field(ti.f32, shape=(n_cells, CELL_WASTE_SLOTS))
+    stock_error = ti.field(ti.f32, shape=(n_cells, st.n_elements))
     birth_heat = ti.field(ti.f32, shape=())
 
     # Constant arrays for traits & weights
@@ -102,14 +106,78 @@ def build(st, cfg, **tables):
 
     # ---- Device Functions (@ti.func) ----
 
-    from gpu.waste_serial import build as build_emitter
-    emit_conservative = build_emitter(st, chem=tables.get("chem"),
-                                     atom_counts=tables.get("atom_counts"))
+    # As in Ecology.emit, a full waste row mineralizes the evicted compound.
+    # Keep the compound composition even when only atom_counts was supplied.
+    element_count = st.n_elements
+    supplied_counts = tables.get("atom_counts")
+    count_size = max(element_count, 64, chem.n_compounds if chem is not None else 0,
+                     len(supplied_counts) if supplied_counts is not None else 0)
+    counts = np.zeros((count_size, element_count), np.float32)
+    counts[:element_count] = np.eye(element_count, dtype=np.float32)
+    if chem is not None:
+        for cid in range(chem.n_compounds):
+            counts[cid] = np.bincount(chem.graph(cid)[0], minlength=element_count)
+    if supplied_counts is not None:
+        counts[:len(supplied_counts)] = np.asarray(supplied_counts, np.float32)
+    atom_counts = ti.field(ti.f32, shape=counts.shape)
+    atom_counts.from_numpy(counts)
+
+    @ti.func
+    def compensated_add(total, error, amount):
+        # One cell owns its entire row. Compensate repeated f32 additions:
+        # serializing the emitter alone does not prevent dense-cell drift.
+        adjusted = amount - error
+        updated = total + adjusted
+        return updated, (updated - total) - adjusted
+
+    @ti.func
+    def add_heat(cell, amount):
+        total, error = compensated_add(cell_heat[cell], heat_error[cell], amount)
+        cell_heat[cell] = total
+        heat_error[cell] = error
 
     @ti.func
     def emit(cell, cid, qty):
-        emit_conservative(cell, cid, qty)
-        cell_emitted[cell] += qty
+        slot, free = -1, -1
+        for s in range(CELL_WASTE_SLOTS):
+            if st.cells["waste_cid"][cell, s] == cid:
+                slot = s
+            if free < 0 and (st.cells["waste_cid"][cell, s] < 0
+                             or st.cells["waste_qty"][cell, s] <= 0.0):
+                free = s
+        if slot < 0:
+            slot = free
+            if slot < 0:
+                slot = 0
+                for s in range(1, CELL_WASTE_SLOTS):
+                    first = st.cells["waste_cid"][cell, s] < element_count
+                    second = st.cells["waste_cid"][cell, slot] < element_count
+                    if ((first and not second) or (first == second
+                            and st.cells["waste_qty"][cell, s]
+                                < st.cells["waste_qty"][cell, slot])):
+                        slot = s
+                old_cid = st.cells["waste_cid"][cell, slot]
+                old_qty = st.cells["waste_qty"][cell, slot]
+                for e in range(element_count):
+                    # Transfer the rounding residual as well as the stored
+                    # quantity; it belongs to the evicted compound.
+                    amount = atom_counts[old_cid, e] * old_qty
+                    total, error = compensated_add(st.cells["stock"][cell, e],
+                                                    stock_error[cell, e], amount)
+                    total, error = compensated_add(total, error,
+                        -atom_counts[old_cid, e] * waste_error[cell, slot])
+                    st.cells["stock"][cell, e] = total
+                    stock_error[cell, e] = error
+            st.cells["waste_cid"][cell, slot] = cid
+            st.cells["waste_qty"][cell, slot] = 0.0
+            waste_error[cell, slot] = 0.0
+        total, error = compensated_add(st.cells["waste_qty"][cell, slot],
+                                       waste_error[cell, slot], qty)
+        st.cells["waste_qty"][cell, slot] = total
+        waste_error[cell, slot] = error
+        total, error = compensated_add(cell_emitted[cell], emitted_error[cell], qty)
+        cell_emitted[cell] = total
+        emitted_error[cell] = error
 
     @ti.func
     def handle_death(i, cell):
@@ -126,7 +194,7 @@ def build(st, cfg, **tables):
         # Dissipate remaining free energy to heat
         rem_energy = st.agents["energy"][i]
         if rem_energy > 0.0:
-            cell_heat[cell] += rem_energy
+            add_heat(cell, rem_energy)
             st.agents["energy"][i] = 0.0
 
         st.agents["health"][i] = 0.0
@@ -339,6 +407,12 @@ def build(st, cfg, **tables):
         for cell_owner in range(n_cells):
             cell_heat[cell_owner] = 0.0
             cell_emitted[cell_owner] = 0.0
+            heat_error[cell_owner] = 0.0
+            emitted_error[cell_owner] = 0.0
+            for s in range(CELL_WASTE_SLOTS):
+                waste_error[cell_owner, s] = 0.0
+            for e in range(element_count):
+                stock_error[cell_owner, e] = 0.0
             for occupant in range(st.cell_start[cell_owner], st.cell_start[cell_owner + 1]):
                 i = st.cell_agents[occupant]
                 if st.agents["alive"][i] != 0:
@@ -381,7 +455,7 @@ def build(st, cfg, **tables):
                     # 5. Apply cost & update energy
                     new_energy = ti.max(0.0, cur_energy - cost)
                     paid = cur_energy - new_energy
-                    cell_heat[cell_owner] += paid
+                    add_heat(cell_owner, paid)
                     st.agents["energy"][i] = new_energy
 
                     # 6. Update health, age_ticks, sat, wealth_peak
@@ -531,7 +605,15 @@ def build(st, cfg, **tables):
                 st.tick[None] = int(tick)
             self.bin_agents()
             _k_cache_toxicity()
-            _k_metabolism(int(st.tick[None]))
+            # Reassociation folds (updated - total) - adjusted to zero and
+            # defeats compensated sums. Scope strict arithmetic to this kernel
+            # while leaving the caller's compile settings intact.
+            fast_math = ti.cfg.fast_math
+            try:
+                ti.cfg.fast_math = False
+                _k_metabolism(int(st.tick[None]))
+            finally:
+                ti.cfg.fast_math = fast_math
             self._sync_scalars()
             self._heat_f64 += float(np.sum(cell_heat.to_numpy(), dtype=np.float64))
             self._emitted_f64 += float(np.sum(cell_emitted.to_numpy(), dtype=np.float64))

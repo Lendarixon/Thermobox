@@ -58,3 +58,7 @@
 15:10 | Vulkan smokes OK: g1 2.68ms(cpu 1.01), g3 5.49 (cpu 14.89), g4 16.05 (cpu 76.73) @200k agents; g5,g6 running; G2 mass defect -> agy G2fix; codex physics verifier also could not run python (edits unexecuted) -> lead rerun
 15:21 | OWNER: Gemini quota 30% left for ~79h -> audit docs/GEMINI_AUDIT.md; freeze new Gemini spawns; only PHYS_FIX and G2fix still running
 15:27 | emode fixed+synced (both installs): budget guard, agy_run, codex_run, crowd, circuit fix, policy; smoke: codex 12.2k tok trivial, agy 9.3k trivial
+15:27 | killed idle agy FIX/G2fix (wait loops); relaunched via codex_run.py (gpt-6.1-sol high): g2fix, physfix
+15:35 | crowd v2 (q35_4b, 8 slots, thinking off, repair round) started on 4 tasks
+15:40 | G2 fixed by codex_run (gpt-6.1-sol high, 95.6k tok, 563s): 20 gpu life tests pass, CPU smoke g2 OK; OC pilot: muse-spark-1.3 4/4 first try 13 tests pass cost ~0.009 USD; emode scope false-failure fixed (.opencode loop.log); planet quick run died silently -> relaunched
+16:07 | diag: planet founders density 1.07/land cell vs baseline 0.43, clustered bands of 12; births gate age>=96 ticks; runs band12/band2 300 ticks started

@@ -336,3 +336,40 @@ def toxicity_against(
 
     score = float(np.tanh(seq_total + exo_total))
     return float(np.clip(score, 0.0, 1.0))
+
+
+def toxicity_against_batch(body_comp, atoms, bonds, elements):
+    """Exact vectorization of toxicity_against for many bodies and one substance.
+
+    Temperature is absent because the scalar susceptibility model currently
+    has no kinetic temperature term. Concentration/contact dose belongs to
+    the caller, not this intrinsic susceptibility score.
+    """
+    comp = np.maximum(np.asarray(body_comp, dtype=np.float64), 0.0)
+    total = comp.sum(axis=1)
+    w = comp / np.maximum(total[:, None], 1e-30)
+    mass = np.asarray(elements.mass, dtype=np.float64)
+    en = np.asarray(elements.eneg, dtype=np.float64)
+    scale = np.asarray(elements.bond_scale, dtype=np.float64)
+    pair = np.sqrt(scale[:, None] * scale[None, :]) * (1 + 0.5 * abs(en[:, None] - en[None, :]))
+    native = w @ pair.T
+    counts = np.bincount(atoms, minlength=len(mass))
+    sub = counts * mass
+    sub /= max(float(sub.sum()), 1e-30)
+    seq = np.zeros(len(comp))
+    exo = np.zeros(len(comp))
+    used = np.zeros(len(atoms))
+    for i, j, order in bonds:
+        value = 0.5 * order * pair[atoms[i], atoms[j]]
+        used[i] += value
+        used[j] += value
+    for s in np.flatnonzero(counts):
+        displaced = np.maximum(pair[s][None, :] - native, 0.0)
+        displaced[:, s] = 0.0
+        seq += sub[s] * np.sum(w * displaced, axis=1)
+    for i, s in enumerate(atoms):
+        reference = np.where(w[:, s] > 0, np.maximum(used[i], native[:, s]), used[i])
+        exo += mass[s] / max(float(np.sum(mass[list(atoms)])), 1e-30) * np.maximum(native[:, s] - reference, 0) / mass[s]
+    score = np.tanh(seq + exo)
+    score[(total <= 0) | (np.sum(abs(w - sub), axis=1) < 1e-5)] = 0.0
+    return score

@@ -72,7 +72,12 @@ class PlanetLayer(Layer):
         old_cap = self.sim.eco.cap.copy()
         old_stock = self.sim.eco.stock.copy()
 
-        # 1. Scale carrying capacity by capacity map
+        # 1. Scale carrying capacity by the capacity map, NORMALISED so the mean multiplier over productive land is 1
+        #    (the raw map averages ~0.17 over land, which made land 3x poorer than the baseline world and starved
+        #    founders: measured 2026-10-28, cap/land-cell 81.6 vs 253). Biome contrast is preserved.
+        productive = cap_flat[land_mask & (cap_flat > 0)]
+        norm = float(productive.mean()) if productive.size else 1.0
+        cap_flat = cap_flat / max(norm, 1e-6)
         self.sim.eco.cap *= cap_flat[:, None]
 
         # 2. Add mineral richness into element caps on land

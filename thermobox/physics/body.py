@@ -245,13 +245,16 @@ def metabolize(
     dissipation_fraction: float = 0.2,
     catabolism_efficiency: float = 0.5,
     heat_exchange_k: float = 0.1,
+    structural_energy_per_mass: float | None = None,
 ) -> MetabolismResult:
     """Execute one metabolism step for selected agent rows.
 
     Basal cost = structural decay:
         rate = k0 * body_mass * enzyme_eff * arrhenius(Ea, T_body)
-    Fuel burned produces heat (dissipation_fraction) and waste matter returned as waste_el
-    proportionally to fuel_el_fractions (or current body composition).
+    Fuel is an exergy scalar, not a second structural mass store. Burning it
+    does not consume body_el. Only an uncovered maintenance deficit degrades
+    structure. structural_energy_per_mass defaults to the fuel energy density;
+    set it to zero for mineral structure with no modeled chemical exergy.
 
     Starvation:
         If fuel <= 0, structural matter is consumed (catabolism) with lower efficiency
@@ -359,43 +362,12 @@ def metabolize(
             useful_work[k] = fuel_burned * (1.0 - dissip_frac)
             starved_mask_out[k] = False
 
-            fuel_mass_burned = fuel_burned / fuel_scale
-            if fuel_el_fractions is not None:
-                if fuel_el_fractions.ndim == 2:
-                    frac = fuel_el_fractions[r if len(fuel_el_fractions) == body.n_cap else k]
-                else:
-                    frac = fuel_el_fractions
-                s_frac = np.sum(frac)
-                frac = frac / s_frac if s_frac > 0 else np.ones(E, dtype=np.float32) / E
-            else:
-                frac = body.body_el[r] / curr_m if curr_m > 0 else np.ones(E, dtype=np.float32) / E
-
-            el_loss = np.minimum(body.body_el[r], fuel_mass_burned * frac)
-            body.body_el[r] -= el_loss
-            waste_el_out[k] = el_loss
-
         else:
             # Starvation: fuel <= 0 or insufficient
             starved_mask_out[k] = True
             fuel_burned = max(0.0, curr_fuel)
             body.fuel[r] = 0.0
             fuel_heat = fuel_burned * dissip_frac
-
-            # Burn whatever fuel remained
-            fuel_mass_burned = fuel_burned / fuel_scale
-            if fuel_el_fractions is not None:
-                if fuel_el_fractions.ndim == 2:
-                    frac = fuel_el_fractions[r if len(fuel_el_fractions) == body.n_cap else k]
-                else:
-                    frac = fuel_el_fractions
-                s_frac = np.sum(frac)
-                frac = frac / s_frac if s_frac > 0 else np.ones(E, dtype=np.float32) / E
-            else:
-                frac = body.body_el[r] / curr_m if curr_m > 0 else np.ones(E, dtype=np.float32) / E
-
-            el_fuel_loss = np.minimum(body.body_el[r], fuel_mass_burned * frac)
-            body.body_el[r] -= el_fuel_loss
-            waste_el_out[k] += el_fuel_loss
 
             # Deficit satisfied by structural matter catabolism
             deficit = needed - fuel_burned
@@ -415,8 +387,9 @@ def metabolize(
             waste_el_out[k] += el_catab_loss
 
             # Dissipated heat from catabolism
-            catab_gross_energy = catab_mass_actual * fuel_scale
-            catab_useful = catab_mass_actual * catab_yield
+            density = fuel_scale if structural_energy_per_mass is None else max(0.0, float(structural_energy_per_mass))
+            catab_gross_energy = catab_mass_actual * density
+            catab_useful = catab_gross_energy * catab_eff
             catab_heat = (catab_gross_energy - catab_useful) + catab_useful * dissip_frac
             heat_out[k] = fuel_heat + catab_heat
             catabolic_energy[k] = catab_gross_energy

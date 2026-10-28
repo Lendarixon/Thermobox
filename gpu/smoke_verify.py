@@ -47,7 +47,7 @@ def _preflight():
             raise RuntimeError('GPU busy: ' + name)
         if 'python' in name and any(tok in cmd for tok in (
                 'emode_mcp.py', 'gpu_run.py', 'smoke_', '-m pytest', 'headless.py', 'emerge_probe.py',
-                'windowsapps\python3.exe', 'phys_diag.py', 'planet_run.py', 'program_toy_world.py')):
+                'windowsapps\python3.exe', 'phys_diag.py', 'planet_run.py', 'program_toy_world.py', 'diag_scale.py', 'diag_density.py', 'diag_planetcap.py')):
             continue  # known non-GPU workloads (MCP server, our CPU-only tests/sims, the runner chain)
         if 'python' in name and process['ProcessId'] not in (os.getpid(), os.getppid()):
             # Other Python workloads need independent inspection before running.

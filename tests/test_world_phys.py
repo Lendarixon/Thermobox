@@ -15,6 +15,122 @@ from thermobox.world_phys import PhysicsLayer
 from thermobox.physics.repro import reproduce_matter, can_reproduce
 
 
+def stored_physical_energy(sim, layer):
+    return (float(np.sum(layer.thermal_field.T * layer.thermal_field.heat_capacity))
+            + float(np.sum(layer.body_el.astype(np.float64) * layer.elements.cp * layer.T_body[:, None]))
+            + float(sim.a['energy'].sum(dtype=np.float64)) + sim._chemical_energy())
+
+
+def test_initial_body_registration_preserves_preexisting_mass_error():
+    sim = Sim(WorldConfig(seed=1, n_agents=8, max_agents=16, width=6, height=6))
+    sim.eco.stock[0, 0] += 2.0  # An unrelated, deliberately unregistered source.
+    error_before = sim.ledger()['mass_drift_absolute']
+    initial_before = sim.ledger()['mass_initial']
+    layer = PhysicsLayer(sim)
+    sim.layers.append(layer)
+    layer.on_init()
+    assert sim.ledger()['mass_initial'] == pytest.approx(initial_before + layer.mass_total())
+    assert sim.ledger()['mass_drift_absolute'] == pytest.approx(error_before, abs=1e-7)
+
+
+def test_death_inventory_mineralization_reaches_thermal_field():
+    sim = Sim(WorldConfig(seed=1, n_agents=1, max_agents=2, width=6, height=6, physics=True))
+    layer = sim.layers[-1]
+    cell = layer._cell(0)
+    cids = [sim.chem.intern((e, e), ((0, 1, 1),)) for e in range(5)]
+    sim.eco.waste_cid[cell] = cids[:4]
+    sim.eco.waste_qty[cell] = 5.0
+    sim.a['inv_cid'][0, 0] = cids[4]
+    sim.a['inv_qty'][0, 0] = 3.0
+    layer.damage[0] = 100.0  # Deterministic damage death; no survival tuning.
+    layer.before_step()
+    before = stored_physical_energy(sim, layer)
+    layer.after_step()
+    assert sim.deaths == 1
+    assert layer.heat_flows['death'] > 0
+    assert stored_physical_energy(sim, layer) + layer._cumulative_radiation_out == pytest.approx(before, abs=0.002)
+
+
+def test_full_world_mass_and_heat_close_with_births_deaths_and_growth():
+    sim = Sim(WorldConfig(seed=1, n_agents=40, max_agents=80, width=12, height=12, physics=True))
+    layer = sim.layers[-1]
+    initial = stored_physical_energy(sim, layer)
+    for _ in range(300):
+        sim.step()
+    assert sim.births > 0 and sim.deaths > 0
+    assert abs(sim.ledger()['mass_drift']) < 1e-5
+    assert abs(sim.ledger()['energy_balance_err']) < 0.05
+    # An independent total, including chemical reservoirs, never a residual
+    # credited as work or a thermostat correction.
+    expected = initial + sim.eco.energy_in_total + layer._cumulative_matter_heat - layer._cumulative_radiation_out
+    assert stored_physical_energy(sim, layer) == pytest.approx(expected, abs=0.05)
+    assert layer.heat_flows['growth'] > 0
+    assert layer.heat_flows['metabolism'] > 0
+
+
+def test_near_equilibrium_thermal_field_has_no_second_default_sun():
+    sim = Sim(WorldConfig(seed=2, n_agents=0, max_agents=4, width=8, height=8, physics=True))
+    layer = sim.layers[-1]
+    for _ in range(200):
+        sim.step()
+    assert layer.solar_flux == 0
+    assert layer._cumulative_solar_in == sim.eco.energy_in_total
+    assert 0.9 < layer.thermal_field.T.mean() < 1.1
+    assert abs(layer.metrics()['phys_heat_budget_residual']) < 0.01
+
+
+def test_diluting_identical_waste_reduces_contact_dose():
+    doses = []
+    for dilution in (1, 10):
+        sim = Sim(WorldConfig(seed=1, n_agents=1, max_agents=1, width=6, height=6, physics=True))
+        layer = sim.layers[-1]
+        cell = layer._cell(0)
+        sim.eco.waste_cid[cell, 0] = 0
+        sim.eco.waste_qty[cell, 0] = 10
+        sim.eco.stock[cell] *= dilution
+        layer.before_step()
+        layer.after_step()
+        doses.append(float(layer._last_toxic_load[0]))
+    assert 0 < doses[1] < doses[0]
+
+
+def test_checkpoint_continuation_preserves_heat_transfers(tmp_path):
+    sim = Sim(WorldConfig(seed=2, n_agents=12, max_agents=24, width=8, height=8, physics=True))
+    for _ in range(40):
+        sim.step()
+    path = tmp_path / 'physics.npz'
+    sim.save(path)
+    restored = Sim.load(path)
+    for _ in range(20):
+        sim.step()
+        restored.step()
+    for key in sim.a:
+        np.testing.assert_array_equal(sim.a[key], restored.a[key])
+    np.testing.assert_array_equal(sim.layers[-1].thermal_field.T, restored.layers[-1].thermal_field.T)
+    assert sim.layers[-1].metrics() == restored.layers[-1].metrics()
+
+
+def test_matter_enthalpy_counts_imports_and_not_internal_recycling():
+    sim = Sim(WorldConfig(seed=1, n_agents=0, max_agents=2, width=6, height=6, physics=True))
+    layer = sim.layers[-1]
+    layer.before_step()
+    before = sim.eco.stock.astype(np.float64).copy()
+    sim.eco._regrow()
+    expected = float(np.sum((sim.eco.stock.astype(np.float64) - before)
+                            * sim.chem.elem_mass * layer.elements.cp))
+    layer.after_step()
+    assert layer._cumulative_matter_heat == pytest.approx(expected, abs=1e-7)
+    credited = layer._cumulative_matter_heat
+    layer.before_step()
+    # The same atoms move from minerals to waste. This must not be mistaken
+    # for a new heat-carrying influx, unlike the old positive-stock-delta rule.
+    sim.eco.stock[0, 0] -= 1.0
+    sim.eco.waste_cid[0, 0] = 0
+    sim.eco.waste_qty[0, 0] = 1.0
+    layer.after_step()
+    assert layer._cumulative_matter_heat == pytest.approx(credited, abs=1e-5)
+
+
 def test_physics_layer_initialization():
     """Verify PhysicsLayer owns ThermalField, Body, physiology, and element table."""
     cfg = WorldConfig(

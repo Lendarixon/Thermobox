@@ -21,8 +21,8 @@ from thermobox.contracts import (
 
 # Documented physiological parameter ranges (lo, hi):
 # - enzyme_eff: [0.5, 2.0] - catalytic efficiency of metabolic enzymes
-# - T_opt: [0.6, 1.8] - optimal operating temperature in reduced units (thermo K_B=1.0)
-# - T_width: [0.1, 0.6] - thermal niche tolerance width
+# - T_opt: [0.8, 1.2] - optimal temperature, about the ambient reduced scale T=1
+# - T_width: [0.2, 0.6] - Gaussian performance width, NOT a lethal threshold
 # - repair_eff: [0.1, 0.9] - efficiency of structural/damage repair mechanisms
 # - assim_eff: [0.3, 0.95] - assimilation efficiency of ingested matter/fuel
 # - surface_k: [0.5, 2.0] - surface heat exchange coefficient with environment
@@ -64,8 +64,8 @@ def physiology(genome: np.ndarray) -> dict[str, np.ndarray]:
     dict[str, np.ndarray]
         Dictionary mapping parameter names to float32 arrays of shape [N]:
         - enzyme_eff: from G_ASSIM / G_METAB mix in [0.5, 2.0].
-        - T_opt: from G_TOXRES / G_LONGEV mix in [0.6, 1.8].
-        - T_width: from G_TOXRES / G_LONGEV mix in [0.1, 0.6].
+        - T_opt: from G_TOXRES / G_LONGEV mix in [0.8, 1.2].
+        - T_width: from G_TOXRES / G_LONGEV mix in [0.2, 0.6].
         - repair_eff: from G_LONGEV in [0.1, 0.9].
         - assim_eff: from G_ASSIM in [0.3, 0.95].
         - surface_k: from G_SPEED / G_PERCEPT mix in [0.5, 2.0].

@@ -10,6 +10,30 @@ Verifies CONTRACT and Card A requirements:
 - local stubs for el and phys (isolated from sibling cards)
 """
 import numpy as np
+
+
+def test_fuel_coverage_does_not_also_burn_structural_mass():
+    from thermobox.physics.elements import generate_elements
+    el = generate_elements(8, 1)
+    body = init_body(1, 8)
+    new_body(body, 0, el, 100.0, np.ones(8), fuel0=100.0)
+    before = body.body_el.copy()
+    result = metabolize(body, 0, el=el, heat_exchange_k=0.0)
+    np.testing.assert_array_equal(body.body_el, before)
+    assert np.sum(result.waste_el) == 0
+    assert body.fuel[0] < 100
+
+
+def test_unfueled_mineral_structure_deteriorates_without_creating_exergy():
+    from thermobox.physics.elements import generate_elements
+    el = generate_elements(8, 1)
+    body = init_body(1, 8)
+    new_body(body, 0, el, 100.0, np.ones(8), fuel0=0.0)
+    before = body.body_el.copy()
+    result = metabolize(body, 0, el=el, heat_exchange_k=0.0, structural_energy_per_mass=0.0)
+    assert result.starved_mask and body.integrity[0] < 1
+    assert result.heat == result.catabolic_energy == result.useful_work == 0
+    np.testing.assert_allclose(body.body_el[0] + result.waste_el, before[0], atol=2e-6)
 import pytest
 
 from thermobox.physics.body import (

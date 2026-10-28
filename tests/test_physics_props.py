@@ -9,6 +9,20 @@ zero for substance equal to body structure, no use of random numbers.
 from __future__ import annotations
 
 import numpy as np
+
+
+def test_batch_toxicity_matches_scalar_including_native_and_empty_bodies():
+    from thermobox.physics.props import toxicity_against, toxicity_against_batch
+    from thermobox.physics.elements import generate_elements
+    el = generate_elements(8, 7)
+    rng = np.random.default_rng(2)
+    comp = rng.random((20, 8))
+    comp[0] = 0
+    comp[1] = 0
+    comp[1, 2] = 1
+    for atoms, bonds in (((2,), ()), ((1, 4, 1), ((0, 1, 1), (1, 2, 1)))):
+        expected = [toxicity_against(c, atoms, bonds, el) for c in comp]
+        np.testing.assert_allclose(toxicity_against_batch(comp, atoms, bonds, el), expected, atol=1e-12)
 import pytest
 
 from thermobox.contracts import (

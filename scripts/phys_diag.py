@@ -1,149 +1,101 @@
-"""Physics Layer Diagnostics (scripts/phys_diag.py).
+"""Reproducible physics/baseline diagnostics; JSON lines at t0 and every 250 ticks.
 
-Tracks per-250-tick:
-- T field stats (mean, min, max, std)
-- T_opt distribution of agents vs ambient T
-- Causes of death
-- Fuel/energy mean
-- Body mass
-- Heat budget & ledger conservation
+Run from the project root: python scripts/phys_diag.py --ticks 1500 --seed 1.
+Use --baseline for the unchanged simulation energy-flow comparison.
 """
-from __future__ import annotations
-
 import argparse
-import sys
+from collections import Counter
+import json
 from pathlib import Path
+import sys
+
 import numpy as np
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from thermobox.contracts import WorldConfig
 from thermobox.sim import Sim
 
 
-def run_diagnostics(ticks: int = 1000, n_agents: int = 1000, seed: int = 1, interval: int = 250):
-    cfg = WorldConfig(
-        seed=seed,
-        n_agents=n_agents,
-        max_agents=max(2000, n_agents * 2),
-        physics=True,
-    )
-    sim = Sim(cfg)
-    phys_layer = None
-    for layer in getattr(sim, "layers", []):
-        if getattr(layer, "name", "") == "physics":
-            phys_layer = layer
-            break
+def stats(values):
+    a = np.asarray(values, dtype=np.float64)
+    if not a.size:
+        return {}
+    return dict(zip(("min", "p10", "median", "p90", "max"),
+                    map(float, np.percentile(a, [0, 10, 50, 90, 100]))), mean=float(a.mean()), std=float(a.std()))
 
-    print(f"=== PhysDiag: seed={seed}, agents={n_agents}, ticks={ticks}, interval={interval} ===")
 
-    def print_stats(tick: int):
-        alive_idx = np.flatnonzero(sim.a["alive"])
-        n_alive = len(alive_idx)
-        tf = phys_layer.thermal_field if phys_layer else None
-        
-        # 1. T field stats
-        if tf is not None:
-            t_mean = float(np.mean(tf.T))
-            t_std = float(np.std(tf.T))
-            t_min = float(np.min(tf.T))
-            t_max = float(np.max(tf.T))
-            t_field_str = f"T_field: mean={t_mean:.3f} std={t_std:.3f} [{t_min:.3f}, {t_max:.3f}]"
-        else:
-            t_field_str = "T_field: N/A"
+def snapshot(sim):
+    rows = np.flatnonzero(sim.a["alive"])
+    result = dict(tick=sim.tick, alive=len(rows), births=sim.births, deaths=sim.deaths,
+                  energy=stats(sim.a["energy"][rows]), ledger=sim.ledger(),
+                  food_exergy=sim._chemical_energy(),
+                  food_consumed_units=sum(getattr(sim, "_consumed_by_good", {}).values()))
+    layer = next((l for l in sim.layers if l.name == "physics"), None)
+    if layer is not None:
+        field = layer.thermal_field
+        cells = sim.a["y"][rows].astype(int) * sim.cfg.width + sim.a["x"][rows]
+        result.update(T=stats(field.T), T_ambient=stats(field.T.ravel()[cells]),
+                      T_body=stats(layer.T_body[rows]),
+                      T_opt=stats(layer.physio["T_opt"][rows]),
+                      T_width=stats(layer.physio["T_width"][rows]),
+                      thermal_distance=stats((layer.T_body[rows] - layer.physio["T_opt"][rows])
+                                             / layer.physio["T_width"][rows]),
+                      fuel=stats(layer.fuel[rows]), body_mass=stats(layer.body_el[rows].sum(axis=1)),
+                      damage=stats(layer.damage[rows]), integrity=stats(layer.integrity[rows]),
+                      causes=dict(Counter(layer.deaths_causes_total)),
+                      other_deaths=sim.deaths - len(layer.deaths_causes_total),
+                      toxic_dose=stats(getattr(layer, '_last_toxic_load', [])),
+                      heat_budget={k.removeprefix("_cumulative_"): v for k, v in vars(layer).items()
+                                   if k.startswith("_cumulative_")},
+                      dissipated_heat=getattr(layer, 'heat_flows', {}),
+                      heat_cells=float(np.sum(field.T * field.heat_capacity)),
+                      heat_capacity=stats(field.heat_capacity), physics_metrics=layer.metrics())
+    return result
 
-        # 2. T_opt distribution of agents vs ambient T
-        if phys_layer is not None and n_alive > 0:
-            t_opt = phys_layer.physio["T_opt"][alive_idx]
-            t_opt_mean = float(np.mean(t_opt))
-            t_opt_std = float(np.std(t_opt))
-            t_opt_min = float(np.min(t_opt))
-            t_opt_max = float(np.max(t_opt))
 
-            agent_cells = [phys_layer._cell(i) for i in alive_idx]
-            agent_amb_T = [tf.T_at(c) for c in agent_cells]
-            amb_mean = float(np.mean(agent_amb_T))
-            amb_std = float(np.std(agent_amb_T))
-
-            tb = phys_layer.body.T_body[alive_idx]
-            tb_mean = float(np.mean(tb))
-            tb_std = float(np.std(tb))
-
-            t_opt_str = (f"T_opt: {t_opt_mean:.3f}+/-{t_opt_std:.3f} [{t_opt_min:.3f}, {t_opt_max:.3f}] | "
-                         f"T_amb: {amb_mean:.3f}+/-{amb_std:.3f} | T_body: {tb_mean:.3f}+/-{tb_std:.3f}")
-        else:
-            t_opt_str = "T_opt: N/A (no living agents)"
-
-        # 3. Causes of death
-        if phys_layer is not None:
-            causes = phys_layer.deaths_causes_total
-            total_d = len(causes)
-            if total_d > 0:
-                from collections import Counter
-                c_counts = Counter(causes)
-                causes_str = "Deaths: " + ", ".join(f"{k}={v} ({100.0*v/total_d:.1f}%)" for k, v in c_counts.most_common())
-            else:
-                causes_str = "Deaths: none"
-        else:
-            causes_str = f"Deaths: {sim.deaths}"
-
-        # 4. Fuel/energy mean
-        if n_alive > 0:
-            fuel_mean = float(np.mean(phys_layer.body.fuel[alive_idx])) if phys_layer else float(np.mean(sim.a["energy"][alive_idx]))
-            energy_mean = float(np.mean(sim.a["energy"][alive_idx]))
-            fuel_str = f"Fuel/Energy: fuel_mean={fuel_mean:.2f}, sim_energy_mean={energy_mean:.2f}"
-        else:
-            fuel_str = "Fuel/Energy: N/A"
-
-        # 5. Body mass
-        if phys_layer is not None and n_alive > 0:
-            from thermobox.physics.body import body_mass
-            bm = body_mass(phys_layer.body, alive_idx)
-            bm_mean = float(np.mean(bm))
-            bm_std = float(np.std(bm))
-            bm_min = float(np.min(bm))
-            bm_max = float(np.max(bm))
-            integ_mean = float(np.mean(phys_layer.body.integrity[alive_idx]))
-            dam_mean = float(np.mean(phys_layer.body.damage[alive_idx]))
-            mass_str = f"BodyMass: {bm_mean:.2f}+/-{bm_std:.2f} [{bm_min:.2f}, {bm_max:.2f}] | integ={integ_mean:.3f} dam={dam_mean:.3f}"
-        else:
-            mass_str = "BodyMass: N/A"
-
-        # 6. Heat budget & ledger
-        ledger = sim.ledger()
-        m_drift = ledger["mass_drift"]
-        m_drift_abs = ledger["mass_drift_absolute"]
-        e_err = ledger["energy_balance_err"]
-        if phys_layer is not None:
-            m = phys_layer.metrics()
-            q_res = m.get("phys_heat_budget_residual", 0.0)
-            budget_str = (f"Budget: heat_res={q_res:.2f} | ledger_e_err={e_err:.2f} | "
-                          f"m_drift={m_drift:.4e} (abs={m_drift_abs:.2f})")
-        else:
-            budget_str = f"Budget: ledger_e_err={e_err:.2f} | m_drift={m_drift:.4e}"
-
-        print(f"\n[Tick {tick:4d}] Alive: {n_alive:4d} | Births: {sim.births:4d} | Deaths: {sim.deaths:4d}")
-        print(f"  {t_field_str}")
-        print(f"  {t_opt_str}")
-        print(f"  {causes_str}")
-        print(f"  {fuel_str}")
-        print(f"  {mass_str}")
-        print(f"  {budget_str}")
-
-    print_stats(0)
-    for t in range(1, ticks + 1):
+def run_diagnostics(ticks=1500, n_agents=1000, seed=1, interval=250, baseline=False):
+    sim = Sim(WorldConfig(seed=seed, n_agents=n_agents,
+                          max_agents=max(2000, 2 * n_agents), physics=not baseline))
+    print(json.dumps(snapshot(sim)), flush=True)
+    for _ in range(ticks):
         sim.step()
-        if t % interval == 0 or t == ticks:
-            print_stats(t)
+        if sim.tick % interval == 0 or sim.tick == ticks:
+            print(json.dumps(snapshot(sim)), flush=True)
+    return sim
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ticks", type=int, default=1500)
+    parser.add_argument("--agents", type=int, default=1000)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--every", "--interval", type=int, default=250)
+    parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--out", type=Path, help="Run headless.main with diagnostic observations and its normal CSV/report outputs")
+    args = parser.parse_args()
+    if args.ticks < 0 or args.agents < 0 or args.every < 1:
+        parser.error('ticks/agents must be nonnegative and interval positive')
+    if args.out is None:
+        run_diagnostics(args.ticks, args.agents, args.seed, args.every, args.baseline)
+    else:
+        import headless
+
+        class DiagnosticSim(Sim):
+            """Read-only observations around the unchanged headless execution."""
+            def __init__(self, cfg):
+                super().__init__(cfg)
+                print(json.dumps(snapshot(self)), flush=True)
+
+            def step(self):
+                super().step()
+                if self.tick % args.every == 0 or self.tick == args.ticks:
+                    print(json.dumps(snapshot(self)), flush=True)
+
+        headless.Sim = DiagnosticSim
+        headless.main(['--ticks', str(args.ticks), '--agents', str(args.agents),
+                       '--seed', str(args.seed), '--flags', '' if args.baseline else 'physics',
+                       '--out', str(args.out), '--progress-every', str(args.every)])
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Physics diagnostics runner")
-    parser.add_argument("--ticks", type=int, default=1000)
-    parser.add_argument("--agents", type=int, default=1000)
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--interval", type=int, default=250)
-    args = parser.parse_args()
-    run_diagnostics(ticks=args.ticks, n_agents=args.agents, seed=args.seed, interval=args.interval)
+    main()
