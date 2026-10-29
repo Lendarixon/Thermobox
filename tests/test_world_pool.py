@@ -325,8 +325,9 @@ def test_learning_only_witnessed_not_expiry():
 
 
 def test_pool_K_independent_of_config():
-    assert "pool" not in WorldConfig.__dataclass_fields__ \
-        and "K" not in WorldConfig.__dataclass_fields__
+    # `pool` is an on/off layer flag since A1 (docs/PLAN_WORKERS.md); K stays a layer argument.
+    assert "K" not in WorldConfig.__dataclass_fields__ \
+        and "pool_K" not in WorldConfig.__dataclass_fields__
     results = {}
     for K in (8, 16):
         sim = small(n_agents=2)

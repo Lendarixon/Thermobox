@@ -62,6 +62,10 @@ class WorldConfig:
     sexes: bool = False              # sexgen/social: sex locus, expression, mate choice, competence profile
     discovery_metrics: bool = False  # discovery.DiscoveryTracker metrics + deception ledger
     physics: bool = False
+    pool: bool = False
+    soil: bool = False
+    planet: bool = False
+    tribes: bool = False
     dtype = np.float32
 
 

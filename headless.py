@@ -15,13 +15,14 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", type=Path, default=Path("reports/run_1"))
     parser.add_argument("--progress-every", type=int, default=100)
-    parser.add_argument("--flags", default="", help="comma list of WorldConfig layer flags: geography,modifiers,matter_effects,info_channels,sexes,discovery_metrics or all")
+    parser.add_argument("--flags", default="", help="comma list of WorldConfig layer flags: geography,modifiers,matter_effects,info_channels,sexes,discovery_metrics,pool,soil,planet,tribes or all")
     args = parser.parse_args(argv)
     if args.ticks < 0 or args.agents < 0 or args.progress_every < 1:
         parser.error("ticks/agents must be nonnegative; progress-every must be positive")
     cfg = WorldConfig(seed=args.seed, n_agents=args.agents, max_agents=max(2000, args.agents * 2))
-    names = ["geography", "modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics", "physics"]
-    for flag in (names if args.flags == "all" else [f for f in args.flags.split(",") if f]):
+    names = ["geography", "modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics", "physics", "pool", "soil", "planet", "tribes"]
+    all_names = ["geography", "modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics", "physics"]
+    for flag in (all_names if args.flags == "all" else [f for f in args.flags.split(",") if f]):
         if flag not in names:
             parser.error("unknown flag " + flag)
         setattr(cfg, flag, True)

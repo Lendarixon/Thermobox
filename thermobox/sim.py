@@ -409,6 +409,10 @@ class Sim:
             ("discovery_metrics", ["world_disc", "thermobox.world_disc", ".world_disc"], "DiscoveryLayer"),
             ("info_channels", ["world_info", "thermobox.world_info", ".world_info"], "InfoLayer"),
             ("physics", ["world_phys", "thermobox.world_phys", ".world_phys"], "PhysicsLayer"),
+            ("pool", ["thermobox.world_pool", "world_pool", ".world_pool"], "PoolLayer"),
+            ("soil", ["thermobox.world_soil", "world_soil", ".world_soil"], "SoilLayer"),
+            ("planet", ["thermobox.world_planet", "world_planet", ".world_planet"], "PlanetLayer"),
+            ("tribes", ["thermobox.world_tribes", "world_tribes", ".world_tribes"], "TribeLayer"),
         ]
         import importlib
         for flag, mod_names, cls_name in specs:
@@ -422,7 +426,11 @@ class Sim:
                             break
                     except Exception:
                         pass
-                if cls is not None:
+                if cls is None:
+                    raise ImportError("unknown/broken layer flag: %s" % flag)
+                if flag == "pool":
+                    self.layers.append(cls(self, K=getattr(self.cfg, "pool_K", 8)))
+                else:
                     self.layers.append(cls(self))
 
     def _trait(self, name: str, base_array, idx):
@@ -466,7 +474,7 @@ class Sim:
 
     def _pool_layer(self):
         for layer in getattr(self, "layers", []):
-            if type(layer).__name__ == "PoolLayer":
+            if getattr(layer, "name", "") == "pool":
                 return layer
         return None
 
