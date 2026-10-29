@@ -1,0 +1,273 @@
+{
+  "ticks": 300,
+  "width": 24,
+  "height": 24,
+  "n_agents": 300,
+  "runs": {
+    "legacy/seed1": {
+      "alive_end": 254,
+      "alive_min": 254,
+      "births": 122,
+      "deaths_total": 168,
+      "deaths_by_cause": {
+        "starve": 166,
+        "violence": 2
+      },
+      "action_shares": {
+        "IDLE": 0.0,
+        "MOVE": 0.297457937088515,
+        "HARVEST": 0.37157095830285297,
+        "REACT": 0.002240307242136064,
+        "OFFER": 0.0058065106071689835,
+        "ACCEPT": 0.004023408924652524,
+        "STORE": 0.002468910021945867,
+        "CONSUME": 0.29645208485735186,
+        "INVEST": 9.1441111923921e-05,
+        "EXPLORE": 0.00644659839063643,
+        "SEIZE": 0.005669348939283102,
+        "IMITATE": 0.0035204828090709584,
+        "REST": 0.0016459400146305778,
+        "MATE": 0.0,
+        "TELL": 0.0026060716898317483
+      },
+      "action_counts": {
+        "IDLE": 0,
+        "MOVE": 6506,
+        "HARVEST": 8127,
+        "REACT": 49,
+        "OFFER": 127,
+        "ACCEPT": 88,
+        "STORE": 54,
+        "CONSUME": 6484,
+        "INVEST": 2,
+        "EXPLORE": 141,
+        "SEIZE": 124,
+        "IMITATE": 77,
+        "REST": 36,
+        "MATE": 0,
+        "TELL": 57
+      }
+    },
+    "legacy/seed2": {
+      "alive_end": 253,
+      "alive_min": 253,
+      "births": 142,
+      "deaths_total": 189,
+      "deaths_by_cause": {
+        "violence": 6,
+        "starve": 183
+      },
+      "action_shares": {
+        "IDLE": 0.0,
+        "MOVE": 0.277109523378855,
+        "HARVEST": 0.39861626119200505,
+        "REACT": 0.0017183684543727955,
+        "OFFER": 0.006376051370172741,
+        "ACCEPT": 0.004974224473184408,
+        "STORE": 0.0026679931265261823,
+        "CONSUME": 0.2864248892104549,
+        "INVEST": 4.522022248349462e-05,
+        "EXPLORE": 0.004295921135931989,
+        "SEIZE": 0.007325676042326128,
+        "IMITATE": 0.004657682915799946,
+        "REST": 0.0014018268969883331,
+        "MATE": 0.0,
+        "TELL": 0.004386361580898978
+      },
+      "action_counts": {
+        "IDLE": 0,
+        "MOVE": 6128,
+        "HARVEST": 8815,
+        "REACT": 38,
+        "OFFER": 141,
+        "ACCEPT": 110,
+        "STORE": 59,
+        "CONSUME": 6334,
+        "INVEST": 1,
+        "EXPLORE": 95,
+        "SEIZE": 162,
+        "IMITATE": 103,
+        "REST": 31,
+        "MATE": 0,
+        "TELL": 97
+      }
+    },
+    "legacy/seed3": {
+      "alive_end": 233,
+      "alive_min": 214,
+      "births": 94,
+      "deaths_total": 161,
+      "deaths_by_cause": {
+        "starve": 159,
+        "violence": 1,
+        "age": 1
+      },
+      "action_shares": {
+        "IDLE": 0.0,
+        "MOVE": 0.2962868248772504,
+        "HARVEST": 0.38328559738134205,
+        "REACT": 0.0008694762684124386,
+        "OFFER": 0.0040405073649754505,
+        "ACCEPT": 0.0031710310965630114,
+        "STORE": 0.0016878068739770867,
+        "CONSUME": 0.2957753682487725,
+        "INVEST": 0.0,
+        "EXPLORE": 0.004603109656301146,
+        "SEIZE": 0.0028641571194762683,
+        "IMITATE": 0.003119885433715221,
+        "REST": 0.0010740589198036006,
+        "MATE": 0.0,
+        "TELL": 0.003222176759410802
+      },
+      "action_counts": {
+        "IDLE": 0,
+        "MOVE": 5793,
+        "HARVEST": 7494,
+        "REACT": 17,
+        "OFFER": 79,
+        "ACCEPT": 62,
+        "STORE": 33,
+        "CONSUME": 5783,
+        "INVEST": 0,
+        "EXPLORE": 90,
+        "SEIZE": 56,
+        "IMITATE": 61,
+        "REST": 21,
+        "MATE": 0,
+        "TELL": 63
+      }
+    },
+    "energy/seed1": {
+      "alive_end": 332,
+      "alive_min": 289,
+      "births": 192,
+      "deaths_total": 160,
+      "deaths_by_cause": {
+        "violence": 16,
+        "starve": 144
+      },
+      "action_shares": {
+        "IDLE": 0.0007669038387797708,
+        "MOVE": 0.32959822760001706,
+        "HARVEST": 0.34992117932768096,
+        "REACT": 0.0,
+        "OFFER": 4.2605768821098374e-05,
+        "ACCEPT": 0.0002130288441054919,
+        "STORE": 0.0008521153764219676,
+        "CONSUME": 0.28848366068765713,
+        "INVEST": 0.0,
+        "EXPLORE": 0.0,
+        "SEIZE": 0.026330365131438795,
+        "IMITATE": 0.0009373269140641642,
+        "REST": 0.0008521153764219676,
+        "MATE": 0.001022538451706361,
+        "TELL": 0.0009799326828852626
+      },
+      "action_counts": {
+        "IDLE": 18,
+        "MOVE": 7736,
+        "HARVEST": 8213,
+        "REACT": 0,
+        "OFFER": 1,
+        "ACCEPT": 5,
+        "STORE": 20,
+        "CONSUME": 6771,
+        "INVEST": 0,
+        "EXPLORE": 0,
+        "SEIZE": 618,
+        "IMITATE": 22,
+        "REST": 20,
+        "MATE": 24,
+        "TELL": 23
+      }
+    },
+    "energy/seed2": {
+      "alive_end": 309,
+      "alive_min": 286,
+      "births": 207,
+      "deaths_total": 198,
+      "deaths_by_cause": {
+        "violence": 29,
+        "starve": 169
+      },
+      "action_shares": {
+        "IDLE": 0.0008739348918505571,
+        "MOVE": 0.35866287961546867,
+        "HARVEST": 0.3403539436311995,
+        "REACT": 0.0,
+        "OFFER": 0.00013109023377758358,
+        "ACCEPT": 0.00017478697837011142,
+        "STORE": 0.0017041730391085864,
+        "CONSUME": 0.2595586628796155,
+        "INVEST": 0.0,
+        "EXPLORE": 0.0,
+        "SEIZE": 0.035132182652392395,
+        "IMITATE": 0.0006991479134804457,
+        "REST": 0.0006554511688879179,
+        "MATE": 0.0013109023377758358,
+        "TELL": 0.0007428446580729736
+      },
+      "action_counts": {
+        "IDLE": 20,
+        "MOVE": 8208,
+        "HARVEST": 7789,
+        "REACT": 0,
+        "OFFER": 3,
+        "ACCEPT": 4,
+        "STORE": 39,
+        "CONSUME": 5940,
+        "INVEST": 0,
+        "EXPLORE": 0,
+        "SEIZE": 804,
+        "IMITATE": 16,
+        "REST": 15,
+        "MATE": 30,
+        "TELL": 17
+      }
+    },
+    "energy/seed3": {
+      "alive_end": 290,
+      "alive_min": 272,
+      "births": 147,
+      "deaths_total": 157,
+      "deaths_by_cause": {
+        "violence": 11,
+        "starve": 146
+      },
+      "action_shares": {
+        "IDLE": 0.0010243516319783956,
+        "MOVE": 0.32718722354146296,
+        "HARVEST": 0.354472226102342,
+        "REACT": 0.0,
+        "OFFER": 0.0001396843134515994,
+        "ACCEPT": 9.312287563439959e-05,
+        "STORE": 0.0008846673185267961,
+        "CONSUME": 0.28923965172044513,
+        "INVEST": 0.0,
+        "EXPLORE": 0.0,
+        "SEIZE": 0.023932579038040695,
+        "IMITATE": 0.0008381058807095963,
+        "REST": 0.0005587372538063976,
+        "MATE": 0.0008381058807095963,
+        "TELL": 0.0007915444428923965
+      },
+      "action_counts": {
+        "IDLE": 22,
+        "MOVE": 7027,
+        "HARVEST": 7613,
+        "REACT": 0,
+        "OFFER": 3,
+        "ACCEPT": 2,
+        "STORE": 19,
+        "CONSUME": 6212,
+        "INVEST": 0,
+        "EXPLORE": 0,
+        "SEIZE": 514,
+        "IMITATE": 18,
+        "REST": 12,
+        "MATE": 18,
+        "TELL": 17
+      }
+    }
+  }
+}

@@ -1,0 +1,360 @@
+"""Energy-based agent decider (task C2).
+
+Value of each action = E_belief[discounted own-energy delta] - true energy cost,
+from the agent's own memory and inventory only. Thompson sampling over the
+posterior (sigma from m_conf) replaces legacy Gumbel noise.
+
+NUMERIC LITERALS USED IN THIS FILE (lead-review rule):
+| literal | class | one-line reason |
+|---|---|---|
+| _SIGMA0 = 1.0 | C | Thompson width (energy units) for a fully-uncertain belief: one basal-metabolism stake |
+| _MEAL_Q = 8.0 | D | mirrors the resolution default intake batch (sim.py consume/harvest qty default 8) |
+| _QTY_FLOOR = 0.01 | D | mirrors the legacy minimum harvest batch (sim.py _choose harvest qty) |
+| _TINY = 1e-9 | D | division-by-zero guard, same role as the legacy 1e-9 floor |
+| _V_FLOOR = -1e9 | D | numerical exclusion marker for infeasible actions (never wins argmax while IDLE=0 exists) |
+| _MOVE_WORK = 0.1 | D | locomotion work coefficient actually charged by resolution (sim.py move 0.1*base_metab) |
+| _INVEST_COST = 2.0 | D | study cost multiplier actually charged by resolution (sim.py invest 2*base_metab) |
+| _EXPLORE_COST = 0.5 | D | exploration surcharge actually charged by resolution (sim.py explore 0.5*base_metab) |
+| _SEIZE_BASE = 0.5 | D | nominal combat base charge mirrored from violence._cost |
+| _SEIZE_PWR = 0.1 | D | nominal combat power charge rate mirrored from violence._cost |
+| _EFF_CAP = 0.95 | D | assimilation ceiling mirrored from consume resolution |
+| _EFF_SLOPE = 0.8 | D | assimilation trait slope mirrored from consume resolution |
+| _EXPL_QTY = 2.0 | D | cargo gate mirrored from the legacy explore feasibility gate |
+| _DEF_ADV = 1.3 | D | defender advantage mirrored from violence.defense |
+| _HOME_BONUS = 0.25 | D | prepared-stance guard bonus mirrored from violence.defense |
+| _PRICE_CONF = 0.55 | D | loot-report memory confidence, same value legacy writes |
+| _VIS_Q = 4, _VIS_NOISE = 0.55/0.2/0.5 | P | same noisy cargo-silhouette sensor legacy uses (visual quantization + lognormal noise) |
+| 255 (via genetics.trait) | P | uint8 genome depth; no literal is written here, trait() owns the mapping |
+| gamma via genetics.trait(G_TIMEPREF) | P | existing genetic time-preference map (range 0.80..0.99); the single discount formula |
+| sigma = _SIGMA0*base*(1-conf) | D | the one documented m_conf mapping, used for every belief action |
+| -1/0/1 K_PLACE kind code | D | memory encoding contract (-1-kind), same as legacy |
+| 4 compass dirs, Manhattan dist | D | von Neumann grid topology, same random-walk fallback as legacy |
+| max(1, dist), (1+x) factors, clip 0/1 | D | structural arithmetic (at least one travel step; neutral elements; probability bounds) |
+
+Deliberately dropped (no replacement literals): hunger scaling, patch-abandonment
+bonus, episode-memory boost, waste-scavenging branch, mineral-opportunism branch,
+explicit risk-aversion penalty (risk enters only via Thompson variance), blind
+harvest without a current-cell memory (zero believed exergy -> infeasible).
+Open actions TELL/IMITATE/MATE are valued at minus their true cost (zero
+marginal cost -> 0, chosen only on Thompson ties); INVEST/EXPLORE at minus
+their charged cost; reproduction still flows through the fertility rule.
+Pool heat/take/put and formation thermodynamics are out of scope (C3 / heat-capacity diag).
+"""
+import time
+
+import numpy as np
+
+from .contracts import (
+    A_ACCEPT, A_CONSUME, A_EXPLORE, A_HARVEST, A_IDLE, A_IMITATE, A_INVEST,
+    A_MATE, A_MOVE, A_OFFER, A_REACT, A_REST, A_SEIZE, A_STORE, A_TELL,
+    G_ASSIM, G_CARRY, G_PERCEPT, G_STRENGTH, G_TIMEPREF,
+    K_PLACE, K_PRICE, K_PROP, K_RECIPE, N_ACTIONS,
+    P_ENERGY_YIELD, P_POWER,
+)
+from . import genetics
+from . import knowledge
+from .knowledge import DEFAULT_DECAY
+from .opportunities import recipe_options
+
+_SIGMA0 = 1.0
+_MEAL_Q = 8.0
+_QTY_FLOOR = 0.01
+_TINY = 1e-9
+_V_FLOOR = -1e9
+_MOVE_WORK = 0.1
+_INVEST_COST = 2.0
+_EXPLORE_COST = 0.5
+_SEIZE_BASE = 0.5
+_SEIZE_PWR = 0.1
+_EFF_CAP = 0.95
+_EFF_SLOPE = 0.8
+_EXPL_QTY = 2.0
+_DEF_ADV = 1.3
+_HOME_BONUS = 0.25
+_PRICE_CONF = 0.55
+_VIS_Q = 4
+_VIS_NOISE = 0.55
+_VIS_VIG = 0.2
+_VIS_CORR = 0.5
+
+
+def _belief_yield(a, idx, kinds, subjects, values, confidence, chem, tick):
+    """L2 prediction blended with the strongest remembered K_PROP (copy of legacy sensing)."""
+    n = len(idx)
+    ids = a["inv_cid"][idx]
+    qty = a["inv_qty"][idx].astype(np.float64)
+    safe = np.maximum(ids, 0)
+    unique = np.unique(safe)
+    feats = np.array([chem._features[int(c)] for c in unique])
+    features = feats[np.searchsorted(unique, safe)]
+    predicted = np.maximum(
+        0, np.einsum("ni,nsi->ns", a["l2_w"][idx, P_ENERGY_YIELD], features)
+        + a["l2_b"][idx, P_ENERGY_YIELD, None])
+    inv_conf = np.zeros(ids.shape)
+    yield_memory = (kinds == K_PROP) & (values[:, :, 0] == P_ENERGY_YIELD)
+    for slot in range(ids.shape[1]):
+        match = yield_memory & (subjects == ids[:, slot, None])
+        weights = np.where(match, confidence, -1)
+        best = weights.argmax(axis=1)
+        rows = np.arange(n)
+        conf = weights[rows, best]
+        weight = np.maximum(0, conf)
+        inv_conf[:, slot] = weight
+        predicted[:, slot] = ((1 - weight) * predicted[:, slot]
+                              + weight * np.maximum(0, values[rows, best, 1]))
+    return ids, qty, predicted, inv_conf
+
+
+def choose(sim, idx):
+    """Drop-in replacement for Sim._choose with identical return structure."""
+    a, cfg = sim.a, sim.cfg
+    idx = np.asarray(idx, dtype=np.intp).reshape(-1)
+    n = len(idx)
+    if not n:
+        return {}
+    started = time.perf_counter()
+    base = float(cfg.base_metab)
+    width = int(cfg.width)
+    n_elem = int(cfg.n_elements)
+    tick = int(sim.tick)
+
+    gamma = np.array([genetics.trait(a["genome"][i], G_TIMEPREF) for i in idx])
+    carry = np.array([genetics.trait(a["genome"][i], G_CARRY) for i in idx])
+    assim = np.array([genetics.trait(a["genome"][i], G_ASSIM) for i in idx])
+    radii = np.array([genetics.trait(a["genome"][i], G_PERCEPT) for i in idx],
+                     dtype=np.float64)
+    eff = np.minimum(_EFF_CAP, _EFF_SLOPE * assim)
+    energy = a["energy"][idx].astype(np.float64)
+
+    kinds = a["m_kind"][idx]
+    subjects = a["m_subj"][idx]
+    values = a["m_val"][idx]
+    confidence = (a["m_conf"][idx]
+                  * np.exp(-DEFAULT_DECAY
+                           * np.maximum(0, tick - a["m_stamp"][idx]).astype(np.float64)))
+
+    ids, qty, predicted, inv_conf = _belief_yield(
+        a, idx, kinds, subjects, values, confidence, sim.chem, tick)
+
+    # Prior for unknown compounds (lead review): the agent's own mean realized
+    # return from K_PROP beliefs, else its live L2 bias (init 1.0 = optimistic).
+    prop = (kinds == K_PROP) & (values[:, :, 0] == P_ENERGY_YIELD)
+    wprop = np.where(prop, confidence, 0.0)
+    sw = wprop.sum(axis=1)
+    prior = np.where(sw > 0,
+                     (wprop * np.maximum(0, values[:, :, 1])).sum(axis=1)
+                     / np.maximum(sw, _TINY),
+                     np.maximum(0, a["l2_b"][idx, P_ENERGY_YIELD].astype(np.float64)))
+
+    # Believed food (edible homodimer) yield from L2 + strongest memory.
+    feat_f = sim.chem._features[int(sim.food_cid)]
+    plant = np.maximum(
+        0, a["l2_w"][idx][:, P_ENERGY_YIELD] @ feat_f
+        + a["l2_b"][idx, P_ENERGY_YIELD].astype(np.float64))
+    fmatch = prop & (subjects == int(sim.food_cid))
+    fw = np.where(fmatch, confidence, -1)
+    fbest = fw.argmax(axis=1)
+    fconf = np.maximum(0, fw[np.arange(n), fbest])
+    plant_yield = ((1 - fconf) * plant
+                   + fconf * np.maximum(0, values[np.arange(n), fbest, 1]))
+
+    cells = a["y"][idx].astype(np.int32) * width + a["x"][idx].astype(np.int32)
+    places = (kinds == K_PLACE) & (values[:, :, 0] < 0)
+    richness = np.maximum(0, values[:, :, 1]).astype(np.float64) * confidence
+    here = places & (subjects == cells[:, None])
+    current = np.max(np.where(here, richness, 0.0), axis=1)
+    current_slot = np.argmax(np.where(here, richness, -1.0), axis=1)
+    has_here = here.any(axis=1)
+    cur_conf = np.where(has_here, confidence[np.arange(n), current_slot], 0.0)
+    harvest_kind = np.clip(
+        -1 - values[np.arange(n), current_slot, 0], 0, 1).astype(int)
+    px = subjects % width
+    py = subjects // width
+    dist = (np.abs(px - a["x"][idx, None].astype(np.int32))
+            + np.abs(py - a["y"][idx, None].astype(np.int32))).astype(np.float64)
+    future = np.where(places & (dist > 0) & (dist <= radii[:, None]),
+                      richness * gamma[:, None] ** np.maximum(1.0, dist), -1.0)
+    destination = future.argmax(axis=1)
+    best_place = subjects[np.arange(n), destination]
+    best_rich = np.maximum(0.0, future[np.arange(n), destination])
+    has_dest = best_rich > 0
+    dest_conf = np.where(has_dest, confidence[np.arange(n), destination], 0.0)
+    room = np.maximum(0.0, carry - qty.sum(axis=1))
+
+    mu = np.full((n, N_ACTIONS), _V_FLOOR)
+    sigma = np.zeros((n, N_ACTIONS))
+    conf_of = np.zeros((n, N_ACTIONS))
+
+    # Zero-marginal-cost actions: 0 with full Thompson width (ties only).
+    for act in (A_IDLE, A_REST, A_STORE, A_TELL, A_IMITATE, A_MATE):
+        mu[:, act] = 0.0
+        sigma[:, act] = _SIGMA0 * base
+
+    # CONSUME: discounted one-step exergy of a meal batch minus no direct cost.
+    edible = (ids >= n_elem) & (qty > 0)
+    food_slot = (predicted * np.minimum(qty, _MEAL_Q)
+                 * (ids >= n_elem)).argmax(axis=1)
+    feas_cons = edible.any(axis=1)
+    meal = np.minimum(qty[np.arange(n), food_slot], _MEAL_Q)
+    mu[:, A_CONSUME] = np.where(
+        feas_cons,
+        meal * predicted[np.arange(n), food_slot] * eff, _V_FLOOR)
+    conf_of[:, A_CONSUME] = np.where(
+        feas_cons, inv_conf[np.arange(n), food_slot], 0.0)
+
+    # HARVEST: discounted continuation value of remembered biomass on this cell.
+    est = np.where(has_here,
+                   np.maximum(0.0, values[np.arange(n), current_slot, 1]), 0.0)
+    feas_harv = has_here & (room > 0)
+    mu[:, A_HARVEST] = np.where(
+        feas_harv,
+        gamma * np.minimum(np.minimum(est, room), _MEAL_Q) * plant_yield * eff,
+        _V_FLOOR)
+    conf_of[:, A_HARVEST] = np.where(feas_harv, cur_conf, 0.0)
+
+    # MOVE: discounted dest patch value minus current patch value minus work.
+    dest_d = np.where(
+        has_dest,
+        (np.abs(best_place % width - a["x"][idx].astype(np.int32))
+         + np.abs(best_place // width - a["y"][idx].astype(np.int32))).astype(np.float64),
+        0.0)
+    v_dest = (gamma * np.minimum(np.minimum(best_rich, room), _MEAL_Q)
+              * plant_yield * eff)
+    v_curr = (gamma * np.minimum(np.minimum(current, room), _MEAL_Q)
+              * plant_yield * eff)
+    mu[:, A_MOVE] = (gamma ** dest_d) * v_dest - v_curr - _MOVE_WORK * base
+    conf_of[:, A_MOVE] = dest_conf
+
+    # REACT: discounted net from remembered feasible recipes (cost inside net).
+    from . import inventory as inv
+    recipe_choices = {}
+    for row in np.flatnonzero((kinds == K_RECIPE).any(axis=1)):
+        i = int(idx[row])
+        cargo = inv.contents(a, i)
+        _, _, feasible = recipe_options(a, i, sim.chem, sim.reactions, tick, cargo)
+        if feasible:
+            recipe_choices[row] = max(feasible, key=lambda item: item[1])
+    feas_react = np.zeros(n, dtype=bool)
+    for row, (_, net) in recipe_choices.items():
+        feas_react[row] = True
+        mu[row, A_REACT] = gamma[row] * net
+    # conf stays 0 -> full width (recipe uncertainty unresolved by one mapping).
+
+    # OFFER/ACCEPT: no believed surplus model -> 0 when anything is held.
+    feas_trade = qty.sum(axis=1) > 0
+    mu[:, A_OFFER] = np.where(feas_trade, 0.0, _V_FLOOR)
+    mu[:, A_ACCEPT] = np.where(feas_trade, 0.0, _V_FLOOR)
+    sigma[:, A_OFFER] = np.where(feas_trade, _SIGMA0 * base, 0.0)
+    sigma[:, A_ACCEPT] = np.where(feas_trade, _SIGMA0 * base, 0.0)
+
+    # Open paid actions at minus their true charged cost (deterministic).
+    feas_invest = feas_cons & (energy >= _INVEST_COST * base)
+    mu[:, A_INVEST] = np.where(feas_invest, -_INVEST_COST * base, _V_FLOOR)
+    feas_expl = (qty.sum(axis=1) >= _EXPL_QTY) & (energy >= _EXPLORE_COST * base)
+    mu[:, A_EXPLORE] = np.where(feas_expl, -_EXPLORE_COST * base, _V_FLOOR)
+
+    # SEIZE: same cell-mate sensing as legacy, L2-based power, Bradley-Terry win
+    # odds, loot from silhouette times own believed unit value, sunk nominal cost.
+    victims = np.full(n, -1, dtype=np.int32)
+    silhouettes = np.zeros(n)
+    owe_write = {}
+    present = np.flatnonzero(a["alive"])
+    if present.size:
+        locations = a["y"][present].astype(np.int32) * width + a["x"][present].astype(np.int32)
+        order = np.argsort(locations, kind="stable")
+        members = present[order]
+        counts = np.bincount(locations, minlength=int(sim.eco.n_cells))
+        offsets = np.r_[0, np.cumsum(counts)]
+        ranks = np.empty(len(a["alive"]), dtype=int)
+        ranks[members] = np.arange(len(members))
+        available = counts[cells] - 1
+        rows = np.flatnonzero(available > 0)
+        if rows.size:
+            picks = (offsets[cells[rows]]
+                     + (sim.rng.random(len(rows)) * available[rows]).astype(int))
+            picks += picks >= ranks[idx[rows]]
+            jj = members[picks]
+            same = a["id"][jj] != a["id"][idx[rows]]
+            rows, jj = rows[same], jj[same]
+            victims[rows] = jj
+            own_value = np.maximum(prior[rows],
+                                   np.max(predicted[rows], axis=1))
+            sil = (_VIS_Q * np.ceil(a["inv_qty"][jj].sum(axis=1) / _VIS_Q))
+            vis_sd = _VIS_NOISE - _VIS_VIG * genetics.vigilance(a["genome"][idx[rows]])
+            silhouettes[rows] = sil * sim.rng.lognormal(
+                -_VIS_CORR * vis_sd ** 2, vis_sd)
+            loot_hat = (np.minimum(room[rows], silhouettes[rows]) * own_value)
+            strength = np.array([genetics.trait(a["genome"][int(i)], G_STRENGTH)
+                                 for i in idx[rows]])
+            power_est = np.maximum(
+                0, np.einsum("ni,nsi->ns",
+                             a["l2_w"][idx[rows]][:, P_POWER, :],
+                             _belief_features(sim, ids[rows]))
+                + a["l2_b"][idx[rows]][:, P_POWER, None])
+            power = strength * (1 + np.max(
+                power_est * (qty[rows] > 0), axis=1))
+            vstrength = np.array([genetics.trait(a["genome"][int(j)], G_STRENGTH)
+                                  for j in jj])
+            home = (a["last_action"][jj] == A_STORE).astype(np.float64)
+            guard = _DEF_ADV * (vstrength + _HOME_BONUS * home)
+            prob = power / np.maximum(power + guard, _TINY)
+            nom = _SEIZE_BASE * base + _SEIZE_PWR * power
+            feas_seize = room[rows] > 0
+            mu[rows, A_SEIZE] = np.where(
+                feas_seize,
+                prob * gamma[rows] * eff[rows] * loot_hat - nom, _V_FLOOR)
+            for k, (r, j, lv) in enumerate(zip(rows.tolist(), jj.tolist(),
+                                               (prob * loot_hat).tolist())):
+                if bool(feas_seize[k]):
+                    owe_write[int(r)] = (int(j), float(lv))
+    # sigma for belief actions from the single m_conf mapping.
+    for act in (A_CONSUME, A_HARVEST, A_MOVE, A_REACT, A_SEIZE):
+        sigma[:, act] = np.where(mu[:, act] > _V_FLOOR / 2,
+                                 _SIGMA0 * base * (1 - conf_of[:, act]), 0.0)
+
+    # Thompson sampling with the sim RNG (replaces legacy Gumbel noise).
+    samples = sim.rng.normal(mu, np.maximum(sigma, 0.0))
+    samples = np.where(mu <= _V_FLOOR / 2, _V_FLOOR, samples)
+    acts = np.argmax(samples, axis=1)
+
+    actions = {}
+    for row, i in enumerate(idx):
+        act = int(acts[row])
+        d = dict(act=act)
+        if act == A_MOVE:
+            target = int(best_place[row])
+            dx = int(np.sign(target % width - int(a["x"][i])))
+            dy = int(np.sign(target // width - int(a["y"][i])))
+            if best_rich[row] <= current[row] or not (dx or dy):
+                dx, dy = ((1, 0), (-1, 0), (0, 1), (0, -1))[int(sim.rng.integers(4))]
+            elif dx and dy:
+                dy = 0
+            d["dir"] = (dx, dy)
+        elif act == A_CONSUME:
+            d.update(cid=int(ids[row, food_slot[row]]),
+                     qty=min(_MEAL_Q, float(qty[row, food_slot[row]])))
+        elif act == A_REACT and row in recipe_choices:
+            d["reaction"] = recipe_choices[row][0]
+        elif act == A_INVEST:
+            d["cid"] = int(ids[row, food_slot[row]])
+        elif act == A_HARVEST:
+            d["target"] = ("bio", int(harvest_kind[row]))
+            d["qty"] = max(_QTY_FLOOR, min(_MEAL_Q, est[row]))
+        elif act == A_SEIZE and row in owe_write:
+            j, lv = owe_write[row]
+            d["target_id"] = int(a["id"][j])
+            knowledge.mem_write(a, int(i), K_PRICE, d["target_id"],
+                                (lv, 0, 0), _PRICE_CONF, tick,
+                                src=int(a["id"][i]))
+        actions[int(i)] = d
+    sim.decisions_total += n
+    sim.decision_seconds += time.perf_counter() - started
+    return actions
+
+
+def _belief_features(sim, ids_batch):
+    """Structural feature rows for the ids in one batch (same table legacy reads)."""
+    safe = np.maximum(ids_batch, 0)
+    uniq = np.unique(safe)
+    table = np.array([sim.chem._features[int(c)] for c in uniq])
+    return table[np.searchsorted(uniq, safe)]
