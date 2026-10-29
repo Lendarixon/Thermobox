@@ -32,7 +32,10 @@ class Chem(ChemAPI):
     FOLD_USES = 8
     FOLD_STABILITY = 0.6
 
-    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy", barrier: str = "legacy", canonical: str = "legacy"):
+    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy", barrier: str = "legacy", canonical: str = "legacy", elements: str = "random"):
+        if elements not in ("random", "real"):
+            raise ValueError("elements must be random or real")
+        self.elements_mode = elements
         if thermodynamics not in ("legacy", "formation"):
             raise ValueError("thermodynamics must be legacy or formation")
         if barrier not in ("legacy", "bonds"):
@@ -53,8 +56,39 @@ class Chem(ChemAPI):
         self.physics = bool(physics)
         self._temperature = 1.0
         rng = np.random.default_rng(seed)
-        if self.physics:
+        if elements == "real":
+            if physics:
+                raise ValueError("real elements requires physics=False")
+            if int(n_elements) != 9:
+                raise ValueError("real elements requires n_elements == 9")
+            import json as _json
+            from pathlib import Path as _Path
+            _data = _json.loads((_Path(__file__).resolve().parent / "data" / "real_elements.json").read_text(encoding="utf-8"))
+            self._real_RT = float(_data["RT_kJ_per_mol"])
+            _tab = _data["elements"]
+            _bonds = _data["bonds_kJ_per_mol"]
+            _bmap = {}
+            for _k, _v in _bonds.items():
+                _pair, _ord = _k.rsplit(" ", 1)
+                _sa, _sb = _pair.split("-")
+                _bmap[(tuple(sorted((_sa, _sb))), int(_ord))] = float(_v)
+            self._real_bonds = _bmap
+            _perm = np.random.default_rng(seed).permutation(int(n_elements))
+            self.element_symbols = [str(_tab[int(j)]["symbol"]) for j in _perm]
+            self.elements = None
+            self.elem_mass = np.array([float(_tab[int(j)]["mass"]) for j in _perm], dtype=np.float32)
+            self.elem_valence = np.array([int(_tab[int(j)]["valence"]) for j in _perm], dtype=np.int8)
+            self.elem_eneg = np.array([float(_tab[int(j)]["eneg"]) for j in _perm], dtype=np.float32)
+            self.elem_rarity = rng.uniform(0.05, 1.0, int(n_elements)).astype(np.float32)
+            self.prop_params = {
+                "W1": rng.normal(0, 0.6, (8, 16)).astype(np.float32),
+                "b1": np.zeros(16, dtype=np.float32),
+                "W2": rng.normal(0, 0.5, (16, PROP_DIM)).astype(np.float32),
+                "b2": np.zeros(PROP_DIM, dtype=np.float32),
+            }
+        elif self.physics:
             from .physics.elements import generate_elements
+            self.element_symbols = None
             self.elements = generate_elements(self.n_elements, seed)
             (self.elem_mass, self.elem_valence, self.elem_eneg, self.elem_rarity) = (
                 self.elements.as_chem_arrays()
@@ -67,6 +101,7 @@ class Chem(ChemAPI):
             }
         else:
             self.elements = None
+            self.element_symbols = None
             self.elem_mass = rng.integers(1, 31, n_elements).astype(np.float32)
             self.elem_valence = rng.integers(1, 5, n_elements).astype(np.int8)
             self.elem_eneg = rng.uniform(0.5, 4.0, n_elements).astype(np.float32)
@@ -86,6 +121,15 @@ class Chem(ChemAPI):
         self._folded = {}
         for e in range(n_elements):
             self.intern((e,), ())
+
+    def _real_bond_e(self, a, b, order):
+        sa = self.element_symbols[int(a)]
+        sb = self.element_symbols[int(b)]
+        key = (tuple(sorted((sa, sb))), int(order))
+        v = self._real_bonds.get(key)
+        if v is None:
+            raise ValueError("bond absent from real table")
+        return float(v) / float(self._real_RT)
 
     @property
     def temperature(self) -> float:
@@ -126,6 +170,10 @@ class Chem(ChemAPI):
             adj[i, j] = adj[j, i] = order
         if np.any(adj.sum(axis=1) > self.elem_valence[list(atoms)]):
             raise ValueError("valence exceeded")
+        if getattr(self, "elements_mode", "random") == "real":
+            for bond in bonds:
+                i, j, order = map(int, bond)
+                self._real_bond_e(atoms[i], atoms[j], order)
         if len(self._components(adj)) != 1:
             raise ValueError("compound must be connected")
         return atoms, adj
@@ -258,6 +306,8 @@ class Chem(ChemAPI):
         if getattr(self, "physics", False):
             from .physics.props import bond_energy
             return float(-bond_energy(self.elements, atoms, bonds))
+        if getattr(self, "elements_mode", "random") == "real":
+            return float(-sum(self._real_bond_e(a, b, order) for i, j, order in bonds for a, b in [(atoms[i], atoms[j])]))
         energy = 0.0
         for i, j, order in bonds:
             a, b = atoms[i], atoms[j]
@@ -396,6 +446,8 @@ class Chem(ChemAPI):
 
     def _bond_e_type(self, typ):
         a, b, order = int(typ[0]), int(typ[1]), int(typ[2])
+        if getattr(self, "elements_mode", "random") == "real":
+            return float(self._real_bond_e(a, b, order))
         if getattr(self, "physics", False):
             si = float(self.elements.bond_scale[a])
             sj = float(self.elements.bond_scale[b])

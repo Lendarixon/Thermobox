@@ -298,12 +298,18 @@ class Sim:
         self.chem = Chem(cfg.seed, cfg.n_elements, max_atoms=None, physics=bool(getattr(cfg, 'physics', False)),
                          thermodynamics=thermodynamics,
                          barrier=str(getattr(cfg, "chem_barrier", "legacy")),
-                         canonical=str(getattr(cfg, "chem_canonical", "legacy")))
+                         canonical=str(getattr(cfg, "chem_canonical", "legacy")),
+                         elements=str(getattr(cfg, "chem_elements", "random")))
         self.eco = Ecology(cfg, self.chem, self.rng, thermodynamics=thermodynamics)
         # The ecology's abundance-selected dimer can have ZERO exergy (seed 1).
         # Select edible homodimers and keep its two-atom nutrient stoichiometry.
-        foods = [self.chem.intern((e, e), ((0, 1, order),)) for e in range(cfg.n_elements)
-                 for order in range(1, min(3, int(self.chem.elem_valence[e])) + 1)]
+        foods = []
+        for e in range(cfg.n_elements):
+            for order in range(1, min(3, int(self.chem.elem_valence[e])) + 1):
+                try:
+                    foods.append(self.chem.intern((e, e), ((0, 1, order),)))
+                except ValueError:
+                    continue  # real elements: (pair, order) absent from the table
         if thermodynamics == "formation":
             # Select ox exactly as PoolLayer._seed_planet does, before food
             # selection, and expose it to Chem for contextual yield.

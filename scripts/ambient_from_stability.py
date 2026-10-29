@@ -22,8 +22,12 @@ from thermobox.sim import Sim  # noqa: E402
 from thermobox.world_pool import enable_pool  # noqa: E402
 
 
-def planet_routes(seed):
-    cfg = WorldConfig(seed=seed, width=8, height=8, n_agents=0, max_agents=12)
+def planet_routes(seed, elements="random"):
+    if elements == "real":
+        cfg = WorldConfig(seed=seed, width=8, height=8, n_agents=0, max_agents=12,
+                          n_elements=9, chem_elements="real")
+    else:
+        cfg = WorldConfig(seed=seed, width=8, height=8, n_agents=0, max_agents=12)
     sim = Sim(cfg, thermodynamics="formation")
     sim.chem.barrier = "bonds"
     pool = enable_pool(sim, heat_capacity="composition", kinetics="unified")
@@ -66,10 +70,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", default="1,2,3")
     ap.add_argument("--out", default="reports/ambient_T.json")
+    ap.add_argument("--elements", default="random", choices=["random", "real"])
     a = ap.parse_args()
     res = []
     for s in [int(x) for x in a.seeds.split(",")]:
-        sim, present, barriers, L = planet_routes(s)
+        sim, present, barriers, L = planet_routes(s, elements=a.elements)
         allea = np.array([e for v in barriers.values() for e in v]) if any(barriers.values()) else np.zeros(1)
         mins = np.array([min(v) for v in barriers.values() if v])
         T = derive(barriers, L)
