@@ -1,0 +1,8 @@
+Task T1 (time box 25 minutes): diagnose why barter almost never happens. Diagnosis only, no fixes, no core edits.
+
+Facts: reports/w1_null_and_signals.md (0-6 completed trades per 1000 ticks, 300 agents, seeds 1-3, legacy decider); reports/decider_energy/compare_T300.md (legacy decider chooses OFFER 0.4-0.6% and ACCEPT 0.3-0.5% of decisions; the energy decider 0.0%).
+Read: thermobox/market.py (how offers are posted, matched, accepted, cancelled; what an offer must satisfy), thermobox/sim.py (A_OFFER/A_ACCEPT utilities in `_choose` ~839-844 and their resolution; grep A_OFFER, A_ACCEPT, market.), thermobox/decide_energy.py (how OFFER/ACCEPT are valued), the trade audit in thermobox/metrics.py (ExchangeAudit.trade).
+Create ONLY: scripts/trade_funnel.py, reports/t1_trade_funnel.md, reports/t1/ (json).
+
+scripts/trade_funnel.py --seeds 1,2,3 --ticks 400 --n 300 --decider legacy|energy: count the funnel per tick window: agents choosing OFFER, offers actually posted, offers visible to another agent in the same cell, ACCEPT chosen, accept attempts that find a matching offer, completed trades, and every rejection reason in the market code (wrap functions inside your script only; count each `return`/failure branch by name). Also measure: agents per occupied cell, how often two agents with different goods share a cell, inventory diversity per agent. Run both deciders, seeds 1-3, in parallel processes. Report the funnel table and the 1-3 bottlenecks with numbers and file:line of the code that causes each. Label anything not shown by the numbers HYPOTHESIS.
+Python: venv python, PYTHONPATH=repo root, PYTHONIOENCODING=utf-8, NUMBA_CACHE_DIR=.numba_cache_T1. No git commands. Answer in at most 8 lines.
