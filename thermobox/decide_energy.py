@@ -29,6 +29,7 @@ NUMERIC LITERALS USED IN THIS FILE (lead-review rule):
 | sigma = _SIGMA0*base*(1-conf) | D | the one documented m_conf mapping, used for every belief action |
 | -1/0/1 K_PLACE kind code | D | memory encoding contract (-1-kind), same as legacy |
 | 4 compass dirs, Manhattan dist | D | von Neumann grid topology, same random-walk fallback as legacy |
+| _TRADE_FRACS = (0.25, 0.5, 1.0) | D | barter quantity search grid over held amounts (q, r); a search grid, not a behavioural constant |
 | max(1, dist), (1+x) factors, clip 0/1 | D | structural arithmetic (at least one travel step; neutral elements; probability bounds) |
 
 Deliberately dropped (no replacement literals): hunger scaling, patch-abandonment
@@ -95,6 +96,7 @@ _VIS_Q = 4
 _VIS_NOISE = 0.55
 _VIS_VIG = 0.2
 _VIS_CORR = 0.5
+_TRADE_FRACS = (0.25, 0.5, 1.0)
 
 
 def _belief_yield(a, idx, kinds, subjects, values, confidence, chem, tick):
@@ -146,6 +148,131 @@ def _pool_belief_yield(a, i, kinds_r, subjects_r, values_r, conf_r, cid,
         mem = float(max(0.0, values_r[b, 1]))
         return (1.0 - c) * pred + c * mem, c
     return max(pred, float(prior)), 0.0
+
+
+def belief_unit_yield(a, i, cid, feat, tick):
+    """Believed extractable exergy per unit of one compound for agent i.
+
+    Same L2 + strongest-K_PROP blend as _belief_yield/_pool_belief_yield,
+    from agent i's memory only (+ own prior fallback when nothing is
+    remembered). feat is the structural feature row (the same table legacy
+    sensing reads); never chem truth. Returns (yield, confidence). Used for
+    the offerer's OFFER valuation here and for the partner's acceptance test
+    at resolution (each side evaluated with its own beliefs)."""
+    kinds_r = a["m_kind"][int(i)]
+    subjects_r = a["m_subj"][int(i)]
+    values_r = a["m_val"][int(i)]
+    conf_r = (a["m_conf"][int(i)]
+              * np.exp(-DEFAULT_DECAY
+                       * np.maximum(0, tick - a["m_stamp"][int(i)]).astype(np.float64)))
+    feat = np.asarray(feat, dtype=np.float64)
+    pred = float(max(0.0,
+                     np.dot(a["l2_w"][int(i), P_ENERGY_YIELD].astype(np.float64), feat)
+                     + float(a["l2_b"][int(i), P_ENERGY_YIELD])))
+    match = ((kinds_r == K_PROP) & (subjects_r == int(cid))
+             & (values_r[:, 0] == P_ENERGY_YIELD))
+    if bool(np.any(match)):
+        wts = np.where(match, conf_r, -1.0)
+        b = int(np.argmax(wts))
+        c = float(max(0.0, wts[b]))
+        mem = float(max(0.0, values_r[b, 1]))
+        return (1.0 - c) * pred + c * mem, c
+    prop = (kinds_r == K_PROP) & (values_r[:, 0] == P_ENERGY_YIELD)
+    w = np.where(prop, conf_r, 0.0)
+    sw = float(w.sum())
+    if sw > 0:
+        prior = float((w * np.maximum(0, values_r[:, 1])).sum() / max(sw, _TINY))
+    else:
+        prior = float(max(0.0, a["l2_b"][int(i), P_ENERGY_YIELD]))
+    return max(pred, prior), 0.0
+
+
+def _sense_trade_partners(a, i):
+    """SOLE cross-agent inventory reader for energy-mode trade valuation.
+
+    Returns {j: {cid: qty}} for alive same-cell agents j != i, read from
+    j's inventory rows (the same rows legacy market._pair reads at
+    resolution). Valuation code must never read another agent's inv_cid /
+    inv_qty outside this function, so tests can monkeypatch inventory reads
+    to raise elsewhere."""
+    out = {}
+    me = int(i)
+    xi, yi = int(a["x"][me]), int(a["y"][me])
+    for j in np.flatnonzero(a["alive"]).tolist():
+        j = int(j)
+        if j == me or int(a["x"][j]) != xi or int(a["y"][j]) != yi:
+            continue
+        got = {}
+        for c, q in zip(a["inv_cid"][j].tolist(), a["inv_qty"][j].tolist()):
+            if int(c) >= 0 and float(q) > 0:
+                got[int(c)] = got.get(int(c), 0.0) + float(q)
+        if got:
+            out[j] = got
+    return out
+
+
+def plan_trade(a, i, gamma, eff, tick, chem, own, cellmates):
+    """Best barter proposal for offerer i from its own beliefs.
+
+    own: {cid: qty} the offerer holds. cellmates: sensed {j: {cid: qty}}
+    from _sense_trade_partners. Xi(c, q) = q * believed-yield(c) * eff, the
+    same believed exergy as HARVEST/CONSUME. Quantities q, r range over
+    _TRADE_FRACS of min(held, _MEAL_Q): a search grid, not a behavioural
+    constant. Maximises gamma*Xi(h, r) - Xi(g, q); feasible only with held
+    goods and sensed partner goods. Among surplus-positive deals,
+    proxy-acceptable ones (partner surplus > 0 under the offerer's own
+    valuation as proxy for the partner's unknown beliefs) rank first. Note:
+    a linear symmetric proxy with gamma < 1 can never pass when beliefs
+    coincide, so the best-surplus deal is still proposed and the partner
+    decides with its own (differing) beliefs at resolution.
+    Returns (surplus, confidence, proposal) or None when no deal has
+    surplus > 0."""
+    cids = set(own) | {c for hold in cellmates.values() for c in hold}
+    if not cids:
+        return None
+    yld, cfd = {}, {}
+    for c in cids:
+        try:
+            feat = chem._features[int(c)]
+        except Exception:
+            continue
+        y, cf = belief_unit_yield(a, int(i), int(c), feat, tick)
+        yld[int(c)] = y
+        cfd[int(c)] = cf
+    best = None
+    for j, hold in cellmates.items():
+        for g, qh in own.items():
+            yg = yld.get(g, 0.0)
+            if not np.isfinite(yg) or qh <= 0:
+                continue
+            for h, sh in hold.items():
+                if h == g or sh <= 0:
+                    continue
+                yh = yld.get(h, 0.0)
+                if not np.isfinite(yh) or yh <= 0:
+                    continue
+                for fq in _TRADE_FRACS:
+                    q = float(fq) * min(float(qh), _MEAL_Q)
+                    if q <= _TINY:
+                        continue
+                    for fr in _TRADE_FRACS:
+                        r = float(fr) * min(float(sh), _MEAL_Q)
+                        if r <= _TINY:
+                            continue
+                        surplus = (float(gamma) * r * yh - q * yg) * float(eff)
+                        if surplus <= 0:
+                            continue
+                        proxy = (float(gamma) * q * yg - r * yh) * float(eff)
+                        key = (1 if proxy > 0 else 0, surplus)
+                        if best is None or key > best[0]:
+                            best = (key, dict(
+                                give_cid=int(g), give_qty=float(q),
+                                want_cid=int(h), want_qty=float(r),
+                                target_id=int(a["id"][int(j)])))
+    if best is None:
+        return None
+    prop = best[1]
+    return best[0][1], float(cfd.get(prop["give_cid"], 0.0)), prop
 
 
 def score_pool_row(sim, pool, i, gamma, eff, room, prior, kinds_r,
@@ -377,12 +504,37 @@ def choose(sim, idx):
         mu[row, A_REACT] = gamma[row] * net
     # conf stays 0 -> full width (recipe uncertainty unresolved by one mapping).
 
-    # OFFER/ACCEPT: no believed surplus model -> 0 when anything is held.
-    feas_trade = qty.sum(axis=1) > 0
-    mu[:, A_OFFER] = np.where(feas_trade, 0.0, _V_FLOOR)
-    mu[:, A_ACCEPT] = np.where(feas_trade, 0.0, _V_FLOOR)
-    sigma[:, A_OFFER] = np.where(feas_trade, _SIGMA0 * base, 0.0)
-    sigma[:, A_ACCEPT] = np.where(feas_trade, _SIGMA0 * base, 0.0)
+    # OFFER/ACCEPT: one-action barter valued by the offerer's own believed
+    # exergy surplus gamma*Xi(h, r) - Xi(g, q) (same Xi as HARVEST/CONSUME),
+    # Thompson-sampled like the other belief actions. The true cost of
+    # acting is zero beyond the basal metabolism common to every action
+    # (IDLE = 0), so mu is the raw surplus. A_ACCEPT is valued identically:
+    # accepting mirrors offering, and no separate ACCEPT choice is required
+    # for a trade at resolution.
+    trade_mu = np.full(n, _V_FLOOR)
+    trade_sig = np.zeros(n)
+    proposals = {}
+    for row in np.flatnonzero(qty.sum(axis=1) > 0):
+        i = int(idx[row])
+        own = {int(c): float(q) for c, q in zip(ids[row].tolist(), qty[row].tolist())
+               if int(c) >= 0 and float(q) > 0}
+        if not own:
+            continue
+        mates = _sense_trade_partners(a, i)
+        if not mates:
+            continue
+        plan = plan_trade(a, i, float(gamma[row]), float(eff[row]), tick,
+                          sim.chem, own, mates)
+        if plan is None:
+            continue
+        surplus, cfd, prop = plan
+        proposals[row] = prop
+        trade_mu[row] = surplus
+        trade_sig[row] = _SIGMA0 * base * (1.0 - cfd)
+    mu[:, A_OFFER] = trade_mu
+    sigma[:, A_OFFER] = np.where(trade_mu > _V_FLOOR / 2, trade_sig, 0.0)
+    mu[:, A_ACCEPT] = trade_mu
+    sigma[:, A_ACCEPT] = np.where(trade_mu > _V_FLOOR / 2, trade_sig, 0.0)
 
     # Open paid actions at minus their true charged cost (deterministic).
     feas_invest = feas_cons & (energy >= _INVEST_COST * base)
@@ -508,6 +660,11 @@ def choose(sim, idx):
         elif act == A_CONSUME:
             d.update(cid=int(ids[row, food_slot[row]]),
                      qty=min(_MEAL_Q, float(qty[row, food_slot[row]])))
+        elif act in (A_OFFER, A_ACCEPT) and row in proposals:
+            p = proposals[row]
+            d.update(give_cid=p["give_cid"], give_qty=p["give_qty"],
+                     want_cid=p["want_cid"], want_qty=p["want_qty"],
+                     target_id=p["target_id"])
         elif act == A_REACT and row in recipe_choices:
             d["reaction"] = recipe_choices[row][0]
         elif act == A_INVEST:
