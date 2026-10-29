@@ -37,7 +37,7 @@ def _components(n, edges):
 
 
 def iter_exchange_products(atoms_a, bonds_a, atoms_b, bonds_b,
-                           elem_valence, max_atoms=None):
+                           elem_valence, max_atoms=None, with_bonds=False):
     """Yield product groups for the bond-exchange operator.
 
     Each yielded item is a list of ``(atoms, bonds)`` tuples, one per
@@ -53,6 +53,10 @@ def iter_exchange_products(atoms_a, bonds_a, atoms_b, bonds_b,
     - Valence is checked structurally (used order <= valence); invalid
       pairings are skipped. Connectivity/interning is the caller's job.
     - Deterministic: pairs sorted, pairings in fixed order.
+    - with_bonds=False (default): yield ``group`` (legacy call signature).
+      with_bonds=True: yield ``(group, four)`` where ``four`` is the tuple
+      of the 4 involved bond types ``(cutA, cutB, new1, new2)``, each as
+      ``(elem_lo, elem_hi, order)`` (new bonds have order 1).
     """
     atoms_a = tuple(map(int, atoms_a))
     atoms_b = tuple(map(int, atoms_b))
@@ -70,11 +74,21 @@ def iter_exchange_products(atoms_a, bonds_a, atoms_b, bonds_b,
         pairs = pairs[:32]
     for (a1, a2, _oa), (b1, b2, _ob) in pairs:
         sb1, sb2 = b1 + na, b2 + na
+        ea1, ea2 = atoms_all[a1], atoms_all[a2]
+        eb1, eb2 = atoms_all[sb1], atoms_all[sb2]
+        t_cut_a = (min(ea1, ea2), max(ea1, ea2), int(_oa))
+        t_cut_b = (min(eb1, eb2), max(eb1, eb2), int(_ob))
         for pairing in (0, 1):
             if pairing == 0:
                 new_bonds = ((a1, sb1, 1), (a2, sb2, 1))
+                four = (t_cut_a, t_cut_b,
+                        (min(ea1, eb1), max(ea1, eb1), 1),
+                        (min(ea2, eb2), max(ea2, eb2), 1))
             else:
                 new_bonds = ((a1, sb2, 1), (a2, sb1, 1))
+                four = (t_cut_a, t_cut_b,
+                        (min(ea1, eb2), max(ea1, eb2), 1),
+                        (min(ea2, eb1), max(ea2, eb1), 1))
             # collect remaining bonds (shifted B indices), dropping cut bonds
             rem = []
             for (i, j, o) in ba:
@@ -127,4 +141,7 @@ def iter_exchange_products(atoms_a, bonds_a, atoms_b, bonds_b,
                 continue
             # deterministic component order
             group.sort(key=lambda t: (t[0], t[1]))
-            yield group
+            if with_bonds:
+                yield group, four
+            else:
+                yield group

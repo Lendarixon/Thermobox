@@ -408,6 +408,21 @@ class Chem(ChemAPI):
         return float(float(order) * (1.6 + 0.6 * delta * delta - 0.08 * np.sqrt(ma * mb)))
 
     def _changed_bond_w(self, consumes, produces):
+        """K2 type-difference barrier term with K2b equal-multiset fallback.
+
+        Changed set = symmetric difference of bond-TYPE multisets between
+        the reactant and product sides; w = min per-bond e over it.
+        If the multisets are equal (K2 gave w = 0), use
+        w = max(0, min e over the reactants' bonds) instead (some bond must
+        break to rearrange); 0.0 only when the reactants carry no bonds
+        (single atoms). Detailed balance holds (equal multisets both ways).
+
+        Fallback operators (involved bonds not known, same molecule count):
+        bond-order rewrites and any other 1->1 / N->N non-exchange reaction,
+        including no-op identity reactions. Pure joins/splits (molecule
+        count changes) and exchanges with known cut/formed bonds do NOT
+        come here (handled in _reaction / exchange_reactions).
+        """
         store = getattr(self, "_bond_multisets", None)
         def _ms(cid):
             if store is not None:
@@ -430,10 +445,24 @@ class Chem(ChemAPI):
                 p[t] += c * int(q)
         changed = set((r - p).keys()) | set((p - r).keys())
         if not changed:
-            return 0.0
+            if not r:
+                return 0.0
+            return float(max(0.0, min(self._bond_e_type(t) for t in r)))
         return float(min(self._bond_e_type(t) for t in changed))
 
-    def _reaction(self, consumes, products, catalysts, T: float | None = None):
+    def _reaction(self, consumes, products, catalysts, T: float | None = None, _w=None):
+        """Barrier modes: legacy formula; bonds mode E_TS = max(H_R,H_P)+w.
+
+        bonds-mode w selection (K2b):
+        - _w given (exchange operator, 4 cut/formed bond types): w = max(0,_w).
+        - pure association/dissociation (molecule count changes: joins in
+          contact_routes/candidate_reactions, splits, atom decomposition):
+          w = 0 (TS is the separated fragments), barrier = max(0, dH).
+        - otherwise (rewrites, other same-count reactions): K2
+          type-difference rule via _changed_bond_w (with equal-multiset
+          fallback). Reaction stores no bond types; the exchange path
+          computes w inside exchange_reactions.
+        """
         produces = dict(Counter(products))
         # Thermodynamics of interned graphs never change during property fit.
         # Cache scalars only: callers still receive independent mutable maps.
@@ -444,6 +473,8 @@ class Chem(ChemAPI):
         temp = float(self.temperature if T is None else T) if is_phys else None
         mode = getattr(self, "barrier", "legacy")
         key = (tuple(produces.items()), tuple(consumes.items()), mode) if not is_phys else (tuple(produces.items()), tuple(consumes.items()), temp, mode)
+        if mode == "bonds" and _w is not None:
+            key = key + ("W", float(_w))
         value = cache.get(key)
         if value is None:
             dh = (sum(self.formation_energy(c) * q for c, q in produces.items())
@@ -460,7 +491,12 @@ class Chem(ChemAPI):
                     dg = float(dh)
                 h_r = sum(self.formation_energy(c) * q for c, q in consumes.items())
                 h_p = sum(self.formation_energy(c) * q for c, q in produces.items())
-                w = float(self._changed_bond_w(dict(consumes), dict(produces)))
+                if _w is not None:
+                    w = float(max(0.0, float(_w)))
+                elif sum(consumes.values()) != sum(produces.values()):
+                    w = 0.0
+                else:
+                    w = float(self._changed_bond_w(dict(consumes), dict(produces)))
                 barrier = float(max(h_r, h_p) + w - h_r)
             elif is_phys:
                 from .physics.thermo import entropy_change, gibbs
@@ -531,15 +567,21 @@ class Chem(ChemAPI):
         reconnections with single bonds, using disjoint vertex indices even
         when a == b (consumes then has coefficient 2). Components are
         validated via intern; no-ops rejected; deduplicated by sorted
-        stoichiometric maps. No energy filtering. Deterministic.
-        Bounded cache (<=4096 entries, deterministic clear-on-limit).
+        stoichiometric maps keeping the LOWEST barrier (fastest bond-pair
+        path). Bonds mode w = max(0, min e over the 4 cut/formed bond
+        types); the 4 types are computed inside this method (not stored on
+        the Reaction). No energy filtering. Deterministic.
+        Bounded cache (<=4096 entries, deterministic clear-on-limit);
+        cache key includes the barrier mode (and physics temperature).
         """
         from collections import Counter as _Counter
         from .chem_contact import iter_exchange_products
         a = self._cid(a)
         b = self._cid(b)
+        _mode = getattr(self, "barrier", "legacy")
+        _pt = float(self.temperature) if getattr(self, "physics", False) else None
         key = (min(a, b), max(a, b), self.elem_valence.tobytes(),
-               getattr(self, "max_atoms", MAX_ATOMS))
+               getattr(self, "max_atoms", MAX_ATOMS), _mode, _pt)
         cache = getattr(self, "_exchange_cache", None)
         if cache is None:
             cache = self._exchange_cache = {}
@@ -551,12 +593,12 @@ class Chem(ChemAPI):
         atoms_b, bonds_b = self._graphs[b]
         consumes = dict(_Counter((a, b)))
         consumes_key = tuple(sorted(consumes.items()))
-        seen = set()
-        results = []
+        best = {}
         if bonds_a and bonds_b:
-            for group in iter_exchange_products(
+            for group, four in iter_exchange_products(
                     atoms_a, bonds_a, atoms_b, bonds_b,
-                    self.elem_valence, getattr(self, "max_atoms", MAX_ATOMS)):
+                    self.elem_valence, getattr(self, "max_atoms", MAX_ATOMS),
+                    with_bonds=True):
                 try:
                     p_cids = [self.intern(pa, pb) for pa, pb in group]
                 except ValueError:
@@ -565,11 +607,16 @@ class Chem(ChemAPI):
                 prod_key = tuple(sorted(produces.items()))
                 if prod_key == consumes_key:
                     continue
-                if (consumes_key, prod_key) in seen:
-                    continue
-                seen.add((consumes_key, prod_key))
-                results.append(self._reaction(dict(consumes), list(p_cids), ()))
-        results.sort(key=lambda r: (tuple(sorted(r.consumes.items())),
+                ck = (consumes_key, prod_key)
+                if _mode == "bonds":
+                    w_ex = max(0.0, float(min(self._bond_e_type(t) for t in four)))
+                    rxn = self._reaction(dict(consumes), list(p_cids), (), _w=w_ex)
+                else:
+                    rxn = self._reaction(dict(consumes), list(p_cids), ())
+                prev = best.get(ck)
+                if prev is None or float(rxn.barrier) < float(prev.barrier):
+                    best[ck] = rxn
+        results = sorted(best.values(), key=lambda r: (tuple(sorted(r.consumes.items())),
                                     tuple(sorted(r.produces.items()))))
         if len(cache) >= 4096:
             cache.clear()
@@ -595,7 +642,8 @@ class Chem(ChemAPI):
             ox = int(ox) if ox is not None else None
         except Exception:
             ox = None
-        key = (cid, ox, self.elem_valence.tobytes())
+        key = (cid, ox, self.elem_valence.tobytes(), getattr(self, "barrier", "legacy"),
+               float(self.temperature) if getattr(self, "physics", False) else None)
         cache = getattr(self, "_contact_cache", None)
         if cache is None:
             cache = self._contact_cache = {}
@@ -604,7 +652,7 @@ class Chem(ChemAPI):
                              float(r.barrier), tuple(r.catalysts))
                     for r in cache[key]]
         out = []
-        seen = set()
+        seen = {}
 
         def _keep(rxn):
             try:
@@ -620,10 +668,12 @@ class Chem(ChemAPI):
                     pass
                 ck = (tuple(sorted(cc.items())),
                       tuple(sorted(dict(_Counter(rxn.produces)).items())))
-                if ck in seen:
-                    return
-                seen.add(ck)
-                out.append(rxn)
+                prev = seen.get(ck)
+                if prev is None:
+                    seen[ck] = len(out)
+                    out.append(rxn)
+                elif float(rxn.barrier) < float(out[prev].barrier):
+                    out[prev] = rxn
             except Exception:
                 return
 
@@ -828,7 +878,9 @@ class Chem(ChemAPI):
         unique = {}
         for rxn in reactions:
             key = (tuple(sorted(rxn.consumes.items())), tuple(sorted(rxn.produces.items())))
-            unique.setdefault(key, rxn)
+            prev = unique.get(key)
+            if prev is None or float(rxn.barrier) < float(prev.barrier):
+                unique[key] = rxn
         return list(unique.values())
 
     def _counts(self, side):
