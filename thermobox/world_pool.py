@@ -68,17 +68,23 @@ class PoolLayer(Layer):
                  heat_cap=6.0, cooling_rate=0.05, diffusion_rate=0.10,
                  exploration=0.03, heat_cost=3.0, burn_cap=2.0,
                  ox_per_tick=3.0, exchange_fire=False, honest_sensing=False,
-                 heat_capacity="constant"):
+                 heat_capacity="constant", kinetics="threshold"):
         """heat_capacity: 'constant' (default, legacy behaviour bit-identical)
         or 'composition' (formation mode only): per-cell C_c = 3*K_B*N_c
         (Dulong-Petit) where N_c counts pool-lump atoms + the cell's share of
         eco matter (stock/biomass/waste/overflow) + atmosphere share. In
-        legacy mode 'composition' behaves exactly as 'constant'."""
+        legacy mode 'composition' behaves exactly as 'constant'.
+        kinetics: 'threshold' (default, today's fire path) or 'unified'
+        (K3a heat part only: every lump slot carries its own heat U_lump;
+        requires formation thermodynamics and heat_capacity='composition').
+        Fire still uses the existing burn path for now (K3b replaces it)."""
         super().__init__(sim)
         if int(K) < 2:
             raise ValueError("K must be >= 2")
         if heat_capacity not in ("constant", "composition"):
             raise ValueError("heat_capacity must be 'constant' or 'composition'")
+        if kinetics not in ("threshold", "unified"):
+            raise ValueError("kinetics must be 'threshold' or 'unified'")
         for v in (ignition_T, tolerable_T, heat_cap, heat_cost, burn_cap,
                   ox_per_tick):
             if not np.isfinite(v) or v <= 0:
@@ -99,6 +105,15 @@ class PoolLayer(Layer):
         self.exchange_fire = bool(exchange_fire)
         self.honest_sensing = bool(honest_sensing)
         self.heat_capacity_mode = str(heat_capacity)
+        self.formation = (getattr(sim, "thermodynamics", "legacy") == "formation")
+        if kinetics == "unified" and not (
+                bool(self.formation)
+                and str(heat_capacity) == "composition"):
+            raise ValueError(
+                "kinetics='unified' requires formation thermodynamics "
+                "and heat_capacity='composition'")
+        self.kinetics_mode = str(kinetics)
+        self.U_lump = None  # (C, K) per-lump heat, unified mode only
         self._C = None  # per-cell heat capacity cache (composition mode)
         self._evict_move = None  # stash for eviction U-transfer (composition)
         self.sensor_rng = np.random.default_rng(int(sim.cfg.seed) + 100003)
@@ -140,7 +155,6 @@ class PoolLayer(Layer):
         self._atom_cache = {}
         self._heat_probe_cache = None
         self._searched = set()  # cids already probed for fire reactions
-        self.formation = (getattr(sim, "thermodynamics", "legacy") == "formation")
         self.U = np.full(self.C, float(heat_cap) * T_AMBIENT, dtype=np.float64)
         self._atm_H = 0.0
         self._exported_heat = 0.0
@@ -154,6 +168,81 @@ class PoolLayer(Layer):
         return (bool(getattr(self, "formation", False))
                 and getattr(self, "heat_capacity_mode", "constant") == "composition")
 
+    def _unified_active(self):
+        """True only for kinetics='unified' (K3a lump heat). Threshold mode
+        executes the exact historical code paths."""
+        return (str(getattr(self, "kinetics_mode", "threshold")) == "unified"
+                and self._composition_active())
+
+    def _ensure_U_lump(self):
+        """Allocate the (C, K) per-lump heat table if missing or misshaped."""
+        ul = getattr(self, "U_lump", None)
+        if ul is None or not isinstance(ul, np.ndarray) \
+                or ul.shape != (self.C, self.K):
+            self.U_lump = np.zeros((self.C, self.K), dtype=np.float64)
+        return self.U_lump
+
+    def _lump_C(self):
+        """Per-slot heat capacity (C, K): 3*K_B*atoms(cid)*qty (Dulong-Petit,
+        same law as H1). Empty slots have C = 0."""
+        C = np.zeros((self.C, self.K), dtype=np.float64)
+        for cid in np.unique(self.pool_cid):
+            cid = int(cid)
+            if cid < 0:
+                continue
+            m = (self.pool_cid == cid)
+            if not np.any(m):
+                continue
+            try:
+                nat = float(np.sum(self._counts(cid)))
+            except Exception:
+                nat = 0.0
+            if nat <= 0:
+                continue
+            C[m] = 3.0 * float(K_B) * nat * np.asarray(
+                self.pool_qty, dtype=np.float64)[m]
+        return C
+
+    def lump_T(self, cell=None):
+        """Per-lump temperature U_lump/C_lump (0 on empty slots). With a cell
+        index, returns that cell's K-vector."""
+        self._ensure_U_lump()
+        C = self._lump_C()
+        T = np.zeros((self.C, self.K), dtype=np.float64)
+        np.divide(np.asarray(self.U_lump, dtype=np.float64), C, out=T,
+                  where=C > 0)
+        if cell is None:
+            return T
+        return T[int(cell)]
+
+    def _lump_exchange(self):
+        """K3a tick exchange lump <-> cell before edge diffusion/cooling:
+        Q = diffusion_rate * C_l*C_c/(C_l+C_c) * (T_l - T_c) per lump slot.
+        Internal transfer: U_lump + U conserved exactly."""
+        self._ensure_U_lump()
+        self._refresh_C()
+        Cc = np.asarray(self._C, dtype=np.float64)
+        U = np.asarray(self.U, dtype=np.float64)
+        Cl = self._lump_C()
+        rate = float(self.diffusion_rate)
+        for cell in range(self.C):
+            cc = float(Cc[cell])
+            if not np.isfinite(cc) or cc <= 0:
+                continue
+            for s in range(self.K):
+                cl = float(Cl[cell, s])
+                if not cl > 0:
+                    continue
+                Tl = float(self.U_lump[cell, s]) / cl
+                Tc = float(U[cell]) / cc
+                if Tl == Tc:
+                    continue
+                Q = rate * (cl * cc / (cl + cc)) * (Tl - Tc)
+                self.U_lump[cell, s] = float(self.U_lump[cell, s]) - Q
+                U[cell] = float(U[cell]) + Q
+            self.T_cell[cell] = float(U[cell]) / cc
+        self.U = U
+
     def _cell_C(self):
         """Per-cell heat capacity array.
 
@@ -163,9 +252,15 @@ class PoolLayer(Layer):
         molecules x atoms, waste molecules x atoms, overflow molecules x
         atoms) + atmosphere share _atm_atoms.sum()/n_cells. No floor
         constant; the atmosphere share keeps N_c > 0 and C_c > 0 is asserted.
+        Unified kinetics mode: the cell's C counts only non-lump matter
+        (lump heat lives in U_lump with its own C_lump).
         """
         if not self._composition_active():
             return np.full(self.C, float(self.heat_cap), dtype=np.float64)
+        if self._unified_active():
+            C = self._cell_C_nonlump()
+            assert np.all(C > 0), "composition heat capacity must be positive"
+            return C
         eco = self.sim.eco
         n = np.zeros(self.C, dtype=np.float64)
         for cid in np.unique(self.pool_cid):
@@ -208,6 +303,43 @@ class PoolLayer(Layer):
         assert np.all(C > 0), "composition heat capacity must be positive"
         return C
 
+    def _cell_C_nonlump(self):
+        """Non-lump part of the composition capacity (unified kinetics):
+        eco matter + atmosphere share only, times 3*K_B. Lump atoms are
+        excluded: their heat lives in U_lump."""
+        eco = self.sim.eco
+        n = np.zeros(self.C, dtype=np.float64)
+        try:
+            n += np.asarray(eco.stock, dtype=np.float64).sum(axis=1)
+        except Exception:
+            pass
+        try:
+            bio = np.asarray(eco.bio, dtype=np.float64)
+            for k in range(min(2, bio.shape[1])):
+                n += bio[:, k] * float(np.sum(self._counts(int(eco.bio_cids[k]))))
+        except Exception:
+            pass
+        try:
+            wc = np.asarray(eco.waste_cid)
+            wq = np.asarray(eco.waste_qty, dtype=np.float64)
+            for cid in np.unique(wc):
+                cid = int(cid)
+                if cid < 0:
+                    continue
+                n += np.where(wc == cid, wq, 0.0).sum(axis=1) * float(np.sum(self._counts(cid)))
+        except Exception:
+            pass
+        try:
+            for (cell, cid), qty in dict(getattr(eco, "overflow", {})).items():
+                n[int(cell)] += float(qty) * float(np.sum(self._counts(int(cid))))
+        except Exception:
+            pass
+        try:
+            n += float(np.asarray(self._atm_atoms, dtype=np.float64).sum()) / max(1, self.C)
+        except Exception:
+            pass
+        return 3.0 * float(K_B) * n
+
     def _refresh_C(self):
         """Recompute the per-cell heat capacity cache and re-derive T from U.
 
@@ -223,6 +355,13 @@ class PoolLayer(Layer):
             return
         self._C = self._cell_C()
         self.T_cell = np.asarray(self.U, dtype=np.float64) / self._C
+
+    def heat_total(self):
+        """Sensible heat held by the pool: cell U plus per-lump U (unified kinetics)."""
+        total = float(np.asarray(self.U, dtype=np.float64).sum())
+        if self.U_lump is not None:
+            total += float(np.asarray(self.U_lump, dtype=np.float64).sum())
+        return total
 
     def _sync_T_from_U(self):
         if self._composition_active():
@@ -287,6 +426,7 @@ class PoolLayer(Layer):
             self.T_cell = np.full(self.C, T_AMBIENT, dtype=np.float64)
             self.U = np.full(self.C, float(self.heat_cap) * T_AMBIENT, dtype=np.float64)
             self._burned_mark = np.zeros(self.C, dtype=np.float64)
+            self.U_lump = None
             self._seeded = False
         if not self._seeded:
             self._seed_planet()
@@ -298,6 +438,15 @@ class PoolLayer(Layer):
             self._refresh_C()
             self.U = np.asarray(self._C, dtype=np.float64) * T_AMBIENT
             self._sync_T_from_U()
+        if self._unified_active():
+            # Every lump slot starts at the ambient temperature of the matter
+            # it was seeded from. Only zero-heat occupied slots are filled,
+            # so a re-init never destroys tracked heat.
+            self._ensure_U_lump()
+            Cl = self._lump_C()
+            need = (self.pool_cid >= 0) & (self.pool_qty > 0) \
+                & (np.asarray(self.U_lump) == 0.0) & (Cl > 0)
+            self.U_lump[need] = Cl[need] * T_AMBIENT
 
     def _seed_planet(self):
         """Seed each cell with a few lumps of interned COMPOUNDS (minerals /
@@ -497,9 +646,20 @@ class PoolLayer(Layer):
         Composition mode: the removed matter carries its sensible heat
         3*K_B*n_moved*T_cell out of U, booked to the exterior bath balance
         (_bath_exchange / _exported_heat) so the formation energy ledger
-        still closes; T_cell is then unchanged by the removal."""
+        still closes; T_cell is then unchanged by the removal.
+
+        Unified kinetics mode: the lump's own heat leaves with it (split at
+        the parent lump's T) and is booked to the exterior balance exactly
+        like the composition path above; the cell's U is untouched."""
         if not self._composition_active():
             return self._take_raw(cell, cid, qty)
+        if self._unified_active():
+            cell, cid = int(cell), int(cid)
+            self._ensure_U_lump()
+            self._refresh_C()
+            got = self._take_raw(cell, cid, qty)
+            self._refresh_C()
+            return got
         cell, cid = int(cell), int(cid)
         self._refresh_C()
         T = float(np.asarray(self.U, dtype=np.float64)[cell]
@@ -515,8 +675,15 @@ class PoolLayer(Layer):
             self._refresh_C()
         return got
 
-    def _take_raw(self, cell, cid, qty):
-        """Original take body without heat bookkeeping (internal use)."""
+    def _take_raw(self, cell, cid, qty, _book=True):
+        """Original take body without heat bookkeeping (internal use).
+
+        Unified mode: the removed fraction of the slot's heat leaves with
+        the matter (same T as the parent lump). With _book=True it is booked
+        to the exterior bath balance exactly like the H1 take path; with
+        _book=False (burn consumption) the heat is removed from the slot
+        without exterior booking and the caller re-routes it. Threshold mode
+        behaviour is unchanged."""
         cell, cid, qty = int(cell), int(cid), float(qty)
         if not 0 <= cell < self.C or qty <= 0:
             return 0.0
@@ -530,8 +697,80 @@ class PoolLayer(Layer):
                     self.pool_cid[cell, s] = -1
                 else:
                     self.pool_qty[cell, s] = np.float32(rem)
+                if self._unified_active() and got > 0:
+                    self._ensure_U_lump()
+                    Q = self._lump_split_heat(cell, s, got, cur)
+                    if _book:
+                        self._bath_exchange += Q
+                        if Q > 0:
+                            self._exported_heat += Q
                 return got
         return 0.0
+
+    def _lump_split_heat(self, cell, s, got, cur):
+        """Remove the got/cur fraction of slot (cell, s) heat (split keeps
+        the parent's T). Returns the removed heat Q; the slot keeps the rest.
+        Unified mode only; caller must have ensured U_lump."""
+        if got <= 0 or cur <= 0:
+            return 0.0
+        f = min(1.0, float(got) / float(cur))
+        Q = f * float(self.U_lump[int(cell), int(s)])
+        if float(cur) - float(got) <= 1e-9:
+            self.U_lump[int(cell), int(s)] = 0.0
+        else:
+            self.U_lump[int(cell), int(s)] = float(
+                self.U_lump[int(cell), int(s)]) - Q
+        return float(Q)
+
+    def _lump_endow(self, cell, s, qty_added):
+        """New lump matter starts at the cell temperature; its heat
+        C_added*T_cell is taken from the cell (ledger-neutral). Merge adds
+        to the slot's existing heat. Unified mode only."""
+        cell, s = int(cell), int(s)
+        qty_added = float(qty_added)
+        if qty_added <= 0:
+            return 0.0
+        cid = int(self.pool_cid[cell, s])
+        if cid < 0:
+            return 0.0
+        try:
+            nat = float(np.sum(self._counts(cid)))
+        except Exception:
+            nat = 0.0
+        if nat <= 0:
+            return 0.0
+        Tcell = float(self.T_cell[cell])
+        Q = 3.0 * float(K_B) * nat * qty_added * Tcell
+        self.U[cell] = float(self.U[cell]) - Q
+        self.U_lump[cell, s] = float(self.U_lump[cell, s]) + Q
+        try:
+            cc = float(np.asarray(self._C, dtype=np.float64)[cell])
+        except Exception:
+            cc = float(self._cell_C()[cell])
+        if cc > 0:
+            self.T_cell[cell] = float(self.U[cell]) / cc
+        return float(Q)
+
+    def _unified_consume(self, cell, cid, qty):
+        """Unified burn consumption: reduce the slot qty like _take_raw and
+        return (got, Q), where Q is the removed heat WITHOUT exterior
+        booking (the matter stays in the cell system, so the caller re-routes
+        Q into products / the fuel lump). Unified mode only."""
+        self._ensure_U_lump()
+        cell, cid = int(cell), int(cid)
+        for s in range(self.K):
+            if self.pool_cid[cell, s] == cid:
+                cur = float(self.pool_qty[cell, s])
+                got = min(float(qty), cur)
+                rem = cur - got
+                if rem <= 1e-9:
+                    self.pool_qty[cell, s] = 0.0
+                    self.pool_cid[cell, s] = -1
+                else:
+                    self.pool_qty[cell, s] = np.float32(rem)
+                Q = self._lump_split_heat(cell, s, got, cur)
+                return got, Q
+        return 0.0, 0.0
 
     def _evict_score(self, cid, qty):
         """Eviction score: lump mass x stability. Lowest is evicted first.
@@ -564,9 +803,21 @@ class PoolLayer(Layer):
         grows); a victim lump moved to a neighbour carries its sensible heat
         with it (U transfer, ledger-neutral). A victim mineralised into
         eco.stock stays in the same cell, so C and T are unchanged.
+
+        Unified kinetics mode: incoming matter starts at the cell temperature
+        with its heat taken from the cell (ledger-neutral); merge adds heats.
+        A victim moved to a neighbour carries its lump heat with it; a
+        victim mineralised into eco.stock returns its heat to the cell.
         """
         if not self._composition_active():
             return self._put_raw(cell, cid, qty)
+        if self._unified_active():
+            self._ensure_U_lump()
+            self._evict_move = None
+            got = self._put_raw(cell, cid, qty)
+            self._evict_move = None
+            self._refresh_C()
+            return got
         cell, cid = int(cell), int(cid)
         self._refresh_C()
         Tsrc = float(np.asarray(self.U, dtype=np.float64)[cell]
@@ -584,18 +835,35 @@ class PoolLayer(Layer):
         return got
 
     def _put_raw(self, cell, cid, qty):
-        """Original put body without heat-capacity bookkeeping."""
+        """Original put body without heat-capacity bookkeeping.
+
+        Unified mode: incoming matter is endowed at the cell temperature
+        (heat taken from the cell, merge adds); a moved victim's lump heat
+        travels to the neighbour slot, a mineralised victim's heat returns
+        to the cell. Threshold mode behaviour is unchanged."""
         cell, cid, qty = int(cell), int(cid), float(qty)
         if not 0 <= cell < self.C or qty <= 0:
             return 0.0
+        unified = self._unified_active()
+        if unified:
+            self._ensure_U_lump()
         for s in range(self.K):
             if self.pool_cid[cell, s] == cid:
                 self.pool_qty[cell, s] += np.float32(qty)
+                if unified:
+                    self._lump_endow(cell, s, qty)
                 return qty
         for s in range(self.K):
             if self.pool_cid[cell, s] < 0 or self.pool_qty[cell, s] <= 0:
                 self.pool_cid[cell, s] = cid
                 self.pool_qty[cell, s] = np.float32(qty)
+                if unified:
+                    # reclaim any residual heat of the recycled slot to the
+                    # cell, then endow the new lump at the cell temperature.
+                    self.U[cell] = float(self.U[cell]) + float(
+                        self.U_lump[cell, s])
+                    self.U_lump[cell, s] = 0.0
+                    self._lump_endow(cell, s, qty)
                 return qty
         # table full: evict the lowest mass x stability lump
         scores = np.full(self.K, np.inf)
@@ -608,11 +876,15 @@ class PoolLayer(Layer):
         vcid = int(self.pool_cid[cell, victim])
         vqty = float(self.pool_qty[cell, victim])
         vmass = vqty * self.sim.chem.mass(vcid)
+        vheat = float(self.U_lump[cell, victim]) if unified else 0.0
         moved = False
         for nb in self.sim.eco.neighbors[cell]:
             for s in range(self.K):
                 if self.pool_cid[nb, s] == vcid:
                     self.pool_qty[nb, s] += np.float32(vqty)
+                    if unified:
+                        # the moved lump carries its heat with it.
+                        self.U_lump[nb, s] = float(self.U_lump[nb, s]) + vheat
                     moved = True
                     break
             if moved:
@@ -648,6 +920,9 @@ class PoolLayer(Layer):
             counts = self._counts(vcid)
             self.sim.eco.stock[cell] += (counts * vqty).astype(np.float32)
             self.mineralized_mass += vmass
+            if unified:
+                # dissolved victim stays in the cell: its heat moves to it.
+                self.U[cell] = float(self.U[cell]) + vheat
         self.merged_mass += vmass
         self.evictions += 1
         self.evicted_mass += vmass
@@ -655,6 +930,10 @@ class PoolLayer(Layer):
         self.last_evicted_qty = vqty
         self.pool_cid[cell, victim] = cid
         self.pool_qty[cell, victim] = np.float32(qty)
+        if unified:
+            # victim heat already re-routed above; endow the newcomer.
+            self.U_lump[cell, victim] = 0.0
+            self._lump_endow(cell, victim, qty)
         return qty
 
     def _scavenge(self):
@@ -734,8 +1013,41 @@ class PoolLayer(Layer):
         candidates (task C3): the private _afford rules must not run."""
         return getattr(self.sim.cfg, "decider", "legacy") == "energy"
 
-    def heat(self, i, energy):
-        """Agent friction/spark: pay personal energy, raise current cell T."""
+    def _deposit_to_lump(self, cell, paid, cid=None):
+        """Unified heat deposit: paid energy goes into one lump slot of the
+        cell (the cid slot when given and present, else the lump with the
+        largest C). With no lumps present it falls back to the cell U.
+        Returns the slot index, or -1 for the cell fallback."""
+        cell = int(cell)
+        self._ensure_U_lump()
+        Cl = self._lump_C()
+        best = -1
+        if cid is not None:
+            for s in range(self.K):
+                if int(self.pool_cid[cell, s]) == int(cid) \
+                        and float(self.pool_qty[cell, s]) > 0:
+                    best = s
+                    break
+        if best < 0:
+            row = [(float(Cl[cell, s]), s) for s in range(self.K)
+                   if int(self.pool_cid[cell, s]) >= 0
+                   and float(self.pool_qty[cell, s]) > 0]
+            if row:
+                row.sort()
+                best = int(row[-1][1])
+        if best < 0:
+            self.U[cell] = float(self.U[cell]) + float(paid)
+            self._sync_T_from_U()
+            return -1
+        self.U_lump[cell, best] = float(self.U_lump[cell, best]) + float(paid)
+        return int(best)
+
+    def heat(self, i, energy, cid=None):
+        """Agent friction/spark: pay personal energy, raise current cell T.
+
+        Unified kinetics mode: the paid heat is deposited into one lump
+        (the cid lump when given, else the lump with the largest C in the
+        cell) instead of the cell body."""
         if getattr(self, "honest_sensing", False):
             sim, a = self.sim, self.sim.a
             i = int(i)
@@ -761,8 +1073,11 @@ class PoolLayer(Layer):
             before = float(a["energy"][i])
             a["energy"][i] = np.float32(max(0.0, before - energy))
             paid = before - float(a["energy"][i])
-            self.U[int(cell)] += paid
-            self._sync_T_from_U()
+            if self._unified_active():
+                self._deposit_to_lump(int(cell), paid, cid)
+            else:
+                self.U[int(cell)] += paid
+                self._sync_T_from_U()
             self.heats += 1
             if not self._is_fuel_cell(cell):
                 self.heats_no_fuel += 1
@@ -1046,8 +1361,11 @@ class PoolLayer(Layer):
             before = float(a["energy"][i])
             a["energy"][i] = np.float32(max(0.0, before - energy))
             paid = before - float(a["energy"][i])
-            self.U[int(cell)] += paid
-            self._sync_T_from_U()
+            if self._unified_active():
+                self._deposit_to_lump(int(cell), paid, int(target))
+            else:
+                self.U[int(cell)] += paid
+                self._sync_T_from_U()
         else:
             paid = sim._pay(i, energy)
             self.T_cell[cell] += paid / self.heat_cap
@@ -1360,8 +1678,219 @@ class PoolLayer(Layer):
             self.fire_below_barrier += 1
         return 0.0
 
+    def _fuel_lump_T(self, cell, fuel):
+        """Hottest lump temperature among slots holding fuel in cell
+        (unified kinetics). None when the fuel has no live lump."""
+        self._ensure_U_lump()
+        cell, fuel = int(cell), int(fuel)
+        best = None
+        for s in range(self.K):
+            if int(self.pool_cid[cell, s]) != fuel:
+                continue
+            q = float(self.pool_qty[cell, s])
+            if not q > 0:
+                continue
+            try:
+                nat = float(np.sum(self._counts(fuel)))
+            except Exception:
+                continue
+            C = 3.0 * float(K_B) * nat * q
+            if not C > 0:
+                continue
+            T = float(self.U_lump[cell, s]) / C
+            if best is None or T > best:
+                best = T
+        return best
+
+    def _burn_cell_unified(self, cell):
+        """K3a unified-heat burn: the same exothermic fuel+oxidiser routes as
+        _burn_cell_formation, but the fuel lump's own (hottest) temperature
+        decides the barrier check and the rate, activation is borrowed from
+        the fuel lump, and reactant heat plus released heat (-dH*extent) goes
+        into the product lumps / the fuel lump (gas share warms the cell).
+        U_lump + U conserved exactly. The threshold path is untouched."""
+        chem = self.sim.chem
+        cell = int(cell)
+        self._ensure_U_lump()
+        self._refresh_C()
+        present = {}
+        for s in range(self.K):
+            c = int(self.pool_cid[cell, s])
+            q = float(self.pool_qty[cell, s])
+            if c >= 0 and q > 0:
+                present[c] = present.get(c, 0.0) + q
+        if not present:
+            self.fire_no_fuel += 1
+            return 0.0
+        cands = []
+        for f, q in present.items():
+            if f == int(self.ox_cid) or f < chem.n_elements:
+                continue
+            for rxn in self.fire_lists.get(int(f), ([self.fire_rxns[f]] if f in self.fire_rxns else [])):
+                try:
+                    if self.ox_cid not in rxn.consumes or not rxn.dG < -0.05:
+                        continue
+                    dh = (sum(chem.formation_energy(c) * qq for c, qq in rxn.produces.items())
+                          - sum(chem.formation_energy(c) * qq for c, qq in rxn.consumes.items()))
+                    if not dh < 0:
+                        continue
+                    if not all((c == self.ox_cid or c in present) for c in rxn.consumes if c != self.ox_cid):
+                        continue
+                    if any(c < chem.n_elements and c != self.ox_cid for c in rxn.consumes):
+                        continue
+                    Tf = self._fuel_lump_T(cell, f)
+                    if Tf is None or Tf < max(float(rxn.barrier), self.ignition_T):
+                        continue
+                    cands.append((f, rxn, dh, Tf))
+                except Exception:
+                    continue
+        if not cands:
+            any_fuel = any((f in self.fire_rxns or f in self.fire_lists) and
+                           any(self.ox_cid in r.consumes for r in
+                               (self.fire_lists.get(f, []) + ([self.fire_rxns[f]] if f in self.fire_rxns else [])))
+                           for f in present if f != int(self.ox_cid) and f >= chem.n_elements)
+            if any_fuel:
+                self.fire_below_barrier += 1
+            else:
+                self.fire_no_fuel += 1
+            return 0.0
+        missed_rate = False
+        missed_coreactant = False
+        failed_react = False
+        for fuel, rxn, dh, Tf in cands:
+            rate = arrhenius(float(rxn.barrier), Tf)
+            if self.rng.random() > rate:
+                missed_rate = True
+                continue
+            avail = {}
+            for c, q in rxn.consumes.items():
+                if c == self.ox_cid:
+                    avail[c] = self.ox_per_tick
+                else:
+                    avail[c] = present.get(c, 0.0)
+            try:
+                extent = min(1.0, min(avail.get(c, 0) / q for c, q in rxn.consumes.items()))
+            except ZeroDivisionError:
+                continue
+            extent = min(extent, self.burn_cap)
+            if extent <= 1e-6:
+                if any(c != self.ox_cid and avail.get(c, 0) <= 0 for c in rxn.consumes):
+                    missed_coreactant = True
+                else:
+                    missed_rate = True
+                continue
+            need = float(rxn.barrier) * extent
+            # hottest fuel slot lends the activation heat
+            fslot = -1
+            fbest = None
+            for s in range(self.K):
+                if int(self.pool_cid[cell, s]) != int(fuel):
+                    continue
+                if not float(self.pool_qty[cell, s]) > 0:
+                    continue
+                try:
+                    nat = float(np.sum(self._counts(int(fuel))))
+                    C = 3.0 * float(K_B) * nat * float(self.pool_qty[cell, s])
+                    T = float(self.U_lump[cell, s]) / C if C > 0 else None
+                except Exception:
+                    T = None
+                if T is not None and (fbest is None or T > fbest):
+                    fbest = T
+                    fslot = s
+            if fslot < 0 or float(self.U_lump[cell, fslot]) < need - 1e-12:
+                failed_react = True
+                continue
+            reactants = {c: avail[c] / extent for c in rxn.consumes}
+            res = chem.react(reactants, rxn, float(rxn.barrier), T=Tf)
+            if not res.ok:
+                failed_react = True
+                continue
+            self.U_lump[cell, fslot] = float(self.U_lump[cell, fslot]) - need
+            H_cons = 0.0
+            for c, q in res.consumed.items():
+                if c != self.ox_cid:
+                    _got, Qc = self._unified_consume(cell, c, q * extent)
+                    H_cons += Qc
+                else:
+                    self._atm_atoms = self._atm_atoms - self._counts(c) * (q * extent)
+                    try:
+                        self._atm_H -= float(chem.formation_energy(int(c))) * float(q * extent)
+                    except Exception:
+                        pass
+            released = float(res.released) * extent
+            heat = float(res.heat) * extent
+            total_in = H_cons + released + heat
+            ash = []  # (slot, C_lump) product lumps staying in the cell
+            gasC = 0.0
+            for c, q in res.produced.items():
+                atoms, _ = chem.graph(int(c))
+                if len(atoms) <= 2:
+                    self._atm_atoms = self._atm_atoms + self._counts(c) * (q * extent)
+                    try:
+                        self._atm_H += float(chem.formation_energy(int(c))) * float(q * extent)
+                    except Exception:
+                        pass
+                    try:
+                        gasC += 3.0 * float(K_B) * float(np.sum(self._counts(int(c)))) * float(q * extent)
+                    except Exception:
+                        pass
+                else:
+                    self._put_raw(cell, int(c), q * extent)
+                    for s in range(self.K):
+                        if int(self.pool_cid[cell, s]) == int(c) \
+                                and float(self.pool_qty[cell, s]) > 0:
+                            try:
+                                C = 3.0 * float(K_B) * float(np.sum(self._counts(int(c)))) \
+                                    * float(self.pool_qty[cell, s])
+                            except Exception:
+                                C = 0.0
+                            if C > 0:
+                                ash.append((s, C))
+                            break
+            recips = list(ash)
+            if fslot >= 0 and int(self.pool_cid[cell, fslot]) == int(fuel) \
+                    and float(self.pool_qty[cell, fslot]) > 0:
+                try:
+                    Cf = 3.0 * float(K_B) * float(np.sum(self._counts(int(fuel)))) \
+                        * float(self.pool_qty[cell, fslot])
+                except Exception:
+                    Cf = 0.0
+                if Cf > 0:
+                    recips.append((fslot, Cf))
+            W = gasC + sum(C for _, C in recips)
+            if W > 0:
+                for s, C in recips:
+                    self.U_lump[cell, s] = float(self.U_lump[cell, s]) \
+                        + total_in * (C / W)
+                if gasC > 0:
+                    self.U[cell] = float(self.U[cell]) + total_in * (gasC / W)
+            else:
+                self.U[cell] = float(self.U[cell]) + total_in
+            try:
+                cc = float(np.asarray(self._C, dtype=np.float64)[cell])
+            except Exception:
+                cc = 0.0
+            if cc > 0:
+                self.T_cell[cell] = float(self.U[cell]) / cc
+            fuel_mass = sum(chem.mass(c) * q for c, q in res.consumed.items()
+                            if c != self.ox_cid) * extent
+            self.burned_mass += fuel_mass
+            self._burned_mark[cell] += fuel_mass
+            self.fire_events += 1
+            if cell not in self._ignited:
+                self._ignited.add(cell)
+                self.ignitions += 1
+            return float(-dh * extent)
+        if missed_coreactant:
+            self.fire_no_oxidiser += 1
+        elif failed_react or missed_rate:
+            self.fire_below_barrier += 1
+        return 0.0
+
     def _burn_cell_formation(self, cell):
         """Formation-mode fire: borrow barrier from U, return both outputs to U."""
+        if self._unified_active():
+            return self._burn_cell_unified(cell)
         chem = self.sim.chem
         cell = int(cell)
         if self._composition_active():
@@ -1611,17 +2140,32 @@ class PoolLayer(Layer):
                         dH = -H * want
                 # commit
                 rem = want
+                unified = self._unified_active()
+                if unified:
+                    self._ensure_U_lump()
                 for s in range(self.K):
                     if rem <= 0:
                         break
                     if int(self.pool_cid[cell, s]) != cid:
                         continue
                     take = min(float(self.pool_qty[cell, s]), rem)
+                    if unified and take > 0:
+                        # decayed matter stays in the cell: its heat moves
+                        # to the cell (same-T split, ledger-neutral).
+                        Q = self._lump_split_heat(cell, s, take, float(
+                            self.pool_qty[cell, s]))
+                        self.U[cell] = float(self.U[cell]) + Q
                     self.pool_qty[cell, s] = np.float32(float(self.pool_qty[cell, s]) - take)
                     rem -= take
                     if float(self.pool_qty[cell, s]) <= 1e-9:
                         self.pool_cid[cell, s] = -1
                         self.pool_qty[cell, s] = 0.0
+                        if unified:
+                            # slot emptied below the dust floor: any rounding
+                            # residue heat returns to the cell.
+                            self.U[cell] = float(self.U[cell]) + float(
+                                self.U_lump[cell, s])
+                            self.U_lump[cell, s] = 0.0
                 done = want - max(0.0, rem)
                 if done > 0:
                     counts = self._counts(cid)
@@ -1633,6 +2177,13 @@ class PoolLayer(Layer):
                         except Exception:
                             pass
         empty = (self.pool_qty <= 1e-9) & (self.pool_cid >= 0)
+        if self._unified_active():
+            # cleared slots return any residual heat to their cells.
+            self._ensure_U_lump()
+            res = (np.asarray(self.U_lump, dtype=np.float64)
+                   * empty.astype(np.float64)).sum(axis=1)
+            self.U = np.asarray(self.U, dtype=np.float64) + res
+            self.U_lump[empty] = 0.0
         self.pool_cid[empty] = -1
         self.pool_qty[empty] = 0.0
         if self._composition_active():
@@ -1760,6 +2311,9 @@ class PoolLayer(Layer):
             self._burn_cell(int(cell))
         # conservative edge flows on unique right/down edges, per-cell C
         self._refresh_C()
+        if self._unified_active():
+            # K3a lump<->cell exchange before edge diffusion and cooling.
+            self._lump_exchange()
         w = int(sim.cfg.width)
         h = int(sim.cfg.height)
         Cc = np.asarray(self._C, dtype=np.float64)
@@ -2034,7 +2588,7 @@ class PoolLayer(Layer):
 
     def metrics(self):
         lumps = int(np.sum((self.pool_cid >= 0) & (self.pool_qty > 0)))
-        return dict(pool_lumps=lumps,
+        out = dict(pool_lumps=lumps,
                     pool_lumps_per_cell=lumps / max(1, self.C),
                     pool_merged_mass=float(self.merged_mass),
                     pool_mineralized_mass=float(self.mineralized_mass),
@@ -2065,6 +2619,16 @@ class PoolLayer(Layer):
                     pool_atm_mass=float(
                         self._atm_atoms @ self.sim.chem.elem_mass),
                     pool_trash_seen=int(self.trash_seen))
+        if self._unified_active():
+            try:
+                Tl = self.lump_T()
+                live = (self.pool_cid >= 0) & (self.pool_qty > 0)
+                out["pool_max_T_lump"] = float(Tl[live].max()) if np.any(live) else float("nan")
+                out["pool_U_lump"] = float(np.asarray(self.U_lump, dtype=np.float64).sum())
+            except Exception:
+                out["pool_max_T_lump"] = float("nan")
+                out["pool_U_lump"] = 0.0
+        return out
 
     def diagnose(self):
         """Round-2 structural report: lump-size distribution, share of mass
@@ -2149,7 +2713,12 @@ class PoolLayer(Layer):
                     exploration=self.exploration,
                     heat_cost=self.heat_cost, burn_cap=self.burn_cap,
                     ox_per_tick=self.ox_per_tick,
-                    exchange_fire=bool(self.exchange_fire))
+                    exchange_fire=bool(self.exchange_fire),
+                     kinetics=getattr(self, "kinetics_mode", "threshold"),
+                     U_lump=(np.asarray(getattr(self, "U_lump", None),
+                                        dtype=np.float64).copy()
+                             if getattr(self, "U_lump", None) is not None
+                             else None))
 
     def load_state_dict(self, d):
         self.pool_cid = np.array(d["pool_cid"], dtype=np.int32).copy()
@@ -2207,6 +2776,18 @@ class PoolLayer(Layer):
         self.heat_capacity_mode = str(d.get("heat_capacity", getattr(self, "heat_capacity_mode", "constant")))
         if self.heat_capacity_mode not in ("constant", "composition"):
             self.heat_capacity_mode = "constant"
+        self.kinetics_mode = str(d.get("kinetics", getattr(self, "kinetics_mode", "threshold")))
+        if self.kinetics_mode not in ("threshold", "unified"):
+            self.kinetics_mode = "threshold"
+        ul = d.get("U_lump", None)
+        if ul is not None:
+            try:
+                ul = np.array(ul, dtype=np.float64).copy()
+            except Exception:
+                ul = None
+        if ul is None or ul.shape != (self.C, self.K):
+            ul = np.zeros((self.C, self.K), dtype=np.float64)
+        self.U_lump = ul
         self._C = None
         self._evict_move = None
         if self._composition_active():
@@ -2249,6 +2830,13 @@ def enable_pool(sim, **kwargs):
             U0 = float(np.asarray(layer.U, dtype=np.float64).sum())
         except Exception:
             U0 = 0.0
+        try:
+            # unified kinetics: lump heat is stored energy too.
+            ul = getattr(layer, "U_lump", None)
+            if ul is not None:
+                U0 += float(np.asarray(ul, dtype=np.float64).sum())
+        except Exception:
+            pass
         sim._initial_U = float(getattr(sim, "_initial_U", 0.0)) + U0
         try:
             sim.chem.ox_cid = int(layer.ox_cid)

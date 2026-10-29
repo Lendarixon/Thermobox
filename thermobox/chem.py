@@ -32,9 +32,12 @@ class Chem(ChemAPI):
     FOLD_USES = 8
     FOLD_STABILITY = 0.6
 
-    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy"):
+    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy", barrier: str = "legacy"):
         if thermodynamics not in ("legacy", "formation"):
             raise ValueError("thermodynamics must be legacy or formation")
+        if barrier not in ("legacy", "bonds"):
+            raise ValueError("barrier must be legacy or bonds")
+        self.barrier = barrier
         self.thermodynamics = thermodynamics
         if not isinstance(n_elements, Integral) or not MIN_ELEMENTS <= n_elements <= MAX_ELEMENTS:
             raise ValueError("n_elements must be in 8..16")
@@ -70,6 +73,7 @@ class Chem(ChemAPI):
                 "b2": np.zeros(PROP_DIM, dtype=np.float32),
             }
         self._graphs, self._masses, self._energies, self._features = [], [], [], []
+        self._bond_multisets = []
         self._interned = {}
         self._input_cache = {}
         self._assembly = {}
@@ -221,6 +225,11 @@ class Chem(ChemAPI):
         self._masses.append(float(sum(float(self.elem_mass[e]) for e in atoms)))
         self._energies.append(self._energy(atoms, bonds))
         self._features.append(self._make_features(atoms, bonds))
+        ms = Counter()
+        for i, j, order in bonds:
+            a, b = int(atoms[i]), int(atoms[j])
+            ms[(min(a, b), max(a, b), int(order))] += 1
+        self._bond_multisets.append(ms)
         if cacheable:
             if len(cache) >= 65536:
                 cache.clear()
@@ -375,6 +384,45 @@ class Chem(ChemAPI):
         hold = float(self.properties(cid)[P_RETENTION])
         return hold * np.asarray(prev) + (1 - hold) * self.threshold_gate(cid, x)
 
+    def _bond_e_type(self, typ):
+        a, b, order = int(typ[0]), int(typ[1]), int(typ[2])
+        if getattr(self, "physics", False):
+            si = float(self.elements.bond_scale[a])
+            sj = float(self.elements.bond_scale[b])
+            eni = float(self.elements.eneg[a])
+            enj = float(self.elements.eneg[b])
+            return float(float(order) * np.sqrt(si * sj) * (1.0 + 0.5 * abs(eni - enj)))
+        ma = float(self.elem_mass[a])
+        mb = float(self.elem_mass[b])
+        delta = float(self.elem_eneg[a]) - float(self.elem_eneg[b])
+        return float(float(order) * (1.6 + 0.6 * delta * delta - 0.08 * np.sqrt(ma * mb)))
+
+    def _changed_bond_w(self, consumes, produces):
+        store = getattr(self, "_bond_multisets", None)
+        def _ms(cid):
+            if store is not None:
+                return store[self._cid(cid)]
+            atoms, bonds = self._graphs[self._cid(cid)]
+            ms = Counter()
+            for i, j, order in bonds:
+                x, y = int(atoms[i]), int(atoms[j])
+                ms[(min(x, y), max(x, y), int(order))] += 1
+            return ms
+        r = Counter()
+        for cid, q in consumes.items():
+            ms = _ms(cid)
+            for t, c in ms.items():
+                r[t] += c * int(q)
+        p = Counter()
+        for cid, q in produces.items():
+            ms = _ms(cid)
+            for t, c in ms.items():
+                p[t] += c * int(q)
+        changed = set((r - p).keys()) | set((p - r).keys())
+        if not changed:
+            return 0.0
+        return float(min(self._bond_e_type(t) for t in changed))
+
     def _reaction(self, consumes, products, catalysts, T: float | None = None):
         produces = dict(Counter(products))
         # Thermodynamics of interned graphs never change during property fit.
@@ -384,13 +432,27 @@ class Chem(ChemAPI):
             cache = self._thermo_cache = {}
         is_phys = getattr(self, "physics", False)
         temp = float(self.temperature if T is None else T) if is_phys else None
-        key = (tuple(produces.items()), tuple(consumes.items())) if not is_phys else (tuple(produces.items()), tuple(consumes.items()), temp)
+        mode = getattr(self, "barrier", "legacy")
+        key = (tuple(produces.items()), tuple(consumes.items()), mode) if not is_phys else (tuple(produces.items()), tuple(consumes.items()), temp, mode)
         value = cache.get(key)
         if value is None:
             dh = (sum(self.formation_energy(c) * q for c, q in produces.items())
                   - sum(self.formation_energy(c) * q for c, q in consumes.items()))
             n = sum(len(self.graph(c)[0]) * q for c, q in consumes.items())
-            if is_phys:
+            if mode == "bonds":
+                if is_phys:
+                    from .physics.thermo import entropy_change, gibbs
+                    n_before = sum(consumes.values())
+                    n_after = sum(produces.values())
+                    dS = entropy_change(n_before, n_after, n)
+                    dg = float(gibbs(dh, dS, temp))
+                else:
+                    dg = float(dh)
+                h_r = sum(self.formation_energy(c) * q for c, q in consumes.items())
+                h_p = sum(self.formation_energy(c) * q for c, q in produces.items())
+                w = float(self._changed_bond_w(dict(consumes), dict(produces)))
+                barrier = float(max(h_r, h_p) + w - h_r)
+            elif is_phys:
                 from .physics.thermo import entropy_change, gibbs
                 n_before = sum(consumes.values())
                 n_after = sum(produces.values())

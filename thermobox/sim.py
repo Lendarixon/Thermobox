@@ -528,6 +528,8 @@ class Sim:
         if pool is None:
             return 0.0
         try:
+            if hasattr(pool, "heat_total"):
+                return float(pool.heat_total())
             return float(np.asarray(pool.U, dtype=np.float64).sum())
         except Exception:
             try:

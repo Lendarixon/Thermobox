@@ -1,0 +1,50 @@
+{
+ "threshold_seed1": {
+  "maxT": 1.0336,
+  "ignitions": 0,
+  "ignited_cells": 0,
+  "deaths": 0,
+  "mass_drift": -3.356962855851449e-08,
+  "erel": 7.65167340499695e-08
+ },
+ "threshold_seed2": {
+  "maxT": 1.028,
+  "ignitions": 0,
+  "ignited_cells": 0,
+  "deaths": 0,
+  "mass_drift": -1.800897398833353e-08,
+  "erel": 2.1302548895060558e-07
+ },
+ "threshold_seed3": {
+  "maxT": 1.046,
+  "ignitions": 0,
+  "ignited_cells": 0,
+  "deaths": 0,
+  "mass_drift": -3.653020796979984e-08,
+  "erel": 6.3552126902539624e-09
+ },
+ "unified_seed1": {
+  "maxT": 1.0547,
+  "ignitions": 0,
+  "ignited_cells": 0,
+  "deaths": 0,
+  "mass_drift": -2.0645285997911176e-08,
+  "erel": 8.340994705598633e-08
+ },
+ "unified_seed2": {
+  "maxT": 1.0452,
+  "ignitions": 0,
+  "ignited_cells": 0,
+  "deaths": 0,
+  "mass_drift": -2.6119547288575257e-08,
+  "erel": 2.126290641979727e-07
+ },
+ "unified_seed3": {
+  "maxT": 1.0789,
+  "ignitions": 0,
+  "ignited_cells": 0,
+  "deaths": 0,
+  "mass_drift": -1.5137442231734053e-08,
+  "erel": 3.0869117988990576e-09
+ }
+}
