@@ -66,6 +66,7 @@ class WorldConfig:
     soil: bool = False
     planet: bool = False
     tribes: bool = False
+    decider: str = "legacy"  # "legacy" (sim._choose) or "energy" (decide_energy.choose)
     dtype = np.float32
 
 

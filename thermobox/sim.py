@@ -1580,7 +1580,11 @@ class Sim:
                 deciders = np.append(deciders, self.player)
         self._observe_batch(deciders)
         autonomous = deciders[~a["is_player"][deciders]]
-        actions = self._choose(autonomous)
+        if getattr(self.cfg, "decider", "legacy") == "energy":
+            from .decide_energy import choose as _choose_energy
+            actions = _choose_energy(self, autonomous)
+        else:
+            actions = self._choose(autonomous)
         for i in deciders[a["is_player"][deciders]]:
             d = self._player_action
             self._player_action = None
