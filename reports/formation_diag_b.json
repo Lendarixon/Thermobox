@@ -1,0 +1,341 @@
+{
+ "_selftest": {
+  "scalar_idx2": 0.0,
+  "fancy_idx01": [
+   1.0,
+   2.0
+  ],
+  "keys": [
+   "formation_diag_b.selftest"
+  ],
+  "calls": {
+   "formation_diag_b.selftest": 1
+  }
+ },
+ "_lines": {
+  "sim._pay": "thermobox/sim.py:574 (def 572; move-cost caller 1628)",
+  "sim._consume": "thermobox/sim.py:1260 legacy credit; formation debit 1315 / credit 1339 (dispatcher 1241)",
+  "sim._reaction": "thermobox/sim.py:1057 legacy debit; formation 1158/1172/1182 (dispatcher 965)",
+  "sim._invest": "thermobox/sim.py:1222 (via sim._pay)",
+  "sim._die": "thermobox/sim.py:1397 (via sim._pay)",
+  "sim._knowledge": "thermobox/sim.py:1497 (repo upkeep)",
+  "sim.step(metabolism)": "thermobox/sim.py:1744 (branches 1744/1751/1756)",
+  "world_pool.heat": "thermobox/world_pool.py:588 (def 563)",
+  "world_pool._honest_pay_heat": "thermobox/world_pool.py:776",
+  "violence.seize": "thermobox/violence.py:110 (def 94)",
+  "genetics.reproduce": "thermobox/genetics.py:153-154"
+ },
+ "seed1_formation": {
+  "e_start": [
+   80.4713,
+   73.1705,
+   79.1811,
+   73.9095
+  ],
+  "e_end": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "paths": {
+   "sim._knowledge": [
+    -0.0255,
+    0.0,
+    -0.0155,
+    -0.001
+   ],
+   "sim._consume": [
+    12.103,
+    4.2914,
+    6.9678,
+    15.2112
+   ],
+   "sim._die": [
+    -61.6194,
+    -57.1049,
+    -58.1868,
+    -67.7773
+   ],
+   "sim.step(metabolism)": [
+    -30.9295,
+    -20.3569,
+    -27.9465,
+    -21.3425
+   ]
+  },
+  "calls": {
+   "sim._knowledge": 40,
+   "sim._consume": 15,
+   "sim._die": 4
+  },
+  "hook_paths": {
+   "sim.step": [
+    -30.9295,
+    -20.3569,
+    -27.9465,
+    -21.3425
+   ],
+   "sim._knowledge": [
+    -0.0255,
+    0.0,
+    -0.0155,
+    -0.001
+   ]
+  },
+  "hook_lines": {
+   "sim.step": [
+    "sim.py:1744"
+   ],
+   "sim._knowledge": [
+    "sim.py:1497"
+   ]
+  },
+  "residual": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "seed1_legacy": {
+  "e_start": [
+   80.4713,
+   73.1705,
+   79.1811,
+   73.9095
+  ],
+  "e_end": [
+   76.0921,
+   53.5161,
+   59.7451,
+   67.4637
+  ],
+  "paths": {
+   "sim._knowledge": [
+    -0.0565,
+    0.0,
+    -0.0325,
+    -0.028
+   ],
+   "sim._consume": [
+    43.4831,
+    33.3696,
+    23.8904,
+    34.4593
+   ],
+   "sim._reaction": [
+    0.0,
+    -1.6495,
+    0.0,
+    0.0
+   ],
+   "sim._pay": [
+    -0.1,
+    -0.1,
+    -0.1,
+    0.0
+   ],
+   "sim.step(metabolism)": [
+    -47.7058,
+    -51.2744,
+    -43.1938,
+    -40.8771
+   ]
+  },
+  "calls": {
+   "sim._knowledge": 40,
+   "sim._consume": 11,
+   "sim._reaction": 1,
+   "sim._pay": 3
+  },
+  "hook_paths": {
+   "sim.step": [
+    -47.7058,
+    -51.2744,
+    -43.1938,
+    -40.8771
+   ],
+   "sim._knowledge": [
+    -0.0565,
+    0.0,
+    -0.0325,
+    -0.028
+   ]
+  },
+  "hook_lines": {
+   "sim.step": [
+    "sim.py:1744"
+   ],
+   "sim._knowledge": [
+    "sim.py:1497"
+   ]
+  },
+  "residual": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "seed3_formation": {
+  "e_start": [
+   78.0715,
+   75.5845,
+   71.8294,
+   74.9123
+  ],
+  "e_end": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "paths": {
+   "sim._knowledge": [
+    -0.005,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "sim._consume": [
+    14.5459,
+    5.3116,
+    16.4809,
+    6.6223
+   ],
+   "sim._pay": [
+    0.0,
+    -0.1,
+    0.0,
+    0.0
+   ],
+   "sim._die": [
+    -62.979,
+    -50.8364,
+    -68.6913,
+    -58.0016
+   ],
+   "sim.step(metabolism)": [
+    -29.6334,
+    -29.9598,
+    -19.619,
+    -23.5329
+   ]
+  },
+  "calls": {
+   "sim._knowledge": 40,
+   "sim._consume": 15,
+   "sim._pay": 1,
+   "sim._die": 4
+  },
+  "hook_paths": {
+   "sim.step": [
+    -29.6334,
+    -29.9598,
+    -19.619,
+    -23.5329
+   ],
+   "sim._knowledge": [
+    -0.005,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "hook_lines": {
+   "sim.step": [
+    "sim.py:1744"
+   ],
+   "sim._knowledge": [
+    "sim.py:1497"
+   ]
+  },
+  "residual": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "seed3_legacy": {
+  "e_start": [
+   78.0715,
+   75.5845,
+   71.8294,
+   74.9123
+  ],
+  "e_end": [
+   83.8901,
+   64.621,
+   74.882,
+   78.4489
+  ],
+  "paths": {
+   "sim._knowledge": [
+    -0.0175,
+    -0.0385,
+    0.0,
+    0.0
+   ],
+   "world_pool.heat": [
+    -3.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "sim._pay": [
+    -0.2,
+    -0.2,
+    -0.2,
+    -0.3
+   ],
+   "sim._consume": [
+    51.4397,
+    33.8174,
+    39.0861,
+    46.8146
+   ],
+   "sim.step(metabolism)": [
+    -42.4035,
+    -44.5425,
+    -35.8335,
+    -42.978
+   ]
+  },
+  "calls": {
+   "sim._knowledge": 40,
+   "world_pool.heat": 1,
+   "sim._pay": 9,
+   "sim._consume": 11
+  },
+  "hook_paths": {
+   "sim.step": [
+    -42.4035,
+    -44.5425,
+    -35.8335,
+    -42.978
+   ],
+   "sim._knowledge": [
+    -0.0175,
+    -0.0385,
+    0.0,
+    0.0
+   ]
+  },
+  "hook_lines": {
+   "sim.step": [
+    "sim.py:1744"
+   ],
+   "sim._knowledge": [
+    "sim.py:1497"
+   ]
+  },
+  "residual": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ }
+}
