@@ -54,7 +54,7 @@ from .contracts import (
 )
 from .layers import Layer
 from . import inventory as inv, knowledge
-from .physics.thermo import arrhenius
+from .physics.thermo import arrhenius, K_B
 
 #: ambient reference temperature (reduced units, same convention as physics)
 T_AMBIENT = 1.0
@@ -66,10 +66,18 @@ class PoolLayer(Layer):
     def __init__(self, sim, K=8, ignition_T=1.6, tolerable_T=2.0,
                  heat_cap=6.0, cooling_rate=0.05, diffusion_rate=0.10,
                  exploration=0.03, heat_cost=3.0, burn_cap=2.0,
-                 ox_per_tick=3.0, exchange_fire=False, honest_sensing=False):
+                 ox_per_tick=3.0, exchange_fire=False, honest_sensing=False,
+                 heat_capacity="constant"):
+        """heat_capacity: 'constant' (default, legacy behaviour bit-identical)
+        or 'composition' (formation mode only): per-cell C_c = 3*K_B*N_c
+        (Dulong-Petit) where N_c counts pool-lump atoms + the cell's share of
+        eco matter (stock/biomass/waste/overflow) + atmosphere share. In
+        legacy mode 'composition' behaves exactly as 'constant'."""
         super().__init__(sim)
         if int(K) < 2:
             raise ValueError("K must be >= 2")
+        if heat_capacity not in ("constant", "composition"):
+            raise ValueError("heat_capacity must be 'constant' or 'composition'")
         for v in (ignition_T, tolerable_T, heat_cap, heat_cost, burn_cap,
                   ox_per_tick):
             if not np.isfinite(v) or v <= 0:
@@ -89,6 +97,9 @@ class PoolLayer(Layer):
         self.ox_per_tick = float(ox_per_tick)
         self.exchange_fire = bool(exchange_fire)
         self.honest_sensing = bool(honest_sensing)
+        self.heat_capacity_mode = str(heat_capacity)
+        self._C = None  # per-cell heat capacity cache (composition mode)
+        self._evict_move = None  # stash for eviction U-transfer (composition)
         self.sensor_rng = np.random.default_rng(int(sim.cfg.seed) + 100003)
         self.censored = 0
         self.ambiguous = 0
@@ -134,10 +145,96 @@ class PoolLayer(Layer):
         self._boundary_input = 0.0
         self.fire_lists = {}
 
+    def _composition_active(self):
+        """True only in formation mode with heat_capacity='composition'.
+        Legacy mode always uses the constant heat_cap (bit-identical)."""
+        return (bool(getattr(self, "formation", False))
+                and getattr(self, "heat_capacity_mode", "constant") == "composition")
+
+    def _cell_C(self):
+        """Per-cell heat capacity array.
+
+        Constant mode: uniform heat_cap (legacy behaviour, exact).
+        Composition mode (formation only): C_c = 3*K_B*N_c (Dulong-Petit),
+        N_c = pool-lump atoms + the cell's eco matter (stock atoms, biomass
+        molecules x atoms, waste molecules x atoms, overflow molecules x
+        atoms) + atmosphere share _atm_atoms.sum()/n_cells. No floor
+        constant; the atmosphere share keeps N_c > 0 and C_c > 0 is asserted.
+        """
+        if not self._composition_active():
+            return np.full(self.C, float(self.heat_cap), dtype=np.float64)
+        eco = self.sim.eco
+        n = np.zeros(self.C, dtype=np.float64)
+        for cid in np.unique(self.pool_cid):
+            cid = int(cid)
+            if cid < 0:
+                continue
+            m = (self.pool_cid == cid)
+            q = np.where(m, self.pool_qty.astype(np.float64), 0.0).sum(axis=1)
+            n += q * float(np.sum(self._counts(cid)))
+        try:
+            n += np.asarray(eco.stock, dtype=np.float64).sum(axis=1)
+        except Exception:
+            pass
+        try:
+            bio = np.asarray(eco.bio, dtype=np.float64)
+            for k in range(min(2, bio.shape[1])):
+                n += bio[:, k] * float(np.sum(self._counts(int(eco.bio_cids[k]))))
+        except Exception:
+            pass
+        try:
+            wc = np.asarray(eco.waste_cid)
+            wq = np.asarray(eco.waste_qty, dtype=np.float64)
+            for cid in np.unique(wc):
+                cid = int(cid)
+                if cid < 0:
+                    continue
+                n += np.where(wc == cid, wq, 0.0).sum(axis=1) * float(np.sum(self._counts(cid)))
+        except Exception:
+            pass
+        try:
+            for (cell, cid), qty in dict(getattr(eco, "overflow", {})).items():
+                n[int(cell)] += float(qty) * float(np.sum(self._counts(int(cid))))
+        except Exception:
+            pass
+        try:
+            n += float(np.asarray(self._atm_atoms, dtype=np.float64).sum()) / max(1, self.C)
+        except Exception:
+            pass
+        C = 3.0 * float(K_B) * n
+        assert np.all(C > 0), "composition heat capacity must be positive"
+        return C
+
+    def _refresh_C(self):
+        """Recompute the per-cell heat capacity cache and re-derive T from U.
+
+        Called once per tick plus after every pool-visible matter transfer
+        (take/put/scavenge/weathering/burn). Stale between refreshes when
+        matter moves through channels the pool cannot see (eco harvest,
+        agent eat/consume, emissions, death drops, regrow/diffuse/biology);
+        U itself stays exact, only T_cell derived from a stale C is briefly
+        off. In constant mode this is just the legacy T sync.
+        """
+        if not self._composition_active():
+            self._sync_T_from_U()
+            return
+        self._C = self._cell_C()
+        self.T_cell = np.asarray(self.U, dtype=np.float64) / self._C
+
     def _sync_T_from_U(self):
+        if self._composition_active():
+            if self._C is None or len(np.asarray(self._C)) != self.C:
+                self._C = self._cell_C()
+            self.T_cell = np.asarray(self.U, dtype=np.float64) / self._C
+            return
         self.T_cell = np.asarray(self.U, dtype=np.float64) / float(self.heat_cap)
 
     def _sync_U_from_T(self):
+        if self._composition_active():
+            if self._C is None or len(np.asarray(self._C)) != self.C:
+                self._C = self._cell_C()
+            self.U = np.asarray(self.T_cell, dtype=np.float64) * self._C
+            return
         self.U = np.asarray(self.T_cell, dtype=np.float64) * float(self.heat_cap)
 
     def set_temperature_for_test(self, cell, T):
@@ -147,11 +244,16 @@ class PoolLayer(Layer):
         if not self.formation:
             self.T_cell[cell] = T
             return 0.0
+        self._refresh_C()
+        if self._composition_active():
+            C = np.asarray(self._C, dtype=np.float64)
+        else:
+            C = np.full(self.C, float(self.heat_cap), dtype=np.float64)
         old_U = float(self.U[cell])
-        new_U = float(self.heat_cap) * T
+        new_U = float(C[cell]) * T
         dU = new_U - old_U
         self.U[cell] = new_U
-        self._sync_T_from_U()
+        self._refresh_C()
         self._boundary_input += dU
         try:
             self.sim._energy_boundary += dU
@@ -187,6 +289,12 @@ class PoolLayer(Layer):
             self._seed_planet()
             self._find_fire_reactions()
             self._seeded = True
+        if self._composition_active():
+            # Start at ambient temperature with composition capacity so the
+            # seeded planet carries no spurious sensible heat.
+            self._refresh_C()
+            self.U = np.asarray(self._C, dtype=np.float64) * T_AMBIENT
+            self._sync_T_from_U()
 
     def _seed_planet(self):
         """Seed each cell with a few lumps of interned COMPOUNDS (minerals /
@@ -381,7 +489,31 @@ class PoolLayer(Layer):
     # --- split / merge -------------------------------------------------
     def take(self, cell, cid, qty):
         """Split up to qty off the cell's lump of cid. Never more than
-        exists, never teleport (cell-local only). Returns qty taken."""
+        exists, never teleport (cell-local only). Returns qty taken.
+
+        Composition mode: the removed matter carries its sensible heat
+        3*K_B*n_moved*T_cell out of U, booked to the exterior bath balance
+        (_bath_exchange / _exported_heat) so the formation energy ledger
+        still closes; T_cell is then unchanged by the removal."""
+        if not self._composition_active():
+            return self._take_raw(cell, cid, qty)
+        cell, cid = int(cell), int(cid)
+        self._refresh_C()
+        T = float(np.asarray(self.U, dtype=np.float64)[cell]
+                  / np.asarray(self._C, dtype=np.float64)[cell])
+        got = self._take_raw(cell, cid, qty)
+        if got > 0:
+            moved = float(got) * float(np.sum(self._counts(cid)))
+            Q = 3.0 * float(K_B) * moved * T
+            self.U[cell] -= Q
+            self._bath_exchange += Q
+            if Q > 0:
+                self._exported_heat += Q
+            self._refresh_C()
+        return got
+
+    def _take_raw(self, cell, cid, qty):
+        """Original take body without heat bookkeeping (internal use)."""
         cell, cid, qty = int(cell), int(cid), float(qty)
         if not 0 <= cell < self.C or qty <= 0:
             return 0.0
@@ -423,7 +555,33 @@ class PoolLayer(Layer):
         ecology.stock (its actual atoms). Mass is conserved; moved/dissolved
         mass reported in metrics together with the eviction report. Cross-cid
         merging is refused (it would invent a compound). Returns qty merged.
+
+        Composition mode: incoming matter arrives under the ambient-free
+        assumption (it carries no sensible heat into U, so T_cell drops as C
+        grows); a victim lump moved to a neighbour carries its sensible heat
+        with it (U transfer, ledger-neutral). A victim mineralised into
+        eco.stock stays in the same cell, so C and T are unchanged.
         """
+        if not self._composition_active():
+            return self._put_raw(cell, cid, qty)
+        cell, cid = int(cell), int(cid)
+        self._refresh_C()
+        Tsrc = float(np.asarray(self.U, dtype=np.float64)[cell]
+                     / np.asarray(self._C, dtype=np.float64)[cell])
+        self._evict_move = None
+        got = self._put_raw(cell, cid, qty)
+        mv = self._evict_move
+        self._evict_move = None
+        if mv is not None:
+            src, dst, nat = mv
+            Q = 3.0 * float(K_B) * float(nat) * Tsrc
+            self.U[int(src)] -= Q
+            self.U[int(dst)] += Q
+        self._refresh_C()
+        return got
+
+    def _put_raw(self, cell, cid, qty):
+        """Original put body without heat-capacity bookkeeping."""
         cell, cid, qty = int(cell), int(cid), float(qty)
         if not 0 <= cell < self.C or qty <= 0:
             return 0.0
@@ -455,6 +613,12 @@ class PoolLayer(Layer):
                     moved = True
                     break
             if moved:
+                if self._composition_active():
+                    try:
+                        nat = float(vqty) * float(np.sum(self._counts(vcid)))
+                    except Exception:
+                        nat = 0.0
+                    self._evict_move = (int(cell), int(nb), nat)
                 break
         if not moved:
             if getattr(self, "formation", False):
@@ -549,7 +713,9 @@ class PoolLayer(Layer):
                         wc[cell, s] = -1
                         wq[cell, s] = 0.0
                 if mv - rem > 0:
-                    self.put(int(cell), cid, mv - rem)
+                    self._put_raw(int(cell), cid, mv - rem)
+        if self._composition_active():
+            self._refresh_C()
 
     def lump_stability(self, cid):
         """Compound stability for durable-structure reads (buildings are
@@ -704,8 +870,13 @@ class PoolLayer(Layer):
             items = sorted(top)
         if getattr(self, "formation", False):
             try:
-                Ttrue = float(np.asarray(self.U, dtype=np.float64)[cell]
-                              / float(self.heat_cap))
+                if self._composition_active():
+                    self._refresh_C()
+                    Ttrue = float(np.asarray(self.U, dtype=np.float64)[cell]
+                                  / np.asarray(self._C, dtype=np.float64)[cell])
+                else:
+                    Ttrue = float(np.asarray(self.U, dtype=np.float64)[cell]
+                                  / float(self.heat_cap))
             except Exception:
                 Ttrue = float(self.T_cell[cell])
         else:
@@ -750,12 +921,19 @@ class PoolLayer(Layer):
         T = float(rec["T0"])
         paid = dict(rec.get("paid_by_tick", {}))
         t0 = int(rec["tick"])
+        try:
+            if self._composition_active() and self._C is not None:
+                _Ccap = float(np.asarray(self._C, dtype=np.float64)[int(rec.get("cell", 0))])
+            else:
+                _Ccap = float(self.heat_cap)
+        except Exception:
+            _Ccap = float(self.heat_cap)
         if t0 in paid:
-            T += float(paid[t0]) / float(self.heat_cap)
+            T += float(paid[t0]) / _Ccap
         for t in range(t0 + 1, int(current_tick)):
             T = Tamb + (T - Tamb) * f
             if t in paid:
-                T += float(paid[t]) / float(self.heat_cap)
+                T += float(paid[t]) / _Ccap
         # decay from last transport to now (current measurement is
         # post-transport, pre-heat of current tick)
         if int(current_tick) > t0:
@@ -1074,7 +1252,12 @@ class PoolLayer(Layer):
         """Formation-mode fire: borrow barrier from U, return both outputs to U."""
         chem = self.sim.chem
         cell = int(cell)
-        T = float(self.U[cell] / float(self.heat_cap))
+        if self._composition_active():
+            self._refresh_C()
+            T = float(np.asarray(self.U, dtype=np.float64)[cell]
+                      / np.asarray(self._C, dtype=np.float64)[cell])
+        else:
+            T = float(self.U[cell] / float(self.heat_cap))
         present = {}
         for s in range(self.K):
             c = int(self.pool_cid[cell, s])
@@ -1148,7 +1331,12 @@ class PoolLayer(Layer):
                 failed_react = True
                 continue
             reactants = {c: avail[c] / extent for c in rxn.consumes}
-            res = chem.react(reactants, rxn, float(rxn.barrier), T=float(self.U[cell] / float(self.heat_cap)))
+            if self._composition_active():
+                Tnow = float(np.asarray(self.U, dtype=np.float64)[cell]
+                             / np.asarray(self._C, dtype=np.float64)[cell])
+            else:
+                Tnow = float(self.U[cell] / float(self.heat_cap))
+            res = chem.react(reactants, rxn, float(rxn.barrier), T=Tnow)
             if not res.ok:
                 failed_react = True
                 continue
@@ -1158,9 +1346,11 @@ class PoolLayer(Layer):
             heat = float(res.heat) * extent
             self.U[cell] += released + heat
             # net chemical heat is -dH*extent (borrow returned via outputs)
+            # Internal transfers: matter stays in the cell/atmosphere system,
+            # so no exterior sensible-heat booking (raw variants).
             for c, q in res.consumed.items():
                 if c != self.ox_cid:
-                    self.take(cell, c, q * extent)
+                    self._take_raw(cell, c, q * extent)
                 else:
                     self._atm_atoms = self._atm_atoms - self._counts(c) * (q * extent)
                     try:
@@ -1176,8 +1366,11 @@ class PoolLayer(Layer):
                     except Exception:
                         pass
                 else:
-                    self.put(cell, int(c), q * extent)
-            self._sync_T_from_U()
+                    self._put_raw(cell, int(c), q * extent)
+            if self._composition_active():
+                self._refresh_C()
+            else:
+                self._sync_T_from_U()
             fuel_mass = sum(chem.mass(c) * q for c, q in res.consumed.items()
                             if c != self.ox_cid) * extent
             self.burned_mass += fuel_mass
@@ -1271,7 +1464,7 @@ class PoolLayer(Layer):
     def _before_step_formation(self):
         """Formation weathering through the shared per-cell solar work budget."""
         sim, eco = self.sim, self.sim.eco
-        self._sync_T_from_U()
+        self._refresh_C()
         T = self.T_cell
         for cid in np.unique(self.pool_cid):
             if cid < 0:
@@ -1330,6 +1523,9 @@ class PoolLayer(Layer):
         empty = (self.pool_qty <= 1e-9) & (self.pool_cid >= 0)
         self.pool_cid[empty] = -1
         self.pool_qty[empty] = 0.0
+        if self._composition_active():
+            # Weathering moved matter pool<->eco within cells; refresh C.
+            self._refresh_C()
 
     def after_step(self):
         if getattr(self, "formation", False):
@@ -1436,7 +1632,96 @@ class PoolLayer(Layer):
                 self.expired += 1
                 del self.pending[key]
 
+    def _after_step_composition(self):
+        """Formation tick with per-cell heat capacities.
+
+        Same structure as _after_step_formation but with C_c per cell:
+        T_c = U_c / C_c; edge conductance rate*Ci*Cj/(Ci+Cj) (reduces to the
+        legacy rate*Ccap/2 for uniform C); cooling flow cooling_rate*C_c*
+        (T_c - T_AMBIENT) booked to the same exterior balances. Tails
+        (damage/scavenge/afford/pending) mirror the constant-mode branches.
+        """
+        sim, a = self.sim, self.sim.a
+        honest = bool(getattr(self, "honest_sensing", False))
+        self._refresh_fire_search()
+        for cell in self._hot_cells():
+            self._burn_cell(int(cell))
+        # conservative edge flows on unique right/down edges, per-cell C
+        self._refresh_C()
+        w = int(sim.cfg.width)
+        h = int(sim.cfg.height)
+        Cc = np.asarray(self._C, dtype=np.float64)
+        T = np.asarray(self.U, dtype=np.float64) / Cc
+        dU = np.zeros(self.C, dtype=np.float64)
+        rate = float(self.diffusion_rate)
+        for y in range(h):
+            for x in range(w):
+                i = y * w + x
+                Ti = float(T[i])
+                if x + 1 < w:
+                    j = y * w + (x + 1)
+                    Q = rate * (Cc[i] * Cc[j] / (Cc[i] + Cc[j])) * (Ti - float(T[j]))
+                    dU[i] -= Q
+                    dU[j] += Q
+                if y + 1 < h:
+                    j = (y + 1) * w + x
+                    Q = rate * (Cc[i] * Cc[j] / (Cc[i] + Cc[j])) * (Ti - float(T[j]))
+                    dU[i] -= Q
+                    dU[j] += Q
+        self.U = np.asarray(self.U, dtype=np.float64) + dU
+        # cooling to the bath (signed exterior balance)
+        Tamb = float(T_AMBIENT)
+        T2 = np.asarray(self.U, dtype=np.float64) / Cc
+        flow = float(self.cooling_rate) * Cc * (T2 - Tamb)
+        self.U -= flow
+        self._bath_exchange += float(flow.sum())
+        self._exported_heat += float(np.sum(np.maximum(flow, 0.0)))
+        # bath supply when T<1 is a negative export already in signed balance;
+        # only positive cooling counts as exported heat above.
+        self._sync_T_from_U()
+        alive = np.flatnonzero(a["alive"])
+        if len(alive):
+            cells = (a["y"][alive].astype(int) * w
+                     + a["x"][alive].astype(int))
+            excess = self.T_cell[cells] - self.tolerable_T
+            hot = excess > 0
+            if np.any(hot):
+                rows = alive[hot]
+                a["health"][rows] = np.maximum(
+                    0.0, a["health"][rows] - 0.02 * excess[hot]).astype(
+                        np.float32)
+            self._scavenge()
+            if honest:
+                self._honest_credit(alive)
+                self._afford_honest(alive)
+            else:
+                self._afford(alive)
+        else:
+            if honest:
+                self._honest_credit(alive)
+            return
+        if honest:
+            return
+        by_id = {int(a["id"][i]): int(i) for i in alive}
+        for key, rec in list(self.pending.items()):
+            aid, cell = key
+            if aid not in by_id:
+                del self.pending[key]
+                continue
+            i = by_id[aid]
+            gained = self._burned_mark[cell] - rec["burned"]
+            if gained > 0.01:
+                fuel = next((int(c) for c in self.pool_cid[cell]
+                             if c >= 0), self.ox_cid)
+                self._learn(i, fuel, gained * 2.0, 1.0)
+                del self.pending[key]
+            elif sim.tick - rec["tick"] > self.credit_horizon:
+                self.expired += 1
+                del self.pending[key]
+
     def _after_step_formation(self):
+        if self._composition_active():
+            return self._after_step_composition()
         sim, a = self.sim, self.sim.a
         if getattr(self, "honest_sensing", False):
             self._refresh_fire_search()
@@ -1736,6 +2021,7 @@ class PoolLayer(Layer):
                     honest_sensing=bool(getattr(self, "honest_sensing", False)),
                     censored=int(getattr(self, "censored", 0)),
                     ambiguous=int(getattr(self, "ambiguous", 0)),
+                    heat_capacity=getattr(self, "heat_capacity_mode", "constant"),
                     K=self.K, ignition_T=self.ignition_T,
                     tolerable_T=self.tolerable_T, heat_cap=self.heat_cap,
                     cooling_rate=self.cooling_rate,
@@ -1798,6 +2084,13 @@ class PoolLayer(Layer):
         except Exception:
             pass
         self.honest_sensing = bool(d.get("honest_sensing", getattr(self, "honest_sensing", False)))
+        self.heat_capacity_mode = str(d.get("heat_capacity", getattr(self, "heat_capacity_mode", "constant")))
+        if self.heat_capacity_mode not in ("constant", "composition"):
+            self.heat_capacity_mode = "constant"
+        self._C = None
+        self._evict_move = None
+        if self._composition_active():
+            self._refresh_C()
         self._atom_cache = {}
 
 

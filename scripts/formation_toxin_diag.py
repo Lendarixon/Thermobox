@@ -8,6 +8,7 @@ or held compound, cid + P_TOXICITY in formation vs legacy mode + quantity, and
 cell temperature at the agent when the pool tracks it.
 """
 import sys, os, json
+import argparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
@@ -37,10 +38,10 @@ P_EXPO = "sim.step:exposure:1737"
 P_REST = "sim.step:rest-heal:1717"
 
 
-def run_case(seed, thermo):
+def run_case(seed, thermo, heatcap="constant"):
     cfg = WorldConfig(seed=seed, width=4, height=3, n_agents=4, max_agents=12)
     sim = Sim(cfg, thermodynamics=thermo)
-    pool = enable_pool(sim)
+    pool = enable_pool(sim, **({"heat_capacity": heatcap} if thermo == "formation" else {}))
     heat_line = ("thermobox/world_pool.py:1533" if thermo == "formation"
                  else "thermobox/world_pool.py:1411")
     p_heat = "pool.heat:%s" % heat_line.split(":", 1)[1].split("/")[-1]
@@ -59,6 +60,7 @@ def run_case(seed, thermo):
     t_at_death = []
     expo_detail = []       # per-tick exposure diagnostics
     max_err = 0.0
+    health_snaps = {}      # tick -> per-agent health (ticks 5/15/25/40)
 
     def bump(path, i, d):
         i = int(i)
@@ -225,6 +227,8 @@ def run_case(seed, thermo):
         for t in range(TICKS):
             _, err = sim.step()
             max_err = max(max_err, float(err))
+            if int(sim.tick) in (5, 15, 25, 40):
+                health_snaps[int(sim.tick)] = [float(x) for x in a["health"][:N].astype(np.float64)]
             w = int(sim.cfg.width)
             for i in range(N):
                 if bool(a["alive"][i]):
@@ -260,8 +264,10 @@ def run_case(seed, thermo):
             e["P_TOXICITY"] = float(sim._properties.properties(int(cid))[P_TOXICITY])
         except Exception:
             e["P_TOXICITY"] = None
-    return {"seed": seed, "thermo": thermo, "h0": [float(x) for x in h0],
+    return {"seed": seed, "thermo": thermo, "heatcap": heatcap,
+            "h0": [float(x) for x in h0],
             "hend": [float(x) for x in hend],
+            "health_snaps": {str(k): v for k, v in health_snaps.items()},
             "paths": {k: [float(x) for x in v] for k, v in acc.items()},
             "calls": {k: [int(x) for x in v] for k, v in calls.items()},
             "heat_path": p_heat, "max_closure_err": max_err,
@@ -272,12 +278,18 @@ def run_case(seed, thermo):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--heatcap", default="constant",
+                    choices=["constant", "composition"])
+    ap.add_argument("--out", default=os.path.join(ROOT, "reports", "formation_toxin_diag.json"))
+    args = ap.parse_args()
     out = {}
     for seed in SEEDS:
         for thermo in THERMOS:
             key = "seed%d_%s" % (seed, thermo)
-            out[key] = run_case(seed, thermo)
-            print(key, "hend=", [round(x, 4) for x in out[key]["hend"]],
+            out[key] = run_case(seed, thermo, heatcap=args.heatcap)
+            print(key, "heatcap=%s" % args.heatcap,
+                  "hend=", [round(x, 4) for x in out[key]["hend"]],
                   "err=", out[key]["max_closure_err"], flush=True)
     # cross-mode toxicity match by compound structure
     tox_cmp = []
@@ -296,9 +308,10 @@ def main():
                                 "qty_consumed_form": e["consumed"],
                                 "qty_consumed_leg": le["consumed"]})
     out["_tox_compare"] = tox_cmp
-    with open(os.path.join(ROOT, "reports", "formation_toxin_diag.json"), "w") as fh:
+    out["_heatcap"] = args.heatcap
+    with open(args.out, "w") as fh:
         json.dump(out, fh, indent=1)
-    print("wrote reports/formation_toxin_diag.json tox_pairs=%d" % len(tox_cmp), flush=True)
+    print("wrote %s tox_pairs=%d" % (args.out, len(tox_cmp)), flush=True)
 
 
 if __name__ == "__main__":

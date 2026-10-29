@@ -531,9 +531,13 @@ class Sim:
             return float(np.asarray(pool.U, dtype=np.float64).sum())
         except Exception:
             try:
-                return float(np.asarray(pool.T_cell, dtype=np.float64).sum() * float(pool.heat_cap))
+                C = np.asarray(pool._cell_C(), dtype=np.float64)
+                return float((np.asarray(pool.T_cell, dtype=np.float64) * C).sum())
             except Exception:
-                return 0.0
+                try:
+                    return float(np.asarray(pool.T_cell, dtype=np.float64).sum() * float(pool.heat_cap))
+                except Exception:
+                    return 0.0
 
     def ledger(self):
         if getattr(self, "thermodynamics", "legacy") == "formation":
