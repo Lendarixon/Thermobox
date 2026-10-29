@@ -2,7 +2,7 @@ Task B4 — three independent pure-numpy modules for Kiro workers (one emode `ta
 
 Common: numpy only, no imports from the rest of thermobox, typed functions with docstrings, deterministic given an np.random.Generator. check_argv for each: ["C:/Users/ninja/Desktop/Thermobox/venv/Scripts/python.exe", "-m", "pytest", "<test file>", "-q"], timeout 300, max_rounds 2.
 
-B4a — write_files: thermobox/physics/heat_diffuse.py, tests/test_heat_diffuse.py
+B4a — write_files: thermobox/heat_diffuse.py, tests/test_heat_diffuse.py
 `step(T, C, k_edge, dt) -> T_new` on a 2D grid with 4-neighbour edges: flux on each edge proportional to k_edge*(T_i - T_j), applied antisymmetrically so that sum(C*T) is conserved exactly; stable for dt below a documented bound (raise ValueError above it). Tests: conservation of sum(C*T) to 1e-9 relative over 1000 steps with random C; convergence to the C-weighted mean temperature; with constant C equals ordinary explicit diffusion; a hot cell with large C cools slower than with small C.
 
 B4b — write_files: thermobox/null_market.py, tests/test_null_market.py

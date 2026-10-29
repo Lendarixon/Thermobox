@@ -12,3 +12,5 @@ For every numeric literal that affects behaviour (skip array shapes, indices, 0/
 class: D = derivable from energy/mass/chemistry already in the model (say from what); P = world parameter / data (map size, element count, seed-like data); C = convention to replace (behavioural rule picked by hand).
 At the end of your part: counts per class and the 5 C-rows that most likely shape survival/starvation (justify from the code, no guesses about runs).
 Do not run the simulation. Do not invent line numbers: every row must be a line you actually read. Answer in at most 10 lines.
+
+TOOLS: you have file read/search/edit tools only. Do NOT run any shell or terminal command (they are denied and end your run). docs/CONVENTIONS.md already exists: read it, then append your part to it with the edit tool.
