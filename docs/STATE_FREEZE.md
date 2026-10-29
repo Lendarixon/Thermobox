@@ -11,7 +11,7 @@ All items below were run or read by the lead unless marked WORKER (a worker's st
 ## Tests (CPU, Taichi CPU backend where GPU code, venv python, lead-run)
 - GPU: tests/test_gpu_sim.py + test_world_soil + test_gpu_know + test_gpu_social: 48 passed (598 s). tests/test_gpu_pool.py + test_gpu_sim.py: 22 passed (460 s).
 - Pool + chemistry + sim suites (test_pool_sensing, test_pool_thermodynamics, test_world_pool, test_chem_contact, test_ecology, test_sim, test_world_soil, test_world_matter, test_ledger, test_layers): 124 passed (80 s).
-- Legacy default path: lead compared a 250-tick run (seed 3, 24x24, 300 agents) of committed HEAD (git worktree) before stage B vs the stage-B working copy with a sha1 of agent arrays + eco.stock: identical (c7173d98e10e4005a314547fbb340111fb0cbd9f). WORKER stage C reports a different hash definition in scripts/pool_legacy_hash.py (22b3f0d6...) stored as a regression test; the two definitions differ, both are only self-consistency checks.
+- Legacy default path: lead compared a 250-tick run (seed 3, 24x24, 300 agents) of committed HEAD (git worktree) before stage B vs the stage-B working copy with a sha1 of agent arrays + eco.stock: identical (c7173d98e10e4005a314547fbb340111fb0cbd9f); the lead's throwaway script is now scripts/legacy_cmp_lead.py. WORKER stage C reports a different hash definition in scripts/pool_legacy_hash.py (22b3f0d6...) stored as a regression test; the two definitions differ, both are only self-consistency checks.
 
 ## Integrated GPU simulator (gpu/gpu_sim.py + gpu/bridge.py), Vulkan RX 9070 XT, gpu/bench_gpu_sim.py, 20 ticks, lead-run
 - N=20,000: 3.40 ms/tick, amortized with host sync every 20 ticks 20.4 ms/tick, alive 19,981, mass drift -1.08e-8, chemistry_dropped 1,085, 31 kernel calls/tick.
@@ -30,7 +30,7 @@ All items below were run or read by the lead unless marked WORKER (a worker's st
 
 ## Not done / open
 - Pool not ported to GPU in formation/sensing form; buildings as lumps only a note; heat capacity from composition (Codex option C) deferred; agent programs not integrated; rivers still not continuous; formation mode does not feed agents (small checks); all-layers-together collapse and 87% starvation deaths in baseline from earlier reports still hold.
-- Codex used one design run (120,751 tokens, 953 s) after its quota reset; all pool implementation was done by muse-spark (about 0.35 USD in this evening block, cost from emode usage log).
+- Codex used one design run (120,751 tokens, 953 s) after its quota reset; all pool implementation was done by muse-spark (about 0.67 USD over the 15 oc_run tasks logged in logs/oc_*.out, cost_usd lines; document checks cost about 0.002 USD per section on top).
 
 ## Process note
 Per owner instruction at the stage-C acceptance step: stop development, freeze at d596141, write documentation with Qwen3.6 from curated sources, then verify (mechanical number/path check + muse-spark fact check).

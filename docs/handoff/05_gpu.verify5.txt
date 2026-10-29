@@ -1,0 +1,10 @@
+ERROR: "Для каждого ядра есть numpy-эталон gpu/ref_*.py" — gpu/TASKS.md:9 задаёт эталоном thermobox/*.py и не упоминает ref_; в репо ref_* лишь помощники (ref_diffuse/ref_pool/...), не G1–G6.
+ERROR: "замените на vulkan, как в bench_gpu_sim.py" — gpu/bench_gpu_sim.py не содержит ни layout.init, ни vulkan (поиск ABSENT); образца замены там нет (жёсткий init("cpu") есть лишь в gpu/bench_pool.py:65).
+ERROR: "Vulkan ... до переписывания ядер g1/g2/g4/g5 работниками" — порядок JSON vs правок ничем не датирован в gpu/verify_results/*.json, FLOOR_NOTES.md, OPT_NOTES.md; что замеры именно "до" — недоказуемо.
+OMISSION: отчёт не упоминает вердикт VERIFY_GPU.md:3 "NOT ACCEPTED ... blocked" и открытые дефекты VERIFY_GPU.md:73-79,109-114,179,193-199 (спинлок G1, порядковые/энергетические риски, смещение Gini G6).
+OMISSION: FLOOR_NOTES.md:68-69 заявляет "Vulkan timing goals (g1<=0.5ms, g2<=1.5ms) verified by the lead" — отчёт пишет про неустранённый пол ~2.6/~8мс и ни слова об этом клейме.
+UNCHECKED: "Taichi 1.7.4", "GPU0 ... GPU1" — версия и индексы GPU отсутствуют во всех перечисленных ground-truth файлах (есть лишь RX 9070 XT/16GB в gpu/LITE_DESIGN.md:1,6 и gpu/TASKS.md:3).
+UNCHECKED: "ранее 91 passed на модульных тестах G1–G5" — числа 91 нет в ground truth (есть 48/22 в docs/STATE_FREEZE.md:12, 12+62 в GPU_SIM_NOTES.md:86-87, 43 в POOL_GPU_NOTES.md:74).
+UNCHECKED: "muse-spark переписал g1/g2 ... и g4/g5" — FLOOR_NOTES.md/OPT_NOTES.md/GPU_SIM_NOTES.md не называют muse-spark; docs/STATE_FREEZE.md:19,33 привязывает его лишь к gpusim/gpufloor/pool.
+UNCHECKED: "глобальный замок logs/gpu.lock" — scripts/gpu_run.py говорит о lock через gpu_lock и THERMOBOX_GPU=1 (стр.1-3,33), но путь logs/gpu.lock там не назван.
+Все медианы Vulkan/CPU в отчёте совпали с gpu/verify_results/*.json с точностью до округления, а 3.40/20.4/19.25/37.28/дрейф/дropped/пул 3.08/11.45/таймаут-240 — с docs/STATE_FREEZE.md:17,20.

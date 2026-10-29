@@ -25,6 +25,9 @@ Columns: ERROR / OMISSION counts. Check 1 = first muse-spark check of the first 
 
 Sum of ERROR lines over sections with two checks: first 33 -> final 11.
 
+## Update 2026-10-29 ~01:40 (v5)
+Sections 04_physics, 05_gpu, 08_tooling and 10_pool were rewritten by the lead directly from the repository files (`<name>.v1.md` = Qwen draft, `<name>.verify5.txt` = muse-spark check against the real repo files, not the excerpts). The v5 check found 4-6 findings per section; the lead verified each against the cited file and corrected the text (sigma=4 in the layer, the 159-test physics run, fallback Python for the physics runs, eviction formula with mass factor, two different legacy-hash scripts, VERIFY_GPU/FLOOR_NOTES caveats, cost range from logs/oc_*.out, Gemini counter wording). The v5 sections have NOT been re-checked after these corrections. Items marked UNCHECKED by the reviewer concern files outside the repository (emode wrappers) and are read directly by the lead only. The table above reflects the Qwen-era checks; for these four sections the v5 text supersedes it.
+
 ## Cost and process
 Qwen3.6 local (pool role qwen36, ctx 20480): about 60-90 s per section, free. Verification: about 0.002 USD per section (muse-spark). Codex was used once for the pool design options (120,751 tokens), not for these reports.
 

@@ -1,0 +1,6 @@
+ERROR: report "ИЗМЕРЕНО-ЛИДОМ на Vulkan: 3,08 мс/тик ... 11,45 мс/тик" vs POOL_GPU_NOTES.md:5,89 "No Vulkan executed anywhere" / "Vulkan backend was never run" — отчет приписывает Vulkan-замер, который GPU-исходник отрицает (конфликт с STATE_FREEZE.md:20 не оговорен).
+OMISSION: report "хеш ... до/после этапа B одинаков (c7173d98...)" по STATE_FREEZE.md:14, но опущено продолжение STATE_FREEZE.md:14 + POOL_NOTES.md:288-292: локально воспроизводится только 22b3f0d6..., c717... "does NOT reproduce", определения хеша разные.
+ERROR: report "кусок с наименьшим qty x (стабильность+0.05)" vs thermobox/world_pool.py:408-417 + POOL_NOTES.md:130 "lowest mass x (stability+0.05)" где mass=chem.mass*qty — множитель массы опущен.
+UNCHECKED: report "(первая задача в docs/START_HERE.md)" — START_HERE.md вне списка ground-truth, проверить нельзя.
+UNCHECKED: report header "kept as 10_pool.v1.md and git history" — v1-файл есть, а git-историю проверить запрещено (no git commands).
+Проверено чтением файлов и прогоном 10 сьютов: 124 passed за 78с; остальное в отчете поддержано.

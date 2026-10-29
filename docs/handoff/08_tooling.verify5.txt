@@ -1,0 +1,11 @@
+ERROR: "по журналу порядка 0,02–0,14 USD за задачу" (08_tooling.md:22) — нет в ground truth: usage_log.md:1-77, GEMINI_AUDIT.md:1-35, STATE_FREEZE.md:1-36 и audit_gemini.py:1-31 не содержат такого диапазона.
+ERROR: "29.10 счётчики обнулились (бюджетная проверка budget.py status: 0 вызовов)" (:19) — нет опоры: usage_log.md заканчивается 17:04 28.10 (:77), GEMINI_AUDIT.md:35 фиксирует превышение лимита 28.10, STATE_FREEZE.md:1封印 22:25 28.10.
+ERROR: "Проверка muse-spark в плановом режиме иногда не выдаёт вердикт" (:27) — нет в usage_log.md:1-77, GEMINI_AUDIT.md, STATE_FREEZE.md; источник не указан.
+OMISSION: отчёт даёт "толпа слаба (2/24 и 0/24)" (:26), опуская успех из usage_log.md:49 "freelist 24/24 OK" и sort/gini 2/24 как частичные.
+OMISSION: опущены лимитные правила GEMINI_AUDIT.md:26 "не более ~0,35% квоты в час, в день не более ~8%, на 20% остатка остановиться".
+OMISSION: опущено GEMINI_AUDIT.md:35 "Gemini закрыт до завтра" — вместо этого :19 заявляет обнуление 29.10 без источника.
+OMISSION: опущен запрет GEMINI_AUDIT.md:31 "Не более 3 параллельных агентов, не более 1 повторной попытки" vs смягчённое :22 "не более 3 параллельных и одного повтора" без ссылки на пилота 1 карточки из :27.
+UNCHECKED: папка `C:\Users\ninja\.claude\skills\emode\` и `router2.py/cooldown`, `agy_run.py --effort/--skip-permissions`, `budget.py/budget.json 1,2млн/250тыс/350тыс/max_parallel=3`, `codex_run.py/oc_run.py --net/crowd.py` — файлы вне репо.
+UNCHECKED: "Qwen3.6 черновики содержали от 1 до 6 ошибок на раздел (см. docs/handoff/INDEX.md)" (:26) — INDEX.md вне ground-truth списка, в usage_log.md:73-74 только факт запуска пайплайна.
+UNCHECKED: "точная сумма по usage.jsonl, поле cost_usd" (:25) — usage.jsonl вне репо; в репо только STATE_FREEZE.md:33 "about 0.35 USD".
+Итог: числа аудита 41/14/6,0м/1,1м/7679с/10701с/5/4/5/37/102 подтверждены GEMINI_AUDIT.md:6-11.
