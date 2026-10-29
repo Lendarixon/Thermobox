@@ -1,0 +1,17 @@
+{
+  "kind": "code",
+  "dir": "C:/Users/ninja/Desktop/Thermobox/prompts/crowd",
+  "rw": true,
+  "backend": "local:coder",
+  "sample_kind": "production",
+  "timeout": 900,
+  "total_timeout": 2400,
+  "max_rounds": 3,
+  "goal": "Implement canonical_key exactly as specified in canon_task.md, in the file cand.py. The supervisor runs the check after each round and returns failures; fix them.",
+  "done": "test_canon.py passes (all 5 tests including the 3x speed test)",
+  "read_files": ["canon_task.md", "test_canon.py"],
+  "files": ["canon_task.md", "test_canon.py"],
+  "write_files": ["cand.py"],
+  "check_argv": ["C:/Users/ninja/Desktop/Thermobox/venv/Scripts/python.exe", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_canon.py"],
+  "objective_id": "thermobox-canon-fast"
+}
