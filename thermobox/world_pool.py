@@ -46,6 +46,7 @@ from .contracts import (
     K_PROP,
     K_CLASS,
     K_PLACE,
+    G_CARRY,
     A_STORE,
     A_REST,
     A_REACT,
@@ -118,6 +119,8 @@ class PoolLayer(Layer):
         self.mineralized_mass = 0.0
         self.heats = 0
         self.ignitions = 0
+        self.takes = 0
+        self.puts = 0
         # Round 2 diagnosis counters (all int unless noted).
         self.heats_no_fuel = 0     # heat() paid in a cell with no known fuel
         self.fire_no_fuel = 0      # hot-cell burn attempt, no known fuel
@@ -726,6 +729,11 @@ class PoolLayer(Layer):
             return 0.0
 
     # --- agent affordances ----------------------------------------------
+    def _decider_is_energy(self):
+        """True when turn-level pool decisions come from decide_energy
+        candidates (task C3): the private _afford rules must not run."""
+        return getattr(self.sim.cfg, "decider", "legacy") == "energy"
+
     def heat(self, i, energy):
         """Agent friction/spark: pay personal energy, raise current cell T."""
         if getattr(self, "honest_sensing", False):
@@ -790,6 +798,8 @@ class PoolLayer(Layer):
         stored = inv.add(a, i, int(cid), got)
         if stored < got:  # inventory full: remainder stays in the lump
             self.put(cell, int(cid), got - stored)
+        if stored > 0:
+            self.takes += 1
         return stored
 
     def agent_put(self, i, cid, qty):
@@ -801,7 +811,90 @@ class PoolLayer(Layer):
             return 0.0
         cell = int(a["y"][i]) * int(sim.cfg.width) + int(a["x"][i])
         sim.exchange_audit.discard(int(a["id"][i]), int(cid), removed)
-        return self.put(cell, int(cid), removed)
+        got = self.put(cell, int(cid), removed)
+        if got > 0:
+            self.puts += 1
+        return got
+
+    # --- energy-decider candidates (task C3) -------------------------------
+    def action_candidates(self, i):
+        """Report physically possible pool moves for agent row i (no scoring).
+
+        take: one candidate per lump slot holding matter, qty capped at the
+          8.0 handling batch (and at free carry room); the layer charges no
+          transport work, so cost is 0.0. put: one candidate per carried
+          cargo slot, qty capped at the 2.0 drop batch, cost 0.0. heat: one
+          candidate for the agent's cell when lumps are present, the cell is
+          below ignition and the agent can pay; cost is the TRUE paid amount
+          heat()/ _honest_pay_heat() charges (heat_cost). Valuation happens
+          in decide_energy from beliefs only; execute_candidate performs the
+          move. In energy-decider mode the private _afford rules never run.
+        """
+        sim, a = self.sim, self.sim.a
+        i = int(i)
+        if not bool(a["alive"][i]):
+            return []
+        out = []
+        w = int(sim.cfg.width)
+        cell = int(a["y"][i]) * w + int(a["x"][i])
+        try:
+            import thermobox.genetics as _gen
+            room = float(_gen.trait(a["genome"][i], G_CARRY)
+                         - float(a["inv_qty"][i].sum()))
+        except Exception:
+            room = 0.0
+        for s in range(self.K):
+            cid = int(self.pool_cid[cell, s])
+            qty = float(self.pool_qty[cell, s])
+            if cid < 0 or not qty > 0:
+                continue
+            qtake = min(qty, 8.0, max(0.0, room))
+            if qtake > 0.01:
+                key = ("pool_take", int(cid), float(qtake))
+                out.append((key, dict(kind="take", cid=int(cid),
+                                      qty=float(qtake), cost=0.0,
+                                      cell=int(cell))))
+        try:
+            cargo = inv.contents(a, i)
+        except Exception:
+            cargo = {}
+        for cid, qty in cargo.items():
+            if not float(qty) > 0.01:
+                continue
+            qput = min(float(qty), 2.0)
+            key = ("pool_put", int(cid), float(qput))
+            out.append((key, dict(kind="put", cid=int(cid),
+                                  qty=float(qput), cost=0.0,
+                                  cell=int(cell))))
+        lumps = bool(np.any((self.pool_cid[cell] >= 0)
+                             & (self.pool_qty[cell] > 0)))
+        try:
+            T = float(self.T_cell[cell])
+        except Exception:
+            T = float("inf")
+        if lumps and T < float(self.ignition_T) \
+                and float(a["energy"][i]) >= float(self.heat_cost):
+            key = ("pool_heat", int(cell))
+            out.append((key, dict(kind="heat", cid=-1,
+                                   qty=float(self.heat_cost),
+                                   cost=float(self.heat_cost),
+                                   cell=int(cell))))
+        return out
+
+    def execute_candidate(self, i, key):
+        """Perform a candidate from action_candidates; the agent's turn is
+        spent on it (decide_energy returns A_IDLE for the row so resolution
+        does nothing else). Returns the layer's measured result."""
+        sim, a = self.sim, self.sim.a
+        i = int(i)
+        kind = str(key[0])
+        if kind == "pool_take":
+            return self.agent_take(i, int(key[1]), float(key[2]))
+        if kind == "pool_put":
+            return self.agent_put(i, int(key[1]), float(key[2]))
+        if kind == "pool_heat":
+            return self.heat(i, float(self.heat_cost))
+        raise ValueError("unknown pool candidate %r" % (key,))
 
     def believed_properties(self, i, cid):
         """Noisy personal belief: L2 prediction + K_PROP memory, never truth."""
@@ -1064,7 +1157,26 @@ class PoolLayer(Layer):
             # _learn clips to [-32,32]; our target already in [0,32]
             del self.pending[key]
 
+    def _run_afford(self, alive):
+        """Call-site gate (task C3): in energy-decider mode the private rule
+        is never invoked (so a monkeypatched raiser stays silent); credit /
+        burn / physics bookkeeping around it is untouched."""
+        if self._decider_is_energy():
+            return
+        self._afford(alive)
+
+    def _run_afford_honest(self, alive):
+        """Honest-sensing variant of the call-site gate (task C3)."""
+        if self._decider_is_energy():
+            return
+        self._afford_honest(alive)
+
     def _afford_honest(self, alive):
+        # Task C3: in energy-decider mode the turn-level decisions come from
+        # decide_energy pool candidates; the private rule never runs. Physics,
+        # burn, credit and learning bookkeeping below/around it are untouched.
+        if self._decider_is_energy():
+            return
         import math as _math
         sim, a = self.sim, self.sim.a
         elig = alive[((sim.tick + a["id"][alive]) % sim.decide_period == 0)
@@ -1566,7 +1678,7 @@ class PoolLayer(Layer):
                             np.float32)
                 self._scavenge()
                 self._honest_credit(alive)
-                self._afford_honest(alive)
+                self._run_afford_honest(alive)
             else:
                 self._honest_credit(alive)
             return
@@ -1610,7 +1722,7 @@ class PoolLayer(Layer):
             # trash absorption at the physical (Arrhenius) decay rate into
             # lumps; replaces the round-1 strided fixed-amount scavenger.
             self._scavenge()
-            self._afford(alive)
+            self._run_afford(alive)
         #_learning from witnessed fire outcomes only. Round 1 wrote a
         # zero-target memory on every expiry, so most "learning updates"
         # came from unrewarded heats; expiry now only counts down the
@@ -1693,9 +1805,9 @@ class PoolLayer(Layer):
             self._scavenge()
             if honest:
                 self._honest_credit(alive)
-                self._afford_honest(alive)
+                self._run_afford_honest(alive)
             else:
-                self._afford(alive)
+                self._run_afford(alive)
         else:
             if honest:
                 self._honest_credit(alive)
@@ -1768,7 +1880,7 @@ class PoolLayer(Layer):
                             np.float32)
                 self._scavenge()
                 self._honest_credit(alive)
-                self._afford_honest(alive)
+                self._run_afford_honest(alive)
             else:
                 self._honest_credit(alive)
             return
@@ -1819,7 +1931,7 @@ class PoolLayer(Layer):
                     0.0, a["health"][rows] - 0.02 * excess[hot]).astype(
                         np.float32)
             self._scavenge()
-            self._afford(alive)
+            self._run_afford(alive)
         by_id = {int(a["id"][i]): int(i) for i in alive}
         for key, rec in list(self.pending.items()):
             aid, cell = key
@@ -1839,6 +1951,10 @@ class PoolLayer(Layer):
 
     def _afford(self, alive):
         """Belief-scored local affordance on decision turns only."""
+        # Task C3: in energy-decider mode the turn-level decisions come from
+        # decide_energy pool candidates; the private rule never runs.
+        if self._decider_is_energy():
+            return
         if getattr(self, "honest_sensing", False):
             return self._afford_honest(alive)
         sim, a = self.sim, self.sim.a
@@ -1928,6 +2044,8 @@ class PoolLayer(Layer):
                     pool_max_T=float(self.T_cell.max()),
                     pool_mean_T=float(self.T_cell.mean()),
                     pool_heats=int(self.heats),
+                    pool_takes=int(self.takes),
+                    pool_puts=int(self.puts),
                     pool_heats_no_fuel=int(self.heats_no_fuel),
                     pool_fire_no_fuel=int(self.fire_no_fuel),
                     pool_fire_no_oxidiser=int(self.fire_no_oxidiser),
@@ -1996,6 +2114,8 @@ class PoolLayer(Layer):
                     merged_mass=self.merged_mass,
                     mineralized_mass=self.mineralized_mass,
                     heats=self.heats,
+                    takes=int(getattr(self, "takes", 0)),
+                    puts=int(getattr(self, "puts", 0)),
                     heats_no_fuel=self.heats_no_fuel,
                     fire_no_fuel=self.fire_no_fuel,
                     fire_no_oxidiser=self.fire_no_oxidiser,
@@ -2055,7 +2175,7 @@ class PoolLayer(Layer):
         for k in ("fire_events", "heats", "heats_no_fuel", "fire_no_fuel",
                   "fire_no_oxidiser", "fire_below_barrier", "ignitions",
                   "trash_seen", "learning_updates", "expired", "evictions",
-                  "censored", "ambiguous"):
+                  "censored", "ambiguous", "takes", "puts"):
             setattr(self, k, int(d.get(k, 0)))
         for k in ("burned_mass", "merged_mass", "mineralized_mass",
                   "evicted_mass", "last_evicted_qty"):

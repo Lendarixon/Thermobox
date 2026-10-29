@@ -39,6 +39,25 @@ Open actions TELL/IMITATE/MATE are valued at minus their true cost (zero
 marginal cost -> 0, chosen only on Thompson ties); INVEST/EXPLORE at minus
 their charged cost; reproduction still flows through the fertility rule.
 Pool heat/take/put and formation thermodynamics are out of scope (C3 / heat-capacity diag).
+
+Task C3 (pool as ordinary candidates): layers may offer per-agent candidates
+via Layer.action_candidates(i) -> [(key, info)] with info holding kind/cid /
+qty / cost / cell (cost is the TRUE energy the layer charges, 0.0 when free).
+Each candidate is scored with the SAME rule as the core actions, from the
+agent's beliefs only: take = gamma * believed extractable exergy of the
+sensed matter (same Xi = qty*yield*eff form as HARVEST, sensed qty from the
+layer's observe_local sensing, never layer truth); put = minus the believed
+exergy given up (0 when the agent believes the cargo worthless, negative when
+valuable, so only worthless cargo ties IDLE); heat = gamma * believed burn
+return of the sensed cell (believed fuel exergy from L2 + K_PROP memory plus
+the witnessed-burn benefit K_CLASS memory the pool maintains, never fuel
+tables) minus the true heat cost. Thompson sampling runs jointly over the 15
+core actions and the candidates; when a candidate wins, the layer executes it
+at decide time via execute_candidate(i, key) and the row returns A_IDLE (the
+turn is spent; resolution does nothing else). No new numeric literals: qty
+caps and heat_cost come from the layer payload; _MEAL_Q/_SIGMA0 reuse the core
+mapping. Unsensed matter (take/heat cids absent from observe_local) is
+skipped, so decisions cannot leak layer truth.
 """
 import time
 
@@ -103,6 +122,124 @@ def _belief_yield(a, idx, kinds, subjects, values, confidence, chem, tick):
         predicted[:, slot] = ((1 - weight) * predicted[:, slot]
                               + weight * np.maximum(0, values[rows, best, 1]))
     return ids, qty, predicted, inv_conf
+
+
+def _pool_belief_yield(a, i, kinds_r, subjects_r, values_r, conf_r, cid,
+                       feat, prior):
+    """Believed energy yield per unit of one compound (task C3 scoring).
+
+    Same blend as _belief_yield: L2 prediction over the structural feature
+    row, blended with the strongest remembered K_PROP yield belief. No
+    memory -> max(L2, prior), mirroring the SEIZE own-value optimism. Reads
+    agent memory + the structural feature table only (never chem truth).
+    Returns (yield, confidence)."""
+    pred = float(np.maximum(
+        0.0, np.dot(a["l2_w"][i, P_ENERGY_YIELD].astype(np.float64),
+                    np.asarray(feat, dtype=np.float64))
+        + float(a["l2_b"][i, P_ENERGY_YIELD])))
+    match = ((kinds_r == K_PROP) & (subjects_r == int(cid))
+             & (values_r[:, 0] == P_ENERGY_YIELD))
+    if bool(np.any(match)):
+        wts = np.where(match, conf_r, -1.0)
+        b = int(np.argmax(wts))
+        c = float(max(0.0, wts[b]))
+        mem = float(max(0.0, values_r[b, 1]))
+        return (1.0 - c) * pred + c * mem, c
+    return max(pred, float(prior)), 0.0
+
+
+def score_pool_row(sim, pool, i, gamma, eff, room, prior, kinds_r,
+                   subjects_r, values_r, conf_r, energy):
+    """Score one agent's pool candidates from beliefs only (task C3).
+
+    Returns a list of (key, mu, sigma). Sensing comes solely from
+    pool.observe_local; value beliefs from L2 + K_PROP memory (+ prior) and
+    the pool's witnessed-burn K_CLASS benefit memory; costs from the layer
+    payload. Take/heat candidates for cids the agent did not sense are
+    skipped (no truth leak). Never reads pool truth arrays, fuel tables,
+    burn marks, chem properties/exergy, or eco arrays."""
+    scored = []
+    try:
+        cands = pool.action_candidates(int(i))
+    except Exception:
+        return scored
+    if not cands:
+        return scored
+    try:
+        obs = pool.observe_local(int(i))
+    except Exception:
+        return scored
+    sensed = {}
+    for c, q in obs.get("detected", []):
+        sensed[int(c)] = sensed.get(int(c), 0.0) + float(q)
+    base = float(sim.cfg.base_metab)
+    for key, info in cands:
+        try:
+            kind = str(info.get("kind"))
+            cid = int(info.get("cid", -1))
+            qty = float(info.get("qty", 0.0))
+            cost = float(info.get("cost", 0.0))
+        except Exception:
+            continue
+        if not np.isfinite(qty) or not np.isfinite(cost):
+            continue
+        if float(energy) < cost or qty <= 0:
+            continue
+        if kind == "take":
+            mq = float(sensed.get(cid, 0.0))
+            if mq <= 0:
+                continue
+            try:
+                feat = sim.chem._features[int(cid)]
+            except Exception:
+                continue
+            y, c = _pool_belief_yield(a=sim.a, i=int(i), kinds_r=kinds_r,
+                                      subjects_r=subjects_r, values_r=values_r,
+                                      conf_r=conf_r, cid=cid, feat=feat,
+                                      prior=float(prior))
+            q = min(mq, max(0.0, float(room)), _MEAL_Q)
+            mu = float(gamma) * q * y * float(eff) - cost
+            scored.append((key, mu, _SIGMA0 * base * (1.0 - c)))
+        elif kind == "put":
+            try:
+                feat = sim.chem._features[int(cid)]
+            except Exception:
+                continue
+            y, c = _pool_belief_yield(a=sim.a, i=int(i), kinds_r=kinds_r,
+                                      subjects_r=subjects_r, values_r=values_r,
+                                      conf_r=conf_r, cid=cid, feat=feat,
+                                      prior=float(prior))
+            mu = -qty * y * float(eff) - cost
+            scored.append((key, mu, _SIGMA0 * base * (1.0 - c)))
+        elif kind == "heat":
+            if not sensed:
+                continue
+            try:
+                benefit_of = pool._benefit
+            except Exception:
+                benefit_of = None
+            best = 0.0
+            for c, mq in sensed.items():
+                if not mq > 0:
+                    continue
+                try:
+                    feat = sim.chem._features[int(c)]
+                except Exception:
+                    continue
+                y, _ = _pool_belief_yield(a=sim.a, i=int(i), kinds_r=kinds_r,
+                                          subjects_r=subjects_r,
+                                          values_r=values_r, conf_r=conf_r,
+                                          cid=int(c), feat=feat,
+                                          prior=float(prior))
+                try:
+                    b = float(benefit_of(int(i), int(c))) if benefit_of else 0.0
+                except Exception:
+                    b = 0.0
+                best = max(best, min(float(mq), _MEAL_Q)
+                           * (y * float(eff) + max(0.0, b)))
+            mu = float(gamma) * best - cost
+            scored.append((key, mu, _SIGMA0 * base))
+    return scored
 
 
 def choose(sim, idx):
@@ -316,9 +453,47 @@ def choose(sim, idx):
     samples = sim.rng.normal(mu, np.maximum(sigma, 0.0))
     samples = np.where(mu <= _V_FLOOR / 2, _V_FLOOR, samples)
     acts = np.argmax(samples, axis=1)
+    best_core = samples.max(axis=1)
+
+    # Pool candidates (task C3): scored from beliefs only, sampled jointly
+    # with the core actions. A winning candidate executes now (turn spent)
+    # and the row returns A_IDLE so resolution does nothing else.
+    pool_win = {}
+    try:
+        pool_layers = [l for l in getattr(sim, "layers", [])
+                       if hasattr(l, "action_candidates")
+                       and hasattr(l, "execute_candidate")]
+    except Exception:
+        pool_layers = []
+    if pool_layers and n:
+        for row in range(n):
+            irow = int(idx[row])
+            for pool in pool_layers:
+                scored = score_pool_row(
+                    sim, pool, irow, float(gamma[row]), float(eff[row]),
+                    float(room[row]), float(prior[row]), kinds[row],
+                    subjects[row], values[row], confidence[row],
+                    float(energy[row]))
+                if not scored:
+                    continue
+                csamp = sim.rng.normal(
+                    np.array([m for _, m, _ in scored]),
+                    np.maximum(np.array([s for _, _, s in scored]), 0.0))
+                j = int(np.argmax(csamp))
+                if float(csamp[j]) > float(best_core[row]):
+                    try:
+                        pool.execute_candidate(irow, scored[j][0])
+                    except Exception:
+                        continue
+                    pool_win[row] = scored[j][0]
+                    best_core[row] = float(csamp[j])
+                    break
 
     actions = {}
     for row, i in enumerate(idx):
+        if row in pool_win:
+            actions[int(i)] = dict(act=A_IDLE)
+            continue
         act = int(acts[row])
         d = dict(act=act)
         if act == A_MOVE:

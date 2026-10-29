@@ -96,6 +96,18 @@ class Layer:
         """Called with heat released per cell (e.g. from reactions)."""
         pass
 
+    def action_candidates(self, i):
+        """Extra energy-decider candidates for agent row i.
+
+        Returns a list of (key, info): key is an opaque tuple the layer
+        understands in execute_candidate; info is a dict with at least
+        'kind' ('take'/'put'/'heat'), 'cid', 'qty', 'cost' (the TRUE energy
+        cost the layer charges on execution, 0.0 when the move is free) and
+        'cell'. Only physically possible moves are listed (matter present,
+        room / cargo / energy to pay). The layer never scores: valuation is
+        the energy decider's job (thermobox/decide_energy.py). Default []."""
+        return []
+
     def cell_temperature(self, cells):
         """float array of temperatures for the given cells, or None if not modeled."""
         return None
