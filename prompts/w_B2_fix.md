@@ -1,0 +1,7 @@
+Task B2-fix: the action-return table in reports/action_returns/seed1.md is almost certainly mislabelled. CONSUME (eating food) shows mean dE -4.7 and HARVEST +6.1 to +7.2 (p90 +16.8). Eating should carry the energy gain; harvest only moves matter into the inventory. Likely cause (HYPOTHESIS): the layer reads `last_action` at a moment when it still holds the PREVIOUS decision, so each window is credited to the wrong action; or the window boundaries do not match decide_period.
+
+Edit ONLY: thermobox/world_actlog.py, tests/test_actlog.py, scripts/action_returns.py, reports/action_returns/.
+1. Read in thermobox/sim.py exactly where `last_action` is written and where consumption adds energy, and fix the attribution so each window starts at the decision that chose the action and ends at the next decision of the same agent.
+2. Add a semantic test: in a small run, the mean dE of CONSUME windows is greater than the mean dE of IDLE/REST/MOVE windows; and for a hand-built case (one agent, food in inventory, forced CONSUME via the sim's own action path if one exists, otherwise skip with a reason) the window dE equals the energy actually added minus metabolism to 1e-4.
+3. Keep the existing hash test passing. Re-run `scripts/action_returns.py --seed 1 --ticks 500` and regenerate seed1.md/json.
+venv python, PYTHONPATH=repo root, PYTHONIOENCODING=utf-8, NUMBA_CACHE_DIR=.numba_cache_B2. Answer in at most 8 lines: the cause you found (file:line) and the new CONSUME/HARVEST/MOVE means.

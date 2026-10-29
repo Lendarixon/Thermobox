@@ -75,3 +75,14 @@
 16:57 | OWNER: codex ended (limit); killed last codex_run (gpusim). partial files in tree: gpu/gpu_sim.py 26KB, bridge.py 11KB, bench, tests/test_gpu_sim.py; codex resets 19:22
 17:02 | oc_run.py (direct opencode in repo, --auto, shell ok): 4 muse-spark jobs: gpusim(resume), land, gpuopt, gpufloor; month cap 45 USD
 17:04 | gpu module tests 91 pass on in-tree edits (kept, committed); tests/test_gpu_sim.py 5 fail (Taichi exceptions; codex partial) -> oc_gpusim resumes; local: seg_reduce mellum 1/2, fixed_hist coder 2/2 installed
+
+## 2026-10-29 plan waves 0-1 (docs/PLAN_WORKERS.md), lead Claude
+| task | worker | result | cost |
+|---|---|---|---|
+| A0 accept.py | muse-spark 1.3 | accepted first try | 0.004 USD |
+| A1 layer registry | muse | accepted; lead updated one stale test assertion | 0.023 USD |
+| B1 conventions register | Gemini 3.8 flash medium x4 (one failed: shell denied) | accepted, 16 rows spot-checked | ~0.69M input + ~0.12M output tokens |
+| B2 action returns | muse, 2 runs | first run mislabelled windows (CONSUME negative); fix accepted | 0.038 + 0.019 USD |
+| B3 / B3b formation diagnosis | muse, 2 runs | accepted with lead notes; lead found toxin cause | 0.024 + 0.038 USD |
+| B4a/b/c pure modules | Kiro qwen3-coder-next 0/2, then muse | accepted | Kiro 0; muse 0.007 + 0.006 USD |
+muse total ~0.16 USD. Kiro failed both pure-function tasks in 2 rounds each: do not route numeric code to it.
