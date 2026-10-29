@@ -1,0 +1,30 @@
+{
+  "kind": "code",
+  "dir": "C:/Users/ninja/Desktop/Thermobox",
+  "rw": true,
+  "backend": "kiro:qwen3-coder-next",
+  "sample_kind": "production",
+  "timeout": 600,
+  "total_timeout": 1800,
+  "max_rounds": 2,
+  "goal": "Follow section B4b of prompts/w_B4.md exactly (common rules at its top). Write a pure-numpy module and its pytest file. You cannot run commands: the supervisor runs the check after each round and returns its report; fix what it reports.",
+  "done": "tests/test_null_market.py passes and covers all four required properties",
+  "read_files": [
+    "prompts/w_B4.md",
+    "thermobox/__init__.py"
+  ],
+  "write_files": [
+    "thermobox/null_market.py",
+    "tests/test_null_market.py"
+  ],
+  "check_argv": [
+    "C:/Users/ninja/Desktop/Thermobox/venv/Scripts/python.exe",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "tests/test_null_market.py"
+  ],
+  "objective_id": "thermobox-plan-B4b"
+}
