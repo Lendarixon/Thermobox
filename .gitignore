@@ -12,3 +12,7 @@ ui/.test-tmp-*/
 # cloned third-party repos (data only); keep index and log
 external_refs/*/
 
+
+# worker worktrees and per-worker numba caches
+.wt/
+.numba_cache_*/
