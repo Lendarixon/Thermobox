@@ -1,0 +1,1 @@
+Implement canon_task.md in cand.py in this folder (create only cand.py). Test: run  ..\..\venv\Scripts\python.exe -m pytest -q -p no:cacheprovider test_canon.py  from this folder (set PYTHONPATH to this folder). Fix until all tests pass. Do not edit the test. Answer in at most 4 lines.

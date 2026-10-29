@@ -16,3 +16,4 @@ external_refs/*/
 # worker worktrees and per-worker numba caches
 .wt/
 .numba_cache_*/
+.opencode/

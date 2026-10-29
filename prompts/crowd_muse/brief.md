@@ -1,0 +1,2 @@
+Read prompts/crowd_muse/canon_task.md and implement it in prompts/crowd_muse/cand.py (create ONLY that file). Run from prompts/crowd_muse: C:\Users
+inja\Desktop\Thermoboxenv\Scripts\python.exe -m pytest -q -p no:cacheprovider test_canon.py (PYTHONPATH=. so `from cand import canonical_key` works; PYTHONIOENCODING=utf-8). All 5 tests must pass, including the 3x speed test. Do not edit the test. No git commands. Answer in at most 5 lines with the ref/cand timings printed by pytest -s.

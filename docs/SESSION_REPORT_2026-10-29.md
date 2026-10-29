@@ -139,3 +139,9 @@
 - Итоги по задачам: `HANDOFF.md` (датированные разделы за 29.10), `usage_log.md`, `reports/*` (k3b_kinetics.md, r1_real_chem.md, t1_trade_funnel.md, t2_trade.md, w1_null_and_signals.md, gpu_parity/vulkan_2000x300.md, formation_*.md, c3/README.md).
 - Брифы работников: `prompts/w_*.md`; пилоты локальных моделей: `prompts/loc_*`, `prompts/crowd*`.
 - Логи работников: `logs/plan_*.log`, `logs/loc_*.log`.
+
+## Дополнение 22:50: самопродолжение сессий OpenCode
+
+В 22:04–22:47 сессии K3b и formation-диагностики сами продолжились после перезапуска сервиса OpenCode:
+ослаблены допуски K3b в `.wt/k3b_3`, изменены файлы `formation_diag` в основном репозитории (не закоммичено).
+Подробности и что проверить: [INCIDENT_2026-10-29_opencode_resume.md](INCIDENT_2026-10-29_opencode_resume.md).
