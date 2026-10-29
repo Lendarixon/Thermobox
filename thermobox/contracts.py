@@ -66,6 +66,8 @@ class WorldConfig:
     soil: bool = False
     planet: bool = False
     tribes: bool = False
+    chem_barrier: str = "legacy"    # "legacy" formula or "bonds" (transition-state barrier, docs/KINETICS_DESIGN.md)
+    chem_canonical: str = "legacy"  # "legacy" or "fast" (thermobox/canon_fast.py)
     decider: str = "legacy"  # "legacy" (sim._choose) or "energy" (decide_energy.choose)
     dtype = np.float32
 

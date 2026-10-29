@@ -296,7 +296,9 @@ class Sim:
         # Keep the standalone 12-atom default for existing callers. Sim's
         # graph size is constrained by matter, valence and paid energy flows.
         self.chem = Chem(cfg.seed, cfg.n_elements, max_atoms=None, physics=bool(getattr(cfg, 'physics', False)),
-                         thermodynamics=thermodynamics)
+                         thermodynamics=thermodynamics,
+                         barrier=str(getattr(cfg, "chem_barrier", "legacy")),
+                         canonical=str(getattr(cfg, "chem_canonical", "legacy")))
         self.eco = Ecology(cfg, self.chem, self.rng, thermodynamics=thermodynamics)
         # The ecology's abundance-selected dimer can have ZERO exergy (seed 1).
         # Select edible homodimers and keep its two-atom nutrient stoichiometry.

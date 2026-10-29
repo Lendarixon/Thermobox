@@ -32,12 +32,17 @@ class Chem(ChemAPI):
     FOLD_USES = 8
     FOLD_STABILITY = 0.6
 
-    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy", barrier: str = "legacy"):
+    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy", barrier: str = "legacy", canonical: str = "legacy"):
         if thermodynamics not in ("legacy", "formation"):
             raise ValueError("thermodynamics must be legacy or formation")
         if barrier not in ("legacy", "bonds"):
             raise ValueError("barrier must be legacy or bonds")
         self.barrier = barrier
+        if canonical not in ("legacy", "fast"):
+            raise ValueError("canonical must be legacy or fast")
+        # "fast": thermobox.canon_fast (exact, ~6x faster on large graphs); atom order of
+        # interned graphs differs from legacy, so it is opt-in (legacy hash unchanged).
+        self.canonical = canonical
         self.thermodynamics = thermodynamics
         if not isinstance(n_elements, Integral) or not MIN_ELEMENTS <= n_elements <= MAX_ELEMENTS:
             raise ValueError("n_elements must be in 8..16")
@@ -210,7 +215,12 @@ class Chem(ChemAPI):
         if cacheable and cache_key in cache:
             return cache[cache_key]
         atoms, adj = self._validate(atoms, bonds)
-        key = self._canonical(atoms, adj)
+        if getattr(self, "canonical", "legacy") == "fast":
+            from .canon_fast import canonical_key
+            iu, ju = np.nonzero(np.triu(adj))
+            key = ("fast", canonical_key(atoms, tuple((int(i), int(j), int(adj[i, j])) for i, j in zip(iu, ju))))
+        else:
+            key = self._canonical(atoms, adj)
         if key in self._interned:
             cid = self._interned[key]
             if cacheable:
