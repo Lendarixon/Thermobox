@@ -32,11 +32,26 @@ def run_one(decider, seed, ticks, n):
     cfg = WorldConfig(seed=seed, width=24, height=24, n_agents=n)
     cfg.decider = decider
     s = Sim(cfg)
+    if decider == "energy":
+        orig_cme = s._clear_market_energy
+
+        def counting_cme(members, _orig=orig_cme):
+            a0 = s.a
+            st["energy_proposals"] += sum(
+                1 for i in members if a0["alive"][i] and i in s._offers
+                and s._offers[i].get("act") in (A_OFFER, A_ACCEPT)
+                and "give_cid" in s._offers[i])
+            out = _orig(members)
+            st["energy_accepted"] += len(out)
+            return out
+
+        s._clear_market_energy = counting_cme
 
     st = dict(
         decider=decider, seed=seed, ticks=ticks, n=n,
         choose_offer=0, choose_accept=0,
         offers_posted=0, accepts_posted=0,
+        energy_proposals=0, energy_accepted=0,
         offer_with_cooccupant=0, accept_with_cooffer_cell=0,
         clear_calls=0, clear_empty_left=0, clear_self_pair=0,
         clear_cand_miss=0, pair_attempts=0,
@@ -115,8 +130,13 @@ def run_one(decider, seed, ticks, n):
     Market._pair = pair_wrapper
     Market._swap = swap_wrapper
     try:
+        causes = {}
         for t in range(ticks):
             s.step()
+            for e in s.events:
+                if e.get("tick") == s.tick and e.get("type") == "death":
+                    c = str(e.get("cause", "unspecified"))
+                    causes[c] = causes.get(c, 0) + 1
             st["completed_trades"] = int(s.trades_total)
             # co-location + diversity sample every 10 ticks (cheap)
             if t % 10 == 0:
@@ -176,6 +196,10 @@ def run_one(decider, seed, ticks, n):
         st["offer_with_cooccupant"] = withco
         st["offers_posted"] = st["choose_offer"]
         st["accepts_posted"] = st["choose_accept"]
+        st["alive_end"] = int(a["alive"].sum())
+        st["deaths_by_cause"] = causes
+        st["deaths_total"] = int(sum(causes.values()))
+        st["births_total"] = int(s.births)
     finally:
         Market.clear_cell = OrigClear
         Market._pair = OrigPair
@@ -190,6 +214,102 @@ def run_one(decider, seed, ticks, n):
     return st
 
 
+def null_energy_run(seed, ticks, n, draws, outdir):
+    """Zero-intelligence null for the energy decider (null_model_compare logic).
+
+    Runs Sim with decider=energy, records barter trades, computes the real
+    resale share, then builds the zero-intelligence null: for each tick with
+    real trades, null_market.simulate on that tick's inventories/cells with
+    the same trade count, pooled across ticks. Reports real vs null (mean and
+    5/95 percentiles over draws)."""
+    import numpy as np
+    from collections import Counter
+    from thermobox.contracts import WorldConfig
+    from thermobox.sim import Sim
+    from thermobox import null_market
+    from thermobox.market import most_traded_share as volume_most_traded
+
+    cfg = WorldConfig(seed=seed, width=24, height=24, n_agents=n,
+                      max_agents=max(2000, 2 * n))
+    cfg.decider = "energy"
+    sim = Sim(cfg)
+    all_trades = []
+    orig_trade = sim.exchange_audit.trade
+
+    def recording_trade(trade):
+        all_trades.append(trade)
+        return orig_trade(trade)
+
+    sim.exchange_audit.trade = recording_trade
+    snaps = []
+    for _ in range(ticks):
+        sim.step()
+        a = sim.a
+        alive = np.flatnonzero(a["alive"])
+        ids = a["id"][alive].tolist()
+        cell = (a["y"][alive].astype(np.int64) * cfg.width
+                + a["x"][alive].astype(np.int64)).tolist()
+        legs = []
+        for pos, i in enumerate(alive.tolist()):
+            for c, q in zip(a["inv_cid"][i].tolist(), a["inv_qty"][i].tolist()):
+                if int(c) >= 0 and float(q) > 0:
+                    legs.append((pos, int(c), float(q)))
+        snaps.append({"ids": ids, "cell": cell, "legs": legs})
+    real_null_fmt = [(int(t.a_id), int(t.b_id), int(t.a_cid), float(t.a_qty),
+                      int(t.b_cid), float(t.b_qty)) for t in all_trades]
+    real_share = float(null_market.resale_share(real_null_fmt))
+    audit_row = sim.exchange_audit.snapshot(sim.tick)
+    vol_cid, vol_share = volume_most_traded(all_trades)
+    result = {
+        "seed": seed, "ticks": ticks, "n": n, "decider": "energy",
+        "n_trades": len(all_trades),
+        "real_resale_share": real_share,
+        "menger_volume_most_traded_cid": int(vol_cid),
+        "menger_volume_most_traded_share": float(vol_share),
+        "menger_audit_leader_cid": int(audit_row["marketable_good_cid"]),
+        "menger_audit_resale_concentration": float(audit_row["most_traded_share"]),
+        "menger_audit_retrade_volume": float(audit_row["retraded_volume"]),
+        "menger_audit_retrade_volume_cumulative": float(audit_row["retraded_volume_cumulative"]),
+        "menger_audit_retrade_rate": float(audit_row["marketable_good_retrade_rate"]),
+        "menger_audit_stability": float(audit_row["marketable_good_stability"]),
+        "menger_audit_windows": int(audit_row["marketable_good_windows"]),
+        "alive_end": int(sim.a["alive"].sum()),
+    }
+    cnt = Counter(int(t.tick) for t in all_trades)
+    tick_of = {i + 1: i for i in range(ticks)}
+    null_shares, null_counts = [], []
+    for d in range(draws):
+        rng = np.random.default_rng(10000 + seed * 1000 + d)
+        pooled = []
+        for tick, k in cnt.items():
+            idx = tick_of.get(tick)
+            if idx is None or k <= 0:
+                continue
+            sn = snaps[idx]
+            if not sn["ids"]:
+                continue
+            goods = sorted({c for _, c, _ in sn["legs"]})
+            if not goods:
+                continue
+            g2col = {g: jj for jj, g in enumerate(goods)}
+            m = np.zeros((len(sn["ids"]), len(goods)), dtype=float)
+            for pos, c, q in sn["legs"]:
+                m[pos, g2col[c]] += q
+            cell = np.asarray(sn["cell"])
+            nt = null_market.simulate(m, cell, n_rounds=max(1, int(k)), rng=rng)
+            for (ra, rb, go, qo, gi, qi) in nt[:int(k)]:
+                pooled.append((int(sn["ids"][ra]), int(sn["ids"][rb]),
+                               int(goods[go]), float(qo),
+                               int(goods[gi]), float(qi)))
+        null_counts.append(len(pooled))
+        null_shares.append(float(null_market.resale_share(pooled)))
+    result["null_draws"] = draws
+    result["null_resale_mean"] = float(np.mean(null_shares)) if null_shares else 0.0
+    result["null_resale_p5"] = float(np.percentile(null_shares, 5)) if null_shares else 0.0
+    result["null_resale_p95"] = float(np.percentile(null_shares, 95)) if null_shares else 0.0
+    return result
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
@@ -197,6 +317,10 @@ def main():
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--decider", nargs="+", default=["legacy", "energy"])
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--outdir", default="reports/t2")
+    ap.add_argument("--with-null", action="store_true",
+                    help="run the energy resale-vs-ZI-null comparison too")
+    ap.add_argument("--draws", type=int, default=20)
     a = ap.parse_args()
     t0 = time.perf_counter()
     jobs = [(d, sd, a.ticks, a.n) for d in a.decider for sd in a.seeds]
@@ -212,7 +336,7 @@ def main():
     dt = time.perf_counter() - t0
     for r in results:
         r["elapsed_s"] = round(dt / max(1, len(jobs)), 2)
-    outdir = ROOT / "reports" / "t1"
+    outdir = ROOT / a.outdir
     outdir.mkdir(parents=True, exist_ok=True)
     for r in results:
         (outdir / f"funnel_{r['decider']}_seed{r['seed']}.json").write_text(
@@ -220,23 +344,42 @@ def main():
     # funnel table md
     head = ("| decider | seed | OFFER chosen | ACCEPT chosen | offers posted | "
             "ACCEPT posted | pair attempts | early-no-pair | pair no-trade | "
-            "swaps tried | swap ok | completed trades |")
-    lines = ["# T1 trade funnel (%d ticks, n=%d)" % (a.ticks, a.n), "",
-             head, "|" + "|".join(["---"] * 12) + "|"]
+            "swaps tried | swap ok | energy proposals | energy accepted | "
+            "completed trades | alive end | deaths | by cause |")
+    lines = ["# T2 trade funnel (%d ticks, n=%d)" % (a.ticks, a.n), "",
+             head, "|" + "|".join(["---"] * 17) + "|"]
     for r in sorted(results, key=lambda x: (x["decider"], x["seed"])):
         if "error" in r:
             lines.append("| %s | %s | ERROR %s |" % (r["decider"], r["seed"], r["error"]))
             continue
-        lines.append("| %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d |"
+        lines.append("| %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %s |"
                      % (r["decider"], r["seed"], r["choose_offer"],
                         r["choose_accept"], r["offers_posted"],
                         r["accepts_posted"], r["pair_attempts"],
                         r["pair_early_no_pair"], r["pair_no_trade"],
-                        r["swap_calls"], r["swap_ok"], r["completed_trades"]))
-    (ROOT / "reports" / "t1_trade_funnel.md").write_text(
-        "\n".join(lines) + "\n", encoding="utf-8")
+                        r["swap_calls"], r["swap_ok"],
+                        r.get("energy_proposals", 0), r.get("energy_accepted", 0),
+                        r["completed_trades"], r.get("alive_end", -1),
+                        r.get("deaths_total", -1),
+                        json.dumps(r.get("deaths_by_cause", {}))))
+    (outdir / "funnel_table.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print("wrote %d json files in %.0fs" % (len(results), dt))
+    if a.with_null:
+        null_rows = []
+        with ProcessPoolExecutor(max_workers=min(len(a.seeds), a.workers)) as ex:
+            futs = [ex.submit(null_energy_run, sd, a.ticks, a.n, a.draws, str(outdir))
+                    for sd in a.seeds]
+            for f in futs:
+                null_rows.append(f.result())
+        null_rows.sort(key=lambda r: r["seed"])
+        (outdir / "null_energy.json").write_text(
+            json.dumps(null_rows, indent=2), encoding="utf-8")
+        for r in null_rows:
+            print("null energy seed=%(seed)d n_trades=%(n_trades)d "
+                  "real_resale=%(real_resale_share).4f null_mean=%(null_resale_mean).4f "
+                  "null_p5=%(null_resale_p5).4f null_p95=%(null_resale_p95).4f "
+                  "alive=%(alive_end)d" % r)
 
 
 if __name__ == "__main__":

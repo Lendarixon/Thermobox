@@ -1512,6 +1512,8 @@ class Sim:
                 self.energy_heat += float(np.sum(before - a['energy'][living].astype(np.float64)))
 
     def _clear_market(self, members):
+        if getattr(self.cfg, "decider", "legacy") == "energy":
+            return self._clear_market_energy(members)
         a = self.a
         offerers = [i for i in members if self._offers.get(i, {}).get("act") == A_OFFER]
         acceptors = [i for i in members if i in self._offers]
@@ -1557,6 +1559,107 @@ class Sim:
         trades.extend(self.market.clear_cell(a, [i for i in offerers if i not in used],
                                              [i for i in acceptors if i not in used], self.tick,
                                              self.rng, self._properties, knowledge))
+        return trades
+
+    def _clear_market_energy(self, members):
+        """One-action energy barter (decider == "energy" only; legacy untouched).
+
+        An OFFER (or ACCEPT) decision carries the chooser's proposal
+        (give_cid/qty, want_cid/qty, target_id). Each proposer is matched to
+        a co-located living partner (preferred target first, anyone else in
+        the cell otherwise); the partner evaluates the proposal immediately
+        with ITS beliefs and accepts iff
+        gamma_j*Xi_j(give, q) - Xi_j(want, r) > 0, where Xi is the same
+        believed exergy decide_energy values offers with. No ACCEPT choice is
+        required of the partner. Goods move exactly via atomic inv
+        remove/add with mass verification; the caller audits/counts the
+        returned Trade tuples exactly like legacy trades."""
+        from .decide_energy import belief_unit_yield
+        from .market import Trade
+        a = self.a
+        tick = int(self.tick)
+        trades = []
+        used = set()
+        proposers = [int(i) for i in members
+                     if a["alive"][i] and int(i) in self._offers
+                     and self._offers[int(i)].get("act") in (A_OFFER, A_ACCEPT)
+                     and "give_cid" in self._offers[int(i)]]
+        for p in [proposers[k] for k in self.rng.permutation(len(proposers))]:
+            if p in used or not a["alive"][p]:
+                continue
+            d = self._offers.get(p, {})
+            g, q = int(d["give_cid"]), float(d["give_qty"])
+            h, r = int(d["want_cid"]), float(d["want_qty"])
+            if not (0 <= g < self.chem.n_compounds and 0 <= h < self.chem.n_compounds
+                    and g != h and q > 0 and r > 0 and np.isfinite(q + r)):
+                continue
+            if float(inv.total_qty(a, p, g)) < q:
+                continue
+            xp, yp = int(a["x"][p]), int(a["y"][p])
+            cands = [int(j) for j in members
+                     if int(j) != p and int(j) not in used and a["alive"][j]
+                     and int(a["x"][j]) == xp and int(a["y"][j]) == yp
+                     and float(inv.total_qty(a, int(j), h)) >= r]
+            if not cands:
+                continue
+            want_id = d.get("target_id")
+            cands.sort(key=lambda j: (0 if int(a["id"][j]) == want_id else 1))
+            for j in cands:
+                try:
+                    yg, _ = belief_unit_yield(a, j, g, self.chem._features[g], tick)
+                    yh, _ = belief_unit_yield(a, j, h, self.chem._features[h], tick)
+                except Exception:
+                    continue
+                gamma_j = float(genetics.trait(a["genome"][j], G_TIMEPREF))
+                eff_j = min(0.95, 0.8 * float(genetics.trait(a["genome"][j], G_ASSIM)))
+                if eff_j * (gamma_j * q * yg - r * yh) <= 0:
+                    continue
+                pre = {}
+                for c, v in list(inv.contents(a, p).items()) + list(inv.contents(a, j).items()):
+                    pre[c] = pre.get(c, 0.0) + v
+                fields = ("inv_cid", "inv_qty", "inv_age")
+                saved = {key: a[key][[p, j]].copy() for key in fields}
+                committed = False
+                try:
+                    sg = np.flatnonzero(a["inv_cid"][p] == g)
+                    age_g = float(a["inv_age"][p, sg[0]]) if sg.size else 0.0
+                    sh = np.flatnonzero(a["inv_cid"][j] == h)
+                    age_h = float(a["inv_age"][j, sh[0]]) if sh.size else 0.0
+                    got_p, got_j = 0.0, 0.0
+                    while got_p < q:
+                        rm = inv.remove(a, p, g, q - got_p)
+                        if rm <= 0:
+                            break
+                        got_p += rm
+                    while got_j < r:
+                        rm = inv.remove(a, j, h, r - got_j)
+                        if rm <= 0:
+                            break
+                        got_j += rm
+                    ok = got_p >= q and got_j >= r
+                    if ok:
+                        ok = inv.add(a, p, h, got_j, age_h) == got_j
+                    if ok:
+                        ok = inv.add(a, j, g, got_p, age_g) == got_p
+                    if ok:
+                        post = {}
+                        for c, v in list(inv.contents(a, p).items()) + list(inv.contents(a, j).items()):
+                            post[c] = post.get(c, 0.0) + v
+                        ok = (set(pre) == set(post)
+                              and all(np.isclose(pre[c], post[c], rtol=2e-7, atol=1e-9)
+                                      for c in pre))
+                    if ok:
+                        committed = True
+                        cell = int(a["y"][p]) * self.cfg.width + int(a["x"][p])
+                        trades.append(Trade(tick, cell, int(a["id"][p]), int(a["id"][j]),
+                                            g, got_p, h, got_j))
+                finally:
+                    if not committed:
+                        for key in fields:
+                            a[key][[p, j]] = saved[key]
+                if committed:
+                    used.update((p, j))
+                    break
         return trades
 
     def step(self):
