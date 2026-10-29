@@ -1,0 +1,209 @@
+[
+  {
+    "seed": 1,
+    "ticks": 1000,
+    "n": 300,
+    "n_emissions": 65145,
+    "n_success": 17785,
+    "success_rate": 0.27300637040448233,
+    "n_distinct_signals": 64,
+    "n_distinct_meanings": 8,
+    "topographic_similarity": 0.047643550752460094,
+    "topo_subsample_n": 1500,
+    "message_entropy_nats": 2.0723699244327696,
+    "n_hear_action_pairs": 65042,
+    "causal_influence_tv": 0.0051197687647981036,
+    "top_signals": [
+      {
+        "signal": [
+          3,
+          1
+        ],
+        "n": 3075,
+        "n_with_action": 3069,
+        "tv_vs_baseline": 0.010137139849851519
+      },
+      {
+        "signal": [
+          5,
+          7
+        ],
+        "n": 2757,
+        "n_with_action": 2754,
+        "tv_vs_baseline": 0.018071703715851584
+      },
+      {
+        "signal": [
+          1,
+          5
+        ],
+        "n": 2076,
+        "n_with_action": 2074,
+        "tv_vs_baseline": 0.023190311833816327
+      },
+      {
+        "signal": [
+          0,
+          2
+        ],
+        "n": 2014,
+        "n_with_action": 2012,
+        "tv_vs_baseline": 0.026154334409887046
+      },
+      {
+        "signal": [
+          0,
+          1
+        ],
+        "n": 1977,
+        "n_with_action": 1974,
+        "tv_vs_baseline": 0.01259371740376815
+      }
+    ],
+    "info_layer_metrics": {
+      "info_success_rate": 0.27300637040448233,
+      "info_energy_spent": 1563.4799999975028,
+      "info_assoc_agreement_within_cells": 0.4838709677419355,
+      "info_distinct_patterns_per_meaning": 0.925,
+      "info_mutual_information_bits": 0.42830528811164936
+    }
+  },
+  {
+    "seed": 2,
+    "ticks": 1000,
+    "n": 300,
+    "n_emissions": 68949,
+    "n_success": 19813,
+    "success_rate": 0.28735732207863784,
+    "n_distinct_signals": 64,
+    "n_distinct_meanings": 8,
+    "topographic_similarity": 0.06981212984054339,
+    "topo_subsample_n": 1500,
+    "message_entropy_nats": 2.0732926659506945,
+    "n_hear_action_pairs": 68851,
+    "causal_influence_tv": 0.004894627529011929,
+    "top_signals": [
+      {
+        "signal": [
+          3,
+          1
+        ],
+        "n": 3150,
+        "n_with_action": 3143,
+        "tv_vs_baseline": 0.02067144647680474
+      },
+      {
+        "signal": [
+          4,
+          5
+        ],
+        "n": 2860,
+        "n_with_action": 2858,
+        "tv_vs_baseline": 0.015440869619987214
+      },
+      {
+        "signal": [
+          6,
+          0
+        ],
+        "n": 2375,
+        "n_with_action": 2368,
+        "tv_vs_baseline": 0.030679983597561064
+      },
+      {
+        "signal": [
+          2,
+          6
+        ],
+        "n": 2339,
+        "n_with_action": 2338,
+        "tv_vs_baseline": 0.014749893395588206
+      },
+      {
+        "signal": [
+          2,
+          7
+        ],
+        "n": 2289,
+        "n_with_action": 2285,
+        "tv_vs_baseline": 0.027262194037312764
+      }
+    ],
+    "info_layer_metrics": {
+      "info_success_rate": 0.28735732207863784,
+      "info_energy_spent": 1654.7759999970738,
+      "info_assoc_agreement_within_cells": 0.55,
+      "info_distinct_patterns_per_meaning": 0.965,
+      "info_mutual_information_bits": 0.6837235788100379
+    }
+  },
+  {
+    "seed": 3,
+    "ticks": 1000,
+    "n": 300,
+    "n_emissions": 56018,
+    "n_success": 15697,
+    "success_rate": 0.28021350280267054,
+    "n_distinct_signals": 64,
+    "n_distinct_meanings": 8,
+    "topographic_similarity": 0.06855093655562852,
+    "topo_subsample_n": 1500,
+    "message_entropy_nats": 2.070024869691822,
+    "n_hear_action_pairs": 55913,
+    "causal_influence_tv": 0.00524028401266252,
+    "top_signals": [
+      {
+        "signal": [
+          6,
+          7
+        ],
+        "n": 3111,
+        "n_with_action": 3104,
+        "tv_vs_baseline": 0.008805884178310153
+      },
+      {
+        "signal": [
+          7,
+          4
+        ],
+        "n": 2559,
+        "n_with_action": 2553,
+        "tv_vs_baseline": 0.017688999786186484
+      },
+      {
+        "signal": [
+          6,
+          5
+        ],
+        "n": 2535,
+        "n_with_action": 2534,
+        "tv_vs_baseline": 0.019509076078857473
+      },
+      {
+        "signal": [
+          1,
+          1
+        ],
+        "n": 2359,
+        "n_with_action": 2350,
+        "tv_vs_baseline": 0.016168020910906022
+      },
+      {
+        "signal": [
+          2,
+          5
+        ],
+        "n": 2130,
+        "n_with_action": 2128,
+        "tv_vs_baseline": 0.017212419764916727
+      }
+    ],
+    "info_layer_metrics": {
+      "info_success_rate": 0.28021350280267054,
+      "info_energy_spent": 1344.431999998532,
+      "info_assoc_agreement_within_cells": 0.5833333333333334,
+      "info_distinct_patterns_per_meaning": 0.95,
+      "info_mutual_information_bits": 0.4144287680707973
+    }
+  }
+]
