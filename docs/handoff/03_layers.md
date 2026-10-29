@@ -2,7 +2,7 @@
 # Слои мира
 
 ## Что это
-Механизм слоёв реализован в `thermobox/layers.py`. Протокол плагинов: хуки `on_init()`, `before_step()`, `after_step()`, `passable(x, y)`, `move_cost_multiplier()`, `trait_multiplier()`, `lifespan_multiplier()`, `harvest_multiplier()`, `spoilage_multiplier()`, `exchange_phase()`. Принципы: стек `base x multipliers`, свойства материи определяют законы эффектов, каналы — общий перенос информации, сохранение массы через `mass_total()` в `Sim.ledger()`. Шесть слоёв управляются флагами: по умолчанию все OFF из-за коллапсов при комбинировании.
+Механизм слоёв реализован в `thermobox/layers.py`. Протокол плагинов: хуки `on_init()`, `before_step()`, `after_step()`, `passable(x, y)`, `move_cost_multiplier()`, `trait_multiplier()`, `lifespan_multiplier()`, `harvest_multiplier()`, `spoilage_multiplier()`, `exchange_phase()`. Принципы: стек `base x multipliers`, свойства материи определяют законы эффектов, каналы — общий перенос информации, сохранение массы через `mass_total()` в `Sim.ledger()`. Шесть слоёв мира управляются флагами `WorldConfig` (geography, modifiers, matter_effects, info_channels, sexes, discovery_metrics); по умолчанию все OFF из-за коллапсов при комбинировании. Позже добавлены ещё слои, описанные в других разделах: physics (раздел 04, флаг `physics`), planet и tribes (06, запуск `scripts/planet_run.py`), soil (`thermobox/world_soil.py`, `enable_soil`, эффект на урожай ≈0, `LAND_NOTES.md`; владелец назвал «почву» условностью) и MatterPool (10, `enable_pool`).
 
 ## Что работает (с доказательствами)
 - `geography`: континенты, горы, реки (точками!), климат, шероховатость, руды; цена движения. [ИЗМЕРЕНО] 801 живой при t2000 из 1000. Карта ок (`reports/terrain_seed3.png`), реки выглядят точками.
