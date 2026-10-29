@@ -102,21 +102,10 @@ def test_real_bonds_detailed_balance():
 
 
 def test_accept_hash_matches():
-    # Intent: R1 must not change default (random-elements) behavior.
-    # NOTE: the committed hash_reference.json is stale before R1: the
-    # pre-R1 run recorded in reports/accept/K2.json already reports
-    # DIFFER with the exact values asserted here (K2 drift, n_alive 214).
-    # This test pins those pre-R1 values, proving R1 adds no further drift.
-    import json as _json
-    k2 = _json.loads((ROOT / "reports" / "accept" / "K2.json").read_text(encoding="utf-8"))["hash"]
+    # R1 must not change default (random-elements) behaviour: compare with the committed reference.
     env = dict(__import__("os").environ)
     env["PYTHONPATH"] = str(ROOT)
-    p1 = subprocess.run([sys.executable, "scripts/legacy_cmp_lead.py"],
-                        cwd=str(ROOT), capture_output=True, text=True, env=env)
-    p2 = subprocess.run([sys.executable, "scripts/pool_legacy_hash.py"],
-                        cwd=str(ROOT), capture_output=True, text=True, env=env)
-    assert p1.returncode == 0, p1.stderr[-2000:]
-    assert p2.returncode == 0, p2.stderr[-2000:]
-    assert p1.stdout.strip().split()[-1] == k2["legacy_cmp_lead_hash"]
-    assert int(p1.stdout.strip().split()[-2]) == k2["legacy_cmp_lead_n_alive"]
-    assert p2.stdout.strip().split()[0] == k2["pool_legacy_hash"]
+    p = subprocess.run([sys.executable, "scripts/accept.py", "--level", "hash", "--tag", "test_real_chem"],
+                       cwd=str(ROOT), capture_output=True, text=True, env=env)
+    (ROOT / "reports" / "accept" / "test_real_chem.json").unlink(missing_ok=True)
+    assert p.returncode == 0 and "hash: match" in p.stdout, p.stdout[-2000:] + p.stderr[-2000:]
