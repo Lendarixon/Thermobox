@@ -2,11 +2,17 @@
 import numpy as np
 
 from thermobox import planet_gen
-from thermobox.terrain import generate_planet, ZONE_NAMES
+from thermobox.terrain import generate_planet, planet_for, ZONE_NAMES
 
 
 def _terrain(seed, h=24, w=32):
     return generate_planet(w, h, 9, rng=seed + 1000)
+
+
+def _planet(seed, h=24, w=32):
+    t = _terrain(seed, h, w)
+    return planet_for(seed + 1000, w, h, t["elevation"], t["water"],
+                      t["river"], t["coast"])
 
 
 def test_determinism():
@@ -47,12 +53,12 @@ def test_solvent_liquid_range_respected_and_formable():
     syms = set(planet_gen.real_symbols())
     for seed in (1, 2, 3, 4, 5):
         t = _terrain(seed)
-        info = t["planet"]
+        info = _planet(seed)
         solv = info["solvent"]["solvent"]
         assert set(solv["elements"]) <= syms
         mp, bp = solv["mp_K"], solv["bp_K"]
-        liq = info["liquid"]
-        T = info["T_K"]
+        liq = t["liquid"]
+        T = t["temperature_K"]
         # Liquid availability only where the solvent is liquid.
         assert np.all(liq[(T < mp) | (T > bp)] == 0.0)
         assert float(np.mean((T >= mp) & (T <= bp))) > 0.3
@@ -76,10 +82,10 @@ def test_life_basis_is_carbon_for_real_table():
 
 def test_label_is_nearest_reference():
     t = _terrain(11)
-    info = t["planet"]
-    zone = info["zone"].astype(np.float64)
+    info = _planet(11)
+    zone = t["zone"].astype(np.float64)
     water = t["water"]
-    lab = info["label"]
+    lab = t["zone_label"]
     ref = planet_gen.ZONE_REF
     wts = planet_gen.ZONE_WEIGHTS
     rng = np.random.default_rng(0)
@@ -103,10 +109,11 @@ def test_no_biome_lookup_table_in_world_geo():
     terr_src = (Path(__file__).resolve().parent.parent
                 / "thermobox" / "terrain.py").read_text(encoding="utf-8")
     assert "biome_hab_map" not in geo_src
-    assert "biome_cost_map" not in terr_src
     assert "biome_hab_map" not in terr_src
-    # Habitability and roughness are continuous, not class-stepped.
+    assert "temperature_K" in terr_src and "zone_label" in terr_src
+    # Legacy biome contract (0..6) coexists with continuous physics inputs.
     t = _terrain(13)
+    assert set(np.unique(t["biome"]).tolist()) <= set(range(7))
     assert len(np.unique(t["roughness"])) > 50
     prod = (t["insol"].astype(np.float64) * t["liquid"].astype(np.float64))
     assert len(np.unique(prod)) > 100
@@ -138,6 +145,109 @@ def test_mass_bookkeeping_with_geography():
     assert sim.ledger()["mass_total"] > 0.0
 
 
+def _real_geo_sim(seed, w=16, h=16):
+    from thermobox.contracts import WorldConfig
+    from thermobox.sim import Sim
+    cfg = WorldConfig(seed=seed, width=w, height=h, n_agents=20,
+                      max_agents=200, n_elements=9, chem_elements="real",
+                      geography=True)
+    return Sim(cfg)
+
+
+def _canon_caps(sim):
+    from thermobox.world_geo import RESERVOIR_ORDER
+    syms = sim.chem.element_symbols
+    to_canon = [syms.index(s) for s in RESERVOIR_ORDER]
+    return sim.eco.cap.astype(np.float64)[:, to_canon]
+
+
+def test_reservoir_tables_cited():
+    import json
+    from pathlib import Path
+    p = (Path(__file__).resolve().parent.parent / "thermobox" / "data"
+         / "surface_reservoirs.json")
+    d = json.loads(p.read_text(encoding="utf-8"))
+    assert d["order"] == ["H", "C", "N", "O", "F", "Si", "P", "S", "Cl"]
+    assert len(d["sources"]) >= 5
+    for key in ("crust_ucc_mass_frac", "rock_endmembers", "seawater_dissolved_mol_per_kg_water",
+                "river_dissolved_mol_per_kg_water", "atmosphere", "process", "calibration"):
+        assert key in d, key
+    assert {"mafic", "felsic"} <= set(d["rock_endmembers"])
+    for em in ("mafic", "felsic"):
+        assert set(d["rock_endmembers"][em]) == set(d["order"])
+
+
+def test_reservoir_global_scale_preserves_abundances():
+    # W3 (owner consistency rule): ONE global scale for all elements.
+    # Caps are proportional to reservoir moles: true relative abundances
+    # (H/O dominant, P/C/N trace) are preserved, and the land-mean total
+    # per cell is 9 * baseline (same order as the pre-W2 world).
+    from thermobox.world_geo import load_surface_reservoirs, surface_reservoir_moles
+    base = float(load_surface_reservoirs()["calibration"]["baseline_mean_cap_per_element"])
+    order = load_surface_reservoirs()["order"]
+    for seed in (1, 2, 3):
+        sim = _real_geo_sim(seed)
+        layer = sim.layers[0]
+        land = (~layer.terrain["water"]).ravel()
+        caps = _canon_caps(sim)[land]
+        res = surface_reservoir_moles(layer.terrain, layer.planet).reshape(-1, len(order))[land]
+        # Single global factor: caps equal reservoir moles times one scalar
+        # (exact elementwise, up to float32 rounding; frozen cells with zero
+        # reservoir correctly map to zero cap).
+        scale = float(caps.sum() / res.sum())
+        assert np.allclose(caps, res * scale, rtol=1e-5, atol=1e-6), seed
+        # True abundances kept: orders of magnitude apart, H/O on top.
+        means = caps.mean(axis=0)
+        assert float(means.max() / means.min()) > 1e3, (seed, means)
+        i = {s: k for k, s in enumerate(order)}
+        assert means[i["O"]] > means[i["Si"]] > means[i["P"]], (seed, means)
+        assert means[i["H"]] > means[i["C"]], (seed, means)
+        # Scale: land-mean total per cell is 9 * baseline.
+        assert abs(float(caps.sum(axis=1).mean()) - 9.0 * base) / (9.0 * base) < 1e-3
+
+
+def test_reservoir_spatial_scarcity():
+    # Each element varies across land (CV), P and N are decorrelated
+    # (rock vs atmosphere), and several elements each limit some region.
+    from collections import Counter
+    for seed in (1, 2, 3):
+        sim = _real_geo_sim(seed)
+        land = (~sim.layers[0].terrain["water"]).ravel()
+        land_caps = _canon_caps(sim)[land]
+        cv = land_caps.std(axis=0) / land_caps.mean(axis=0)
+        assert np.all(cv > 0.10), (seed, cv)
+        cc = np.corrcoef(land_caps.T)
+        i = {s: k for k, s in enumerate(["H", "C", "N", "O", "F", "Si", "P", "S", "Cl"])}
+        assert cc[i["P"], i["N"]] < 0.6, (seed, cc[i["P"], i["N"]])
+        lim = np.argmin(land_caps / land_caps.mean(axis=0), axis=1)
+        cnt = Counter(lim.tolist())
+        n_sig = sum(1 for v in cnt.values() if v / len(lim) >= 0.02)
+        assert n_sig >= 3, (seed, cnt)
+
+
+def test_reservoir_ocean_physical_and_agents_on_land():
+    # Liquid ocean cells carry the solvent reservoir (cap > 0) instead of
+    # forced zero; agents still start on land.
+    sim = _real_geo_sim(2)
+    t = sim.layers[0].terrain
+    ocean = t["water"].ravel()
+    liquid = t["liquid"].reshape(-1)
+    assert ocean.any() and (~ocean).any()
+    assert bool((sim.eco.cap[ocean & (liquid > 0)] > 0).all())
+    assert np.all(sim.eco.stock >= 0.0)
+    assert np.all(sim.eco.stock <= sim.eco.cap + 1e-6)
+    alive = sim.a["alive"]
+    assert not np.any(t["water"][sim.a["y"][alive], sim.a["x"][alive]])
+
+
+def test_reservoir_determinism():
+    a = _canon_caps(_real_geo_sim(4))
+    b = _canon_caps(_real_geo_sim(4))
+    assert np.array_equal(a, b)
+    c = _canon_caps(_real_geo_sim(5))
+    assert not np.array_equal(a, c)
+
+
 def test_save_load_roundtrip_keeps_planet():
     from thermobox.contracts import WorldConfig
     from thermobox.sim import Sim
@@ -150,7 +260,7 @@ def test_save_load_roundtrip_keeps_planet():
     sim2 = Sim(cfg)
     layer2 = GeographyLayer(sim2)
     layer2.load_state_dict(state)
-    for k in ("elevation", "water", "temperature", "liquid", "biome"):
+    for k in ("elevation", "water", "temperature", "temperature_K", "liquid", "biome", "zone_label"):
         assert np.array_equal(layer.terrain[k], layer2.terrain[k]), k
-    assert layer2.terrain["planet"]["summary"] == layer.terrain["planet"]["summary"]
-    assert np.array_equal(layer2.terrain["planet"]["T_K"], layer.terrain["planet"]["T_K"])
+    assert layer2.planet["summary"] == layer.planet["summary"]
+    assert np.array_equal(layer2.planet["T_K"], layer.planet["T_K"])

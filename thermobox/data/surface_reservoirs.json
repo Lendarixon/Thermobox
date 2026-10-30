@@ -1,0 +1,111 @@
+{
+  "_comment": "Surface element reservoirs for world_geo (class P world data + documented model parameters, never tuned to gameplay). Per-cell accessible element pools are the sum of three physically identified sources: (1) rock/regolith from crustal composition with mafic/felsic end-member mixing driven by terrain geology, (2) solvent water carrying its own atoms plus dissolved ions/gases, (3) the atmospheric column. Absolute moles span ~6 orders of magnitude across elements; ONE global scale factor maps reservoir moles to game stock for all elements together, preserving the true relative abundances from rock + solvent + air.",
+  "order": [
+    "H",
+    "C",
+    "N",
+    "O",
+    "F",
+    "Si",
+    "P",
+    "S",
+    "Cl"
+  ],
+  "sources": [
+    "CRC Handbook of Chemistry and Physics: abundance of elements in Earth's crust (O 466000, Si 277200, H 1400, P 1000, F 585, S 350, C 320, Cl 145, N ~20 mg/kg).",
+    "Rudnick & Gao 2003, Treatise on Geochemistry v3: upper continental crust composition (consistent with CRC values above).",
+    "USGS reference materials BHVO-2 (Hawaiian basalt) and G-2 (granite), Govindaraju 1994 compilation: mafic/felsic end-member compositions (rounded).",
+    "Pilson 2013 Chemical Oceanography / Sverdrup, Johnson & Fleming: standard seawater (Cl 19.4 g/kg, SO4 2.712 g/kg, DIC ~2.3 mmol/kg, F 1.3 mg/kg, deep-water Si/phosphate/nitrate means).",
+    "Livingstone 1963 / Meybeck 1979-2003: world-average river water (HCO3 58, SO4 11, Cl 7.8, SiO2 13, NO3-N ~0.3, F 0.1, P 0.02 mg/L).",
+    "Trenberth et al. / NOAA: dry-air mole fractions N2 0.7808, O2 0.2095, CO2 baseline, H2O vapour ~0.01; surface air column ~3.5e5 mol/m2 (5.15e18 kg air / 0.02897 kg/mol / 5.1e14 m2).",
+    "ICAO standard atmosphere: pressure scale height ~8.5 km.",
+    "Baumgartner & Reichel 1975: global-mean land precipitation ~800 mm/yr (soil throughflow scale).",
+    "Brady & Weil, Nature and Properties of Soils: root-zone bulk density ~1500 kg/m3 (1 m exchange zone)."
+  ],
+  "crust_ucc_mass_frac": {
+    "C": 0.00032,
+    "Cl": 0.000145,
+    "F": 0.000585,
+    "H": 0.0014,
+    "N": 2e-05,
+    "O": 0.466,
+    "P": 0.001,
+    "S": 0.00035,
+    "Si": 0.2772
+  },
+  "rock_endmembers": {
+    "comment": "Rounded oxide-derived mass fractions. Mafic = fresh/unweathered basaltic rock exposed by uplift (mountains, ore bands); felsic = evolved/weathered granite-like lowland regolith. They differ most in P, S, F, Cl, Si.",
+    "mafic": {
+      "C": 0.0001,
+      "Cl": 0.00015,
+      "F": 0.0004,
+      "H": 0.0002,
+      "N": 1e-05,
+      "O": 0.44,
+      "P": 0.00118,
+      "S": 0.0008,
+      "Si": 0.233
+    },
+    "felsic": {
+      "C": 0.0001,
+      "Cl": 0.0004,
+      "F": 0.00127,
+      "H": 0.0004,
+      "N": 1e-05,
+      "O": 0.474,
+      "P": 0.00061,
+      "S": 0.0001,
+      "Si": 0.323
+    }
+  },
+  "seawater_dissolved_mol_per_kg_water": {
+    "comment": "Dissolved ions/gases per kg of solvent water; H and O come from the solvent molecule itself.",
+    "C": 0.0023,
+    "Cl": 0.546,
+    "F": 6.8e-05,
+    "N": 3e-05,
+    "P": 2e-06,
+    "S": 0.0282,
+    "Si": 0.0001
+  },
+  "river_dissolved_mol_per_kg_water": {
+    "comment": "World-average freshwater = dilute soil drainage on land (bicarbonate-rich, chloride-poor).",
+    "C": 0.00095,
+    "Cl": 0.00022,
+    "F": 5.3e-06,
+    "N": 1.5e-05,
+    "P": 6.5e-07,
+    "S": 0.000115,
+    "Si": 0.000216
+  },
+  "atmosphere": {
+    "N2": 0.7808,
+    "O2": 0.2095,
+    "co2_base_mole_frac": 0.00028,
+    "co2_greenhouse_scaling": "pCO2 = 280 ppm * greenhouse_K / 33 K (denser CO2/H2O atmosphere at higher forcing; planet mean only)",
+    "h2o_vapor_mole_frac": 0.01,
+    "air_mol_per_m2": 348000.0,
+    "access_frac": 1e-06,
+    "access_note": "Deposition/fixation-accessible fraction of the total column per game stock (model parameter): the column is vast, only a thin skin is biologically accessible per tick. Uniform across elements; spatial variation comes from surface pressure."
+  },
+  "process": {
+    "comment": "Documented model parameters (round numbers, same status as lapse rate or albedo in planet_gen).",
+    "rock_access_kg_per_cell": 1500.0,
+    "rock_access_note": "1 m root-zone column at ~1500 kg/m3 bulk density.",
+    "land_water_throughflow_kg_per_cell": 800.0,
+    "land_water_note": "Global-mean land precipitation scale: kg solvent water cycled through the exchange zone.",
+    "ocean_exchange_kg_per_cell": 3200.0,
+    "ocean_exchange_note": "4x land throughflow: photic mixed-layer solute exchange. Deliberately NOT the full mixed-layer column (1e5 kg/m2), which would exceed the game stock scale; the accessible skin fraction is the modelled quantity.",
+    "scale_height_km": 8.5,
+    "pressure_note": "Surface-pressure factor exp(-land_height_km / 8.5); ocean cells 1.0.",
+    "mafic_mix": "mafic_frac = clip(0.9*elev_land + 0.6*slope_norm - 0.25, 0, 1): high steep terrain exposes fresh mafic rock.",
+    "exposure": "weathering exposure = 0.5 + slope_norm + river: erosion strips depleted soil and exposes fresh minerals. slope_norm = clip(slope_mag * slope_gain, 0, 1), slope_mag from elevation gradients.",
+    "slope_gain": 8.0,
+    "dissolved_note": "Land cells use world-average river water (dilute soil drainage); ocean cells use seawater (evapoconcentration). Rivers on land raise exposure (erosion) rather than changing the dissolved recipe.",
+    "weathering_gate": "rock_access *= liquid * kin/mean_land(kin): chemical weathering needs liquid solvent, with Arrhenius temperature kinetics (cf. Dessert et al. 2003). Frozen/dry cells keep rock locked."
+  },
+  "calibration": {
+    "baseline_mean_cap_per_element": 18.0,
+    "baseline_note": "W3 global scale (owner consistency rule): cap = reservoir_moles * scale with ONE scalar per world, scale = 9 * baseline * n_land / sum(reservoir land moles). Land-mean total per cell is 9 * baseline (162), the same order as the pre-W2 world (land totals 174k/188k/183k seeds 1-3 medium); ocean cells use the same scalar (no per-element or per-domain calibration). Replaces the W2 per-element land-mean=18.0 convention which set every element mean to 18.0 and erased true abundances."
+  }
+}

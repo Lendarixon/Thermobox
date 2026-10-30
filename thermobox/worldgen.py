@@ -106,8 +106,12 @@ def carrying_capacity(cfg: WorldConfig) -> dict:
         raise ValueError("food has no positive exergy for seed %d" % cfg.seed)
     cap_food = np.asarray(
         sim.eco.cap[:, sim.eco.food_element], dtype=np.float64)
-    # world_geo.py scales eco.cap by habitability and zeroes ocean cells.
-    n_hab = int((cap_food > 0).sum())
+    # world_geo.py sets ocean caps from the solvent reservoir (not zero), so
+    # only land cells count toward the accessible food flux.
+    layers = getattr(sim, "layers", [])
+    water = layers[0].terrain["water"].ravel() if layers else None
+    land = ~water if water is not None else np.ones_like(cap_food, dtype=bool)
+    n_hab = int(((cap_food > 0) & land).sum())
     neutral = _neutral_row()
     assim_eff = min(0.95, 0.8 * float(genetics.trait(neutral, G_ASSIM)))
     # thermobox/sim.py:1272 (consume) and :1861-1866 (metabolism tick).
@@ -143,13 +147,14 @@ def planet_info_from_cfg(cfg: WorldConfig) -> dict:
     uses, without creating agents. Returns {} when geography is off."""
     if not getattr(cfg, "geography", False):
         return {}
-    from .terrain import generate_planet
+    from .terrain import generate_planet, planet_for
     # Same seed convention as GeographyLayer.on_init (cfg.seed + 1000), so
     # this summary describes the exact terrain the simulation builds.
     t = generate_planet(cfg.width, cfg.height, cfg.n_elements,
                         rng=cfg.seed + 1000)
-    planet = t["planet"]
-    lab = np.asarray(t["biome"]).ravel()
+    planet = planet_for(cfg.seed + 1000, cfg.width, cfg.height,
+                        t["elevation"], t["water"], t["river"], t["coast"])
+    lab = np.asarray(t["zone_label"]).ravel()
     shares = {name: float(np.mean(lab == i))
               for i, name in enumerate(planet["label_names"])}
     return {
