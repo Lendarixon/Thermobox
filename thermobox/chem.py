@@ -771,6 +771,15 @@ class Chem(ChemAPI):
                     _keep(rxn)
             except Exception:
                 pass
+        # Complete aerobic oxidation of C/H organics by the designated
+        # dioxygen oxidant (see _aerobic_oxidation): the multi-step
+        # respiration net, under the same reaction law as every other route.
+        if ox is not None and ox != cid:
+            try:
+                for rxn in self._aerobic_oxidation(cid, ox):
+                    _keep(rxn)
+            except Exception:
+                pass
         # full atom decomposition of cid
         try:
             atoms, _b = self._graphs[cid]
@@ -791,6 +800,57 @@ class Chem(ChemAPI):
                                float(r.barrier), tuple(r.catalysts)) for r in out]
         return [Reaction(dict(r.consumes), dict(r.produces), float(r.dG),
                          float(r.barrier), tuple(r.catalysts)) for r in out]
+
+    def _aerobic_oxidation(self, cid, ox):
+        """Complete oxidation of C/H(/N/O) organics by designated dioxygen.
+
+        Generates k food + q O2 -> kC CO2 + kH H2O + kN N2 with small-integer
+        balance (k in 1, 2, 4, 8), through the same _reaction law (same dG
+        and barrier formulas) as every other route. Active only when the
+        world's designated oxidant (ox_cid) is the O=O dioxygen molecule --
+        i.e. a producer-oxygenated atmosphere -- and the compound holds the
+        life element with H (optionally O/N, nothing else). Single-bond
+        rarity oxidants and the random-element mode keep the elementary move
+        set exactly as before. Symbols are resolved from the data tables.
+        """
+        from collections import Counter as _Counter
+        cid = self._cid(cid)
+        if getattr(self, "elements_mode", "random") != "real":
+            return []
+        syms = list(getattr(self, "element_symbols", None) or [])
+        if not all(s in syms for s in ("C", "H", "O", "N")):
+            return []
+        iC, iH, iO, iN = (syms.index(s) for s in ("C", "H", "O", "N"))
+        try:
+            o2 = self.intern((iO, iO), ((0, 1, 2),))
+        except ValueError:
+            return []
+        if ox is None or int(ox) != int(o2) or int(cid) == int(o2):
+            return []
+        atoms = [int(e) for e in self._graphs[cid][0]]
+        elems = set(atoms)
+        if iC not in elems or iH not in elems:
+            return []
+        if any(e not in (iC, iH, iO, iN) for e in elems):
+            return []
+        cnt = _Counter(atoms)
+        nC, nH, nN, nO = (cnt.get(e, 0) for e in (iC, iH, iN, iO))
+        try:
+            co2 = self.intern((iC, iO, iO), ((0, 1, 2), (0, 2, 2)))
+            h2o = self.intern((iO, iH, iH), ((0, 1, 1), (0, 2, 1)))
+            n2 = self.intern((iN, iN), ((0, 1, 3),))
+        except ValueError:
+            return []
+        for k in (1, 2, 4, 8):
+            if (k * nH) % 2 or (k * nN) % 2:
+                continue
+            kC, kH, kN = k * nC, k * nH // 2, k * nN // 2
+            rest = 2 * kC + kH - k * nO
+            if rest % 2 or rest // 2 <= 0:
+                continue
+            return [self._reaction({cid: k, int(o2): rest // 2},
+                                   [co2] * kC + [h2o] * kH + [n2] * kN, ())]
+        return []
 
     def operational_yield(self, cid):
         """Formation-mode operational yield: max downhill drop per molecule."""

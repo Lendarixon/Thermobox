@@ -364,7 +364,8 @@ def test_nutrient_census_is_uncensored_when_full():
     assert s._consume(0,dict(cid=s.food_cid,qty=q,route='nutrient'))==s.food_cid
     np.testing.assert_array_equal(s.a['body'][0],before)
     slot=int(np.flatnonzero(s.a['body_m_cid'][0]==s.food_cid)[0])
-    assert s.a['body_m_atoms'][0,slot].sum()==2 and s.a['body_m_net'][0,slot]<0
+    # Uncensored census = every atom of one food molecule (the food is derived since P1, not a fixed dimer).
+    assert s.a['body_m_atoms'][0,slot].sum()==len(s.chem.graph(s.food_cid)[0]) and s.a['body_m_net'][0,slot]<0
     assert s.a['energy'][0]<energy
 
 

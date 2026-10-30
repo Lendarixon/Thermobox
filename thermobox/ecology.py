@@ -292,6 +292,14 @@ class Ecology:
         self.overflow = {}
         self._solar_budget = None
         self._formation_export = 0.0
+        # Producer (oxygenic primary production) mode, opt-in via Sim in
+        # body_model="chnops_v1" worlds only. Legacy and non-producer
+        # formation paths never read these attributes.
+        self.producer_mode = False
+        self.producer = None
+        self._producer_T = None
+        self._producer_insol = None
+        self._producer_Ea = None
         if (int(cfg.width) != cfg.width or int(cfg.height) != cfg.height
                 or cfg.width <= 0 or cfg.height <= 0):
             raise ValueError("world dimensions must be positive integers")
@@ -527,6 +535,8 @@ class Ecology:
         unassimilated 40 percent and grazer mortality return those atoms.
         """
         if getattr(self, "thermodynamics", "legacy") == "formation":
+            if getattr(self, "producer_mode", False):
+                return self._biology_producers()
             return self._biology_formation()
         p, g = self.bio[:, 0].astype(np.float64), self.bio[:, 1].astype(np.float64)
         nutrient = self.stock[:, self.food_element].astype(np.float64)
@@ -590,6 +600,17 @@ class Ecology:
             self.bio, self.stock, self.food_element, self._solar_budget,
             p0, g0, nutrient0, growth, eaten, died, H0, H1,
             barrier, self._formation_export)
+
+    def _biology_producers(self):
+        """Producer-mode biology: oxygenic primary production, no grazers.
+
+        Primary production converts the cell's inorganic stock into producer
+        biomass plus O2 on solar pay (thermobox/producers.py); the grazer
+        pool is removed, its residual atoms recycled to stock. Mass and
+        energy ledgers stay exact through the standard paid-reaction rule.
+        """
+        from . import producers as _producers
+        _producers.step(self)
 
     def _diffuse(self):
         if getattr(self, "thermodynamics", "legacy") == "formation":

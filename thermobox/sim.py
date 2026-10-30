@@ -321,7 +321,18 @@ class Sim:
                     foods.append(self.chem.intern((e, e), ((0, 1, order),)))
                 except ValueError:
                     continue  # real elements: (pair, order) absent from the table
-        if thermodynamics == "formation":
+        if thermodynamics == "formation" and body_on:
+            # Producer worlds: the atmospheric oxidant is the producer-emitted
+            # dioxygen, and food is the derived producer-biomass compound
+            # (thermobox/producers.py: solar-formable, maximal oxidation
+            # energy per mass, edible), never an abundance homodimer.
+            from . import producers as _producers
+            self.chem.ox_cid = int(_producers.ensure_oxidant(self.chem))
+            winner, edible, ranking = _producers.search_food(self.chem, cfg.base_metab)
+            self.food_cids = [int(r["cid"]) for r in edible[:3]]
+            food = int(winner["cid"])
+            self.producer_food = {k: v for k, v in winner.items()}
+        elif thermodynamics == "formation":
             # Select ox exactly as PoolLayer._seed_planet does, before food
             # selection, and expose it to Chem for contextual yield.
             import numpy as _np
@@ -353,13 +364,21 @@ class Sim:
                        * float(self.eco.cap[:, self.chem.graph(c)[0][0]].mean()))
         self.food_cid = food
         self._properties = _Properties(self.chem)
-        self.eco.food_element = self.chem.graph(food)[0][0]
+        if thermodynamics == "formation" and body_on:
+            # Producer biomass is inorganic carbon fixed into food; grazers
+            # are removed (recycled on the first producer tick if residual).
+            self.eco.food_element = _producers.carbon_index(self.chem)
+        else:
+            self.eco.food_element = self.chem.graph(food)[0][0]
         self.eco.bio_cids[:] = food
         self.eco.bio_mass[:] = self.chem.mass(food)
         # Start with an established edible community, rather than the old
         # abundance-selected seed population of a different element.
         self.eco.bio[:, 0] = 0.2 * self.eco.cap[:, self.eco.food_element]
-        self.eco.bio[:, 1] = 0.02 * self.eco.cap[:, self.eco.food_element]
+        if thermodynamics == "formation" and body_on:
+            self.eco.bio[:, 1] = 0.0
+        else:
+            self.eco.bio[:, 1] = 0.02 * self.eco.cap[:, self.eco.food_element]
         # Ambient contact is slower than digestion: stagger illuminated cells
         # without accumulating or reusing the unspent sunlight from past ticks.
         self.eco.reaction_stride = 16
@@ -416,6 +435,10 @@ class Sim:
         self._build_layers()
         for layer in self.layers:
             layer.on_init()
+        if body_on:
+            # Producer ecology wiring (planet temperature/insolation when a
+            # geography layer provides them, else uniform defaults).
+            _producers.wire(self, food)
         if body_on:
             self._init_body()
         self._snapshot()
