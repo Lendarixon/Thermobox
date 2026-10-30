@@ -17,14 +17,22 @@ ACCENT = (103, 224, 183)
 FOG_COLOR = (7, 11, 17)
 
 BIOME_COLORS = {
-    0: (25, 60, 130),    # Ocean
-    1: (214, 186, 120),  # Desert
-    2: (110, 170, 90),   # Grassland
-    3: (45, 110, 55),    # Forest
-    4: (180, 190, 185),  # Tundra
-    5: (135, 135, 135),  # Mountain
-    6: (90, 140, 110),   # Wetland
+    0: (25, 60, 130),    # ocean
+    1: (235, 242, 246),  # ice
+    2: (180, 190, 185),  # tundra
+    3: (70, 130, 120),   # taiga
+    4: (45, 110, 55),    # temperate forest
+    5: (110, 170, 90),   # grassland
+    6: (214, 186, 120),  # desert
+    7: (150, 160, 90),   # savanna
+    8: (30, 95, 45),     # rainforest
+    9: (90, 140, 110),   # wetland
+    10: (135, 135, 135), # alpine
 }
+ZONE_LEGEND = [
+    'ocean', 'ice', 'tundra', 'taiga', 'temp.forest', 'grass', 'desert',
+    'savanna', 'rainforest', 'wetland', 'alpine',
+]
 RIVER_COLOR = (40, 90, 220)
 
 
@@ -164,20 +172,21 @@ class Window:
         if has_geo:
             self.text('Position %d,%d | black: unknown | dim: memory' %
                       (v['x'], v['y']), 24, 498, MUTED, self.small, 600)
+            try:
+                summary = g.planet_summary()
+            except (AttributeError, TypeError):
+                summary = ''
+            if summary:
+                self.text(summary, 24, 512, MUTED, self.small, 600)
             legend_items = [
-                ('Ocean', (25, 60, 130)),
-                ('Desert', (214, 186, 120)),
-                ('Grass', (110, 170, 90)),
-                ('Forest', (45, 110, 55)),
-                ('Tundra', (180, 190, 185)),
-                ('Mountain', (135, 135, 135)),
-                ('Wetland', (90, 140, 110)),
-                ('River', (40, 90, 220)),
-            ]
-            lx = 24
+                (name, BIOME_COLORS[i]) for i, name in enumerate(ZONE_LEGEND)
+            ] + [('river', (40, 90, 220))]
+            lx, ly = 24, 526
             for name, col in legend_items:
-                pygame.draw.rect(self.screen, col, (lx, 517, 8, 8))
-                self.text(name, lx + 11, 514, MUTED, self.small)
+                if lx + 11 + self.small.size(name)[0] + 7 > 626:
+                    lx, ly = 24, ly + 15
+                pygame.draw.rect(self.screen, col, (lx, ly, 8, 8))
+                self.text(name, lx + 11, ly - 3, MUTED, self.small)
                 lx += 11 + self.small.size(name)[0] + 7
         else:
             self.text('Position %d,%d | black: unknown | dim: memory | green: plants | blue: minerals (%s)' %

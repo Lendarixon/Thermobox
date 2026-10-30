@@ -27,6 +27,18 @@ conversion / 0.025 mortality), toxic-load derating 1/(1+0.025*load),
 foraging shortfall (15-way action choice with Gumbel noise, decide every
 4th tick), movement, spoilage, reproduction overhead. Validation (start at
 N, alive at t=1000) is reported in reports/p8h_A1_worldgen.md.
+Re-measured 2026-10-30 under continuous-zone physics (productivity =
+insolation x liquid-availability x Arrhenius kinetics, normalised): raw
+headcount N_raw is unchanged in form (n_hab x 0.32 x sunlight x assim / C)
+and N-start runs give alive/N_raw = 0.15-0.19 at t=500-1500 (raw Sim) and
+0.13-0.15 at t=800 in interactive play with a harvesting player; see
+reports/p8h_W_planet.md. ETA_CAPTURE = 0.18 is retained: it predicts the
+unharvested carrying capacity, and starting there the population is
+viable (births ~= deaths, never extinct, never capped).
+A first-principles derivation would replace ETA_CAPTURE by the product of
+the named loss factors (0.6 grazer conversion, 1/(1+0.025*load) toxicity,
+foraging interception probability, decision duty cycle); ETA_CAPTURE is
+their measured joint value.
 """
 
 from __future__ import annotations
@@ -107,6 +119,7 @@ def carrying_capacity(cfg: WorldConfig) -> dict:
     food_energy_flux = n_hab * 0.32 * sunlight * assim_eff
     raw = food_energy_flux / metab_cost
     predicted = max(1, int(round(ETA_CAPTURE * raw)))
+    planet = planet_info_from_cfg(cfg)
     return {
         "predicted": predicted,
         "max_agents": 4 * predicted,
@@ -120,6 +133,34 @@ def carrying_capacity(cfg: WorldConfig) -> dict:
         "food_energy_flux": food_energy_flux,
         "raw_flux_agents": raw,
         "eta_capture": ETA_CAPTURE,
+        "planet": planet,
+    }
+
+
+def planet_info_from_cfg(cfg: WorldConfig) -> dict:
+    """Planet summary for cfg's world (solvent, life element, mean T in K,
+    zone-label shares). Built from the same terrain code the simulation
+    uses, without creating agents. Returns {} when geography is off."""
+    if not getattr(cfg, "geography", False):
+        return {}
+    from .terrain import generate_planet
+    # Same seed convention as GeographyLayer.on_init (cfg.seed + 1000), so
+    # this summary describes the exact terrain the simulation builds.
+    t = generate_planet(cfg.width, cfg.height, cfg.n_elements,
+                        rng=cfg.seed + 1000)
+    planet = t["planet"]
+    lab = np.asarray(t["biome"]).ravel()
+    shares = {name: float(np.mean(lab == i))
+              for i, name in enumerate(planet["label_names"])}
+    return {
+        "summary": planet["summary"] if isinstance(planet.get("summary"), str)
+        else str(planet.get("summary")),
+        "solvent": planet["solvent"]["solvent"]["name"],
+        "life_element": planet["life"]["element"],
+        "mean_T_K": float(planet["mean_T_K"]),
+        "Ea_kJ_per_mol": float(planet["Ea_kJ_per_mol"]),
+        "params": dict(planet["params"]),
+        "zone_shares": shares,
     }
 
 
@@ -144,4 +185,8 @@ def generate_world(seed: int, size: str = "medium", **overrides) -> WorldConfig:
         cfg.max_agents = max_agents_given
     else:
         cfg.max_agents = max(4 * int(cfg.n_agents), int(cfg.n_agents) + 1)
+    try:
+        cfg.planet_info = info.get("planet", {})
+    except AttributeError:
+        pass
     return cfg

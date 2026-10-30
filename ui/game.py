@@ -114,6 +114,17 @@ class Game:
     def autopilot(self):
         return getattr(self.sim, 'player_autopilot', False)
 
+    def planet_summary(self):
+        """One-line planet summary (solvent, life basis, mean temperature)."""
+        try:
+            terrain = getattr(self.geo_layer, 'terrain', None) or {}
+            planet = terrain.get('planet') or {}
+            if isinstance(planet.get('summary'), str):
+                return planet['summary']
+        except (AttributeError, TypeError):
+            pass
+        return ''
+
     def label(self, cid):
         try:
             return compound_label(self.sim.chem, int(cid))

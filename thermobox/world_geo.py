@@ -8,17 +8,42 @@ from __future__ import annotations
 import numpy as np
 
 from thermobox.layers import Layer
-from thermobox.terrain import (
-    generate_planet,
-    movement_base_cost,
-    BIOME_OCEAN,
-    BIOME_DESERT,
-    BIOME_GRASSLAND,
-    BIOME_FOREST,
-    BIOME_TUNDRA,
-    BIOME_MOUNTAIN,
-    BIOME_WETLAND,
-)
+from thermobox.terrain import generate_planet, movement_base_cost
+from thermobox import planet_gen
+
+
+def _copy_terrain_value(v):
+    if isinstance(v, np.ndarray):
+        return v.copy()
+    if isinstance(v, dict):
+        return {k: _copy_terrain_value(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_copy_terrain_value(x) for x in v]
+    return v
+
+
+def _restore_terrain_value(v):
+    if isinstance(v, np.ndarray):
+        return np.array(v, copy=True)
+    if isinstance(v, dict):
+        # Planet-info style nested dict: restore arrays leaf-wise so a
+        # saved dict never becomes a 0-d object array.
+        out = {}
+        for k, x in v.items():
+            if isinstance(x, np.ndarray):
+                out[k] = np.array(x, copy=True)
+            elif isinstance(x, dict):
+                out[k] = _restore_terrain_value(x)
+            elif isinstance(x, list):
+                out[k] = [_restore_terrain_value(e) if isinstance(e, (dict, list))
+                          else (np.array(e, copy=True) if isinstance(e, np.ndarray) else e)
+                          for e in x]
+            else:
+                out[k] = x
+        return out
+    if isinstance(v, (str, bytes)):
+        return v
+    return np.array(v, copy=True)
 
 
 class GeographyLayer(Layer):
@@ -53,12 +78,11 @@ class GeographyLayer(Layer):
     def on_init(self):
         """Generate terrain, scale carrying capacity and minerals, place agents on land."""
         cfg = self.sim.cfg
-        rng = np.random.default_rng(cfg.seed + 1000)
         self.terrain = generate_planet(
             width=cfg.width,
             height=cfg.height,
             n_elements=cfg.n_elements,
-            rng=rng,
+            rng=cfg.seed + 1000,
         )
         self._precompute()
 
@@ -67,28 +91,29 @@ class GeographyLayer(Layer):
         n_elements = cfg.n_elements
 
         water = self.terrain["water"]
-        biome = self.terrain["biome"]
         temperature = self.terrain["temperature"]
-        moisture = self.terrain["moisture"]
+        insol = self.terrain["insol"]
+        liquid = self.terrain["liquid"]
         mineral = self.terrain["mineral"]
+        planet = self.terrain["planet"]
 
-        # 1. Habitability factor based on biome, moisture, temperature
-        biome_hab_map = {
-            BIOME_OCEAN: 0.0,
-            BIOME_DESERT: 0.35,
-            BIOME_GRASSLAND: 1.0,
-            BIOME_FOREST: 1.25,
-            BIOME_TUNDRA: 0.45,
-            BIOME_MOUNTAIN: 0.4,
-            BIOME_WETLAND: 1.1,
-        }
-        b_hab = np.ones((h, w), dtype=np.float32)
-        for b_id, factor in biome_hab_map.items():
-            b_hab[biome == b_id] = factor
-
-        m_hab = 0.4 + 0.6 * moisture
-        t_hab = np.clip(1.0 - 1.5 * ((temperature - 0.5) ** 2), 0.25, 1.0).astype(np.float32)
-        habitability = (b_hab * m_hab * t_hab).astype(np.float32)
+        # 1. Continuous primary-productivity potential (no lookup tables):
+        # insolation x liquid-solvent availability x temperature kinetics.
+        # Kinetics is the Arrhenius factor exp(-Ea/(R T)) with Ea derived
+        # from the life-basis bond data (planet_gen), normalised to 1 at
+        # T=1 (298.15 K). Habitability is productivity normalised so the
+        # mean multiplier over productive land is 1 (keeps the total food
+        # flux scale of the baseline world; contrast is preserved).
+        t_sim = np.maximum(temperature.astype(np.float64), 1e-6)
+        rt_ref = float(planet["RT_ref_kJ_per_mol"])
+        ea = float(planet["Ea_kJ_per_mol"])
+        kin = np.exp(-ea / (rt_ref * t_sim) + ea / rt_ref)
+        prod = (insol.astype(np.float64) * liquid.astype(np.float64)
+                * kin).astype(np.float32)
+        land = ~water
+        productive = prod[land & (prod > 0)]
+        norm = float(np.mean(productive)) if productive.size else 1.0
+        habitability = (prod / max(norm, 1e-6)).astype(np.float32)
         habitability[water] = 0.0
 
         hab_flat = habitability.ravel()
@@ -207,21 +232,33 @@ class GeographyLayer(Layer):
             }
         water = self.terrain["water"]
         roughness = self.terrain["roughness"]
-        return {
+        out = {
             "geo_land_fraction": float(np.mean(~water)),
             "geo_mean_roughness": float(np.mean(roughness)),
         }
+        planet = self.terrain.get("planet")
+        if planet is not None:
+            out["geo_mean_T_K"] = float(planet["mean_T_K"])
+            out["geo_solvent"] = planet["solvent"]["solvent"]["name"]
+            out["geo_life_element"] = planet["life"]["element"]
+            labels = planet.get("label_names", [])
+            lab = np.asarray(self.terrain.get("biome")).ravel()
+            total = max(1, lab.size)
+            for i, name in enumerate(labels):
+                out["geo_zone_%s" % name] = float(np.mean(lab == i))
+        return out
 
     def state_dict(self):
         """Save terrain arrays."""
         return {
-            "terrain": {k: v.copy() for k, v in self.terrain.items()}
+            "terrain": {k: _copy_terrain_value(v) for k, v in self.terrain.items()}
         }
 
     def load_state_dict(self, d):
         """Restore terrain arrays."""
         if "terrain" in d and isinstance(d["terrain"], dict):
-            self.terrain = {k: np.array(v, copy=True) for k, v in d["terrain"].items()}
+            self.terrain = {k: _restore_terrain_value(v)
+                            for k, v in d["terrain"].items()}
         else:
-            self.terrain = {k: np.array(v, copy=True) for k, v in d.items()}
+            self.terrain = {k: _restore_terrain_value(v) for k, v in d.items()}
         self._precompute()

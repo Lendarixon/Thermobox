@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import numpy as np
 from thermobox.contracts import WorldConfig
+from thermobox import planet_gen
 
 # Biome constants (int8)
+# Legacy 7-class ids, kept as deprecated aliases: the generator now emits
+# continuous zone coordinates plus display-only zone labels (see ZONE_*).
+# terrain["biome"] holds a zone-label id 0..10 (ZONE_NAMES), NOT a rule.
 BIOME_OCEAN = 0
 BIOME_DESERT = 1
 BIOME_GRASSLAND = 2
@@ -21,6 +25,27 @@ BIOME_WETLAND = 6
 BIOME_NAMES = [
     "ocean", "desert", "grassland", "forest", "tundra", "mountain", "wetland"
 ]
+
+# Continuous-zone display labels (Earth reference points; physics never
+# reads these, only the zone coordinates in terrain["zone"]).
+ZONE_NAMES = list(planet_gen.ZONE_LABELS)
+(ZONE_OCEAN, ZONE_ICE, ZONE_TUNDRA, ZONE_TAIGA, ZONE_TEMPERATE_FOREST,
+ ZONE_GRASSLAND, ZONE_DESERT, ZONE_SAVANNA, ZONE_RAINFOREST, ZONE_WETLAND,
+ ZONE_ALPINE) = range(len(ZONE_NAMES))
+
+ZONE_COLORS = {
+    0: (25, 60, 130),    # ocean
+    1: (235, 242, 246),  # ice
+    2: (180, 190, 185),  # tundra
+    3: (70, 130, 120),   # taiga
+    4: (45, 110, 55),    # temperate forest
+    5: (110, 170, 90),   # grassland
+    6: (214, 186, 120),  # desert
+    7: (150, 160, 90),   # savanna
+    8: (30, 95, 45),     # rainforest
+    9: (90, 140, 110),   # wetland
+    10: (135, 135, 135), # alpine
+}
 
 
 def _smootherstep(t: np.ndarray) -> np.ndarray:
@@ -86,15 +111,25 @@ def generate_planet(
       - water: bool (ocean + lakes)
       - river: float32 flow accumulation, normalised
       - coast: bool
-      - temperature: float32 in [0, 1]
-      - moisture: float32 in [0, 1]
-      - biome: int8 (ocean, desert, grassland, forest, tundra, mountain, wetland)
-      - roughness: float32 movement difficulty from slope and biome
+      - temperature: float32 in simulation units (kelvin / 298.15; T=1 is 298.15 K)
+      - temp_K: float32 temperature field in kelvin (radiative balance by
+        latitude minus lapse-rate cooling with elevation)
+      - insol: float32 annual-mean insolation factor (global mean 1)
+      - liquid: float32 liquid-solvent availability in [0, 1]
+      - moisture: float32 alias of liquid (kept for compatibility)
+      - zone: float32 (h, w, 4) continuous zone coordinates
+        (temperature, liquid, insolation, elevation)
+      - biome: int8 zone label id 0..10 (ZONE_NAMES; display only, physics
+        never reads this)
+      - roughness: float32 movement difficulty from slope and surface
       - mineral: float32 shaped (height, width, n_elements) geology richness
+      - planet: dict of planet parameters, solvent, life basis, Ea
     """
     if isinstance(rng, (int, np.integer)):
+        planet_seed = int(rng)
         gen = np.random.default_rng(int(rng))
     elif isinstance(rng, np.random.Generator):
+        planet_seed = int(rng.integers(0, 2**31 - 1))
         gen = rng
     elif isinstance(rng, np.random.RandomState):
         gen = np.random.default_rng(rng.randint(0, 2**31 - 1))
@@ -155,12 +190,11 @@ def generate_planet(
     # Initial water from sea level
     water = (elevation <= sea_level)
 
-    # 2. Climate Base (Temperature and Precipitation / Base Moisture)
+    # Latitude is still needed for reference only.
     lat = np.abs(np.linspace(-1.0, 1.0, h, dtype=np.float32))[:, None]
-    temp_noise = _value_noise_2d(h, w, 4, 4, gen) * 0.15
-    temperature = 1.0 - 0.65 * lat - 0.45 * elevation + temp_noise
-    temperature = np.clip(temperature, 0.0, 1.0).astype(np.float32)
 
+    # Precipitation proxy for runoff generation (orographic relief times
+    # noisy rainfall belts); feeds the hydrological routing below only.
     moist_noise = _fbm_2d(h, w, base_gy=4, base_gx=4, octaves=3, persistence=0.5, lacunarity=2.0, rng=gen)
     moist_norm = (moist_noise + 1.0) * 0.5
     base_moisture = 0.5 * moist_norm + 0.3 * (1.0 - np.abs(lat - 0.3))
@@ -247,43 +281,24 @@ def generate_planet(
             shifted_water[:, 1:] |= water[:, :-1]
         coast |= (~water & shifted_water)
 
-    # 5. Moisture (modulated by river channels)
-    moisture = base_moisture + 0.2 * river
-    moisture = np.where(water, 1.0, moisture)
-    moisture = np.clip(moisture, 0.0, 1.0).astype(np.float32)
+    # 5. Physical planet: temperature, solvent, zone coordinates, labels.
+    # Radiative balance by latitude (annual-mean insolation with axial
+    # tilt) minus lapse-rate cooling with elevation; solvent = formable
+    # candidate liquid over the largest area; labels = nearest Earth
+    # reference point in zone space (display only).
+    planet = planet_gen.generate(
+        planet_seed, w, h, elevation, water, river, coast)
+    temp_K = planet["T_K"].astype(np.float32)
+    temperature = planet["T_sim"].astype(np.float32)
+    insol = planet["insol"].astype(np.float32)
+    liquid = planet["liquid"].astype(np.float32)
+    moisture = liquid.copy()
+    zone = planet["zone"].astype(np.float32)
+    # Zone label (display only). Kept under the legacy "biome" key so map
+    # rendering and save files keep working; physics uses "zone" instead.
+    biome = planet["label"].astype(np.int8)
 
-    # 5. Biome Assignment
-    # ocean, desert, grassland, forest, tundra, mountain, wetland
-    biome = np.full((h, w), BIOME_GRASSLAND, dtype=np.int8)
-
-    # High mountain peaks
-    mountain_mask = elevation >= 0.72
-    biome[mountain_mask] = BIOME_MOUNTAIN
-
-    # Cold regions: tundra
-    tundra_mask = (temperature < 0.28) & ~mountain_mask
-    biome[tundra_mask] = BIOME_TUNDRA
-
-    # Arid warm regions: desert
-    desert_mask = (moisture < 0.30) & (temperature >= 0.28) & ~mountain_mask
-    biome[desert_mask] = BIOME_DESERT
-
-    # Humid / high moisture regions: forest
-    forest_mask = (moisture >= 0.55) & (temperature >= 0.28) & ~mountain_mask
-    biome[forest_mask] = BIOME_FOREST
-
-    # River banks and wet lowlands: wetland
-    wetland_mask = (
-        ((river >= 0.25) | ((moisture >= 0.65) & (elevation < 0.48)))
-        & (temperature >= 0.32)
-        & ~mountain_mask
-    )
-    biome[wetland_mask] = BIOME_WETLAND
-
-    # Water is ocean biome
-    biome[water] = BIOME_OCEAN
-
-    # 6. Roughness (movement difficulty from slope and biome)
+    # 6. Roughness (movement difficulty from slope and surface, continuous).
     # Slope computed from elevation differences
     dy_elev = np.zeros((h, w), dtype=np.float32)
     dx_elev = np.zeros((h, w), dtype=np.float32)
@@ -293,21 +308,23 @@ def generate_planet(
     dx_elev[:, -1] = dx_elev[:, -2]
     slope = np.sqrt(dy_elev * dy_elev + dx_elev * dx_elev)
 
-    # Base difficulty per biome
-    biome_cost_map = {
-        BIOME_OCEAN: 3.0,
-        BIOME_DESERT: 1.3,
-        BIOME_GRASSLAND: 1.0,
-        BIOME_FOREST: 1.5,
-        BIOME_TUNDRA: 1.6,
-        BIOME_MOUNTAIN: 2.5,
-        BIOME_WETLAND: 1.8,
-    }
-    biome_diff = np.ones((h, w), dtype=np.float32)
-    for b_id, cost in biome_cost_map.items():
-        biome_diff[biome == b_id] = cost
+    # Vegetation potential slows movement (dense growth obstructs passage):
+    # insolation x liquid availability x temperature kinetics, with the
+    # Arrhenius barrier derived from the life-basis bond data.
+    kin = planet_gen.arrhenius_factor(
+        temperature.astype(np.float64), planet["Ea_kJ_per_mol"])
+    veg = np.clip(insol.astype(np.float64) * liquid.astype(np.float64) * kin,
+                  0.0, 2.0).astype(np.float32)
+    # Liquid depth over submerged cells (deeper water is harder to cross).
+    depth = np.where(water,
+                     np.clip((0.35 - elevation) / 0.35, 0.0, 1.0),
+                     0.0).astype(np.float32)
 
-    roughness = (biome_diff * (1.0 + 4.0 * slope)).astype(np.float32)
+    # Traversability scales (documented coefficients, not a lookup table):
+    # slope gradient gain 4.0, vegetation obstruction gain 0.6, water depth
+    # gain 1.5.
+    roughness = ((1.0 + 4.0 * slope) * (1.0 + 0.6 * veg)
+                 * (1.0 + 1.5 * depth)).astype(np.float32)
 
     # 7. Mineral Geology Richness
     # (H, W, n_elements): spatially coherent patches, ore bands near mountains/rivers, rare elements rarer
@@ -344,10 +361,15 @@ def generate_planet(
         "river": river,
         "coast": coast,
         "temperature": temperature,
+        "temp_K": temp_K,
+        "insol": insol,
+        "liquid": liquid,
         "moisture": moisture,
+        "zone": zone,
         "biome": biome,
         "roughness": roughness,
         "mineral": mineral,
+        "planet": planet,
     }
 
 

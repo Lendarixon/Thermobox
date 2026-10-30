@@ -1,0 +1,21 @@
+{
+  "_comment": "World data (class P), not tuned. Candidate volatile solvents with melting/boiling points at ~1 atm. Values rounded from standard reference tables (NIST Chemistry WebBook; CRC Handbook). The generator picks whichever is liquid over the largest planetary area AND can be assembled from the real element set (H C N O F Si P S Cl).",
+  "source": "NIST Chemistry WebBook (https://webbook.nist.gov/chemistry/), CRC Handbook of Chemistry and Physics",
+  "solvents": [
+    {"name": "H2O", "formula": "H2O", "elements": ["H", "O"],
+     "mp_K": 273.15, "bp_K": 373.15,
+     "note": "melting/boiling points of water at 1 atm (by definition of the Celsius scale, CODATA Kelvin)."},
+    {"name": "NH3", "formula": "NH3", "elements": ["N", "H"],
+     "mp_K": 195.42, "bp_K": 239.81,
+     "note": "ammonia mp -77.73 C, bp -33.34 C at 1 atm (NIST)."},
+    {"name": "HF", "formula": "HF", "elements": ["H", "F"],
+     "mp_K": 189.55, "bp_K": 292.65,
+     "note": "hydrogen fluoride mp -83.6 C, bp 19.5 C at 1 atm (NIST)."},
+    {"name": "CH4", "formula": "CH4", "elements": ["C", "H"],
+     "mp_K": 90.69, "bp_K": 111.66,
+     "note": "methane mp -182.46 C, bp -161.49 C at 1 atm (NIST)."},
+    {"name": "H2S", "formula": "H2S", "elements": ["H", "S"],
+     "mp_K": 187.70, "bp_K": 212.90,
+     "note": "hydrogen sulfide mp -85.5 C, bp -60.3 C at 1 atm (NIST)."}
+  ]
+}
