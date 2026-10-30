@@ -10,7 +10,7 @@ def build_parser():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--agents', type=int, default=None,
                         help='agent count (default: carrying capacity; legacy default 1500)')
-    parser.add_argument('--size', default='medium', choices=('small', 'medium', 'large'),
+    parser.add_argument('--size', default='small', choices=('small', 'medium', 'large'),
                         help='world size for the generated world (small 32x32, medium 48x48, large 64x64)')
     parser.add_argument('--legacy', action='store_true',
                         help='restore the old fixed configuration (1500 agents 48x48, legacy decider, random chemistry)')

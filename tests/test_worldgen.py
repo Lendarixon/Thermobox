@@ -89,7 +89,8 @@ def test_play_build_game_uses_generator(monkeypatch):
     cfg = game.sim.cfg
     assert cfg.decider == "energy"
     assert cfg.geography is True
-    assert (cfg.width, cfg.height) == (48, 48)
+    # Since p8h the play.py default size is 'small' (32x32): ~21 ticks/s through the game vs ~8 on medium.
+    assert (cfg.width, cfg.height) == worldgen.SIZES['small']
     assert cfg is generated[0]
     assert cfg.n_agents == 8
     assert game.sim.thermodynamics == 'formation'

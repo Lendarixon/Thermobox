@@ -4,7 +4,7 @@ Run from PowerShell:
 ```powershell
 venv\Scripts\python.exe play.py
 ```
-Default: generated planet, medium size (48x48 cells, 300 founders), seed 1.
+Default: generated planet, small size (32x32 cells = 32x32 km, 100 founders), seed 1 — ~21 ticks/s; `--size medium` (48x48, 300 founders) runs ~8 ticks/s.
 
 ### CLI Flags (`play.py`)
 - `--size small|medium|large`: world size (small 32x32 / 100 founders, medium 48x48 / 300, large 64x64 / 600).
