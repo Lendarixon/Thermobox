@@ -148,6 +148,9 @@ def generate_world(seed: int, size: str = "medium", **overrides) -> WorldConfig:
     for key, value in overrides.items():
         setattr(cfg, key, value)
     info = carrying_capacity(cfg)
+    if int(info["predicted"]) < 1 and n_agents_given is None:
+        raise ValueError("this planet cannot support even one organism of the founding species "
+                         "(physical capacity bound %r); choose another seed" % info["predicted"])
     founders = min(FOUNDERS[size], int(info["predicted"]))
     cfg.n_agents = founders if n_agents_given is None else n_agents_given
     if max_agents_given is not None:
