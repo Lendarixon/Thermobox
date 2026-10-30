@@ -2898,7 +2898,19 @@ class Sim:
 
     def add_player(self):
         if 'body' in self.a:
-            return self._add_body_player()
+            i = self._add_body_player()
+            if not getattr(self, '_player_rules_initialized', False):
+                # Body worlds: the same starter rules exist for manual play, but the player starts on
+                # AUTOPILOT (the NPC decision logic, which also weighs element deficits); P switches it off.
+                self.player_autopilot = True
+                self.player_rules = [
+                    ({'energy_lt': 80 * self.cfg.base_metab, 'inv_has': self.food_cid},
+                     {'act': A_CONSUME, 'cid': self.food_cid, 'qty': 8}),
+                    ({'energy_lt': 80 * self.cfg.base_metab, 'inv_missing': self.food_cid},
+                     {'act': A_HARVEST, 'target': ('bio', 0), 'seek_food': True}),
+                    ({'health_lt': .9}, {'act': A_REST})]
+                self._player_rules_initialized = True
+            return i
         if self.player is not None and self.a["alive"][self.player]:
             return self.player
         free = np.flatnonzero(~self.a["alive"])

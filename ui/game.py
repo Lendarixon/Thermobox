@@ -77,7 +77,10 @@ class Game:
         self.tracker.pid = self.view.get('id')
         self.tracker.observe(dict(self.view), [], [], self.view.get('id'))
         self.summary_overlay = None
-        self.note('Starter rules active: eat / seek plants / rest. X edits; P autopilot; F1 help.')
+        if self.autopilot:
+            self.note('AUTOPILOT on (NPC logic weighs food and body elements). P switches to your rules; X edits; F1 help.')
+        else:
+            self.note('Starter rules active: eat / seek plants / rest. X edits; P autopilot; F1 help.')
 
     def welcome(self):
         self.paused = True
@@ -537,9 +540,15 @@ class Game:
                         [('%s (recipe %d)' % (label, r),
                           lambda r=r: done({'act': action, 'reaction': r})) for r, label in recipes.items()])
         elif action == A_OFFER:
+            def offer(cid, qty, c, r):
+                # Both schemas: legacy market reads give/want; the energy/body market reads *_cid/*_qty.
+                done({'act': A_OFFER, 'give': (cid, qty), 'want': c,
+                      'give_cid': int(cid), 'give_qty': float(qty), 'want_cid': int(c), 'want_qty': float(r)})
+
             def want(cid, qty):
                 self.choose('Want which known compound?', [(self.label(c),
-                    lambda c=c: done({'act': A_OFFER, 'give': (cid, qty), 'want': c}))
+                    lambda c=c: self.number('Want quantity of %s' % self.label(c), 1,
+                                            lambda r, c=c: offer(cid, qty, c, r), positive=True))
                     for c in self.known_goods() if c != cid])
             self.choose('Give which compound?', [('%s (%.2f carried)' % (self.label(c), q),
                 lambda c=c, q=q: self.number('Offer quantity (up to %.2f)' % q, min(q, 1),

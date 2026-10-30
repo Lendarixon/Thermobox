@@ -781,7 +781,8 @@ class Ecology:
         react = chem.react
         solar_budget = self._solar_budget
         store = self._store_formation
-        seq = range(self.n_cells) if cells is None else cells
+        # Materialise once: an iterator argument must not be consumed by the grouping below.
+        seq = range(self.n_cells) if cells is None else (cells if isinstance(cells, range) else list(cells))
         # Snapshot in dict insertion order. A reaction only changes its own
         # cell; refresh that row on a repeated cell in a caller-provided seq.
         # Only visited cells ever consult the store, so entries elsewhere

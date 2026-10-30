@@ -42,8 +42,11 @@ def build_game(args, parser=None):
             if v < 1:
                 parser.error('agents must be nonnegative; dimensions must be positive')
         if args.agents is None:
-            cfg.n_agents = carrying_capacity(cfg)['predicted']
-            cfg.max_agents = max(4 * int(cfg.n_agents), int(cfg.n_agents) + 1)
+            # Same founders policy as generate_world: declared cohort, capped by the physical capacity.
+            from thermobox.worldgen import FOUNDERS, MAX_AGENTS_PER_FOUNDER
+            predicted = int(carrying_capacity(cfg)['predicted'])
+            cfg.n_agents = min(FOUNDERS[args.size], predicted)
+            cfg.max_agents = max(MAX_AGENTS_PER_FOUNDER * int(cfg.n_agents), int(cfg.n_agents) + 1)
     if args.agents is not None:
         cfg.n_agents = args.agents
         cfg.max_agents = max(4 * int(cfg.n_agents), int(cfg.n_agents) + 1)
