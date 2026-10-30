@@ -1,4 +1,5 @@
 {
+  "physical_units": "chnops_v1 geography uses world_scale.json and physical_reservoir_moles: all inventories in mol/cell divided only by parcel_moles. The historical process/access_frac/calibration entries below are compatibility data for body_model=off, never physical-mode conversions.",
   "_comment": "Surface element reservoirs for world_geo (class P world data + documented model parameters, never tuned to gameplay). Per-cell accessible element pools are the sum of three physically identified sources: (1) rock/regolith from crustal composition with mafic/felsic end-member mixing driven by terrain geology, (2) solvent water carrying its own atoms plus dissolved ions/gases, (3) the atmospheric column. Absolute moles span ~6 orders of magnitude across elements; ONE global scale factor maps reservoir moles to game stock for all elements together, preserving the true relative abundances from rock + solvent + air.",
   "order": [
     "H",

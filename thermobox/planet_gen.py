@@ -278,7 +278,7 @@ def planet_summary(info):
                info["life"]["element"]))
 
 
-def generate(seed, width, height, elevation, water, river, coast=None):
+def generate(seed, width, height, elevation, water, river, coast=None, *, solvent_name=None):
     """Build all planet fields for a terrain (deterministic from seed)."""
     elevation = np.asarray(elevation, dtype=np.float64)
     water = np.asarray(water, dtype=bool)
@@ -288,6 +288,15 @@ def generate(seed, width, height, elevation, water, river, coast=None):
     T_K = temperature_field_K(q, elevation, params)
     T_sim = T_K / T_REF_K
     solv = choose_solvent(T_K)
+    if solvent_name is not None:
+        # A reservoir with measured aqueous concentrations must actually be
+        # water. Presence in the element alphabet alone is not a bulk supply.
+        candidates = [s for s in load_solvents() if s['name'] == solvent_name]
+        if len(candidates) != 1:
+            raise ValueError('unknown reservoir solvent: ' + str(solvent_name))
+        solvent = candidates[0]
+        solv = dict(solv, solvent=solvent, liquid_area=float(np.mean(
+            (T_K >= solvent['mp_K']) & (T_K <= solvent['bp_K']))))
     mp, bp = solv["solvent"]["mp_K"], solv["solvent"]["bp_K"]
     liquid_mask = (T_K >= mp) & (T_K <= bp)
     land_h = np.clip((elevation - 0.35) / 0.65, 0.0, 1.0)

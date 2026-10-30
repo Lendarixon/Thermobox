@@ -106,7 +106,7 @@ def _diffuse_kernel(cids, quantities, stock, counts, neighbors, degrees, rate):
 
 
 @njit(cache=True)
-def _diffuse_formation_kernel(cids, quantities, counts, neighbors, degrees, rate):
+def _diffuse_formation_kernel(cids, quantities, counts, neighbors, degrees, rate, physical=False):
     """Accumulate in source/slot/edge order, then place in sorted cid order.
 
     No fastmath: float64 transfers and each float32 store are part of the
@@ -125,6 +125,10 @@ def _diffuse_formation_kernel(cids, quantities, counts, neighbors, degrees, rate
                 continue
             n_atoms = counts[cid].sum()
             local_rate = rate / np.sqrt(max(1, n_atoms)) if degree else 0.0
+            if physical:
+                # rate=4*D*dt/dx^2: each real face has the same flux. At a
+                # reflecting boundary missing faces do not increase mobility.
+                local_rate *= degree / 4.0
             for edge in range(degree + 1):
                 other = cell if edge == 0 else neighbors[cell, edge - 1]
                 amount = q * (1 - local_rate) if edge == 0 else q * local_rate / degree
@@ -156,7 +160,10 @@ def _diffuse_formation_kernel(cids, quantities, counts, neighbors, degrees, rate
             for slot in range(slots):
                 if cids[cell, slot] < 0 or quantities[cell, slot] <= 0:
                     cids[cell, slot] = keys[cell, k]
-                    quantities[cell, slot] = np.float32(amounts[cell, k])
+                    if physical:
+                        quantities[cell, slot] = amounts[cell, k]
+                    else:
+                        quantities[cell, slot] = np.float32(amounts[cell, k])
                     keys[cell, k] = -1
                     break
     return keys, amounts
@@ -173,7 +180,7 @@ def _formation_solar(budget, cell, need):
 
 
 @njit(cache=True)
-def _retry_formation_kernel(cids, quantities, keys, values):
+def _retry_formation_kernel(cids, quantities, keys, values, physical=False):
     placed = np.zeros(len(keys), dtype=np.bool_)
     for k in range(len(keys)):
         cell, cid = keys[k]
@@ -183,14 +190,20 @@ def _retry_formation_kernel(cids, quantities, keys, values):
             continue
         for slot in range(cids.shape[1]):
             if cids[cell, slot] == cid:
-                quantities[cell, slot] = quantities[cell, slot] + np.float32(qty)
+                if physical:
+                    quantities[cell, slot] = quantities[cell, slot] + qty
+                else:
+                    quantities[cell, slot] = quantities[cell, slot] + np.float32(qty)
                 placed[k] = True
                 break
         if not placed[k]:
             for slot in range(cids.shape[1]):
                 if cids[cell, slot] < 0 or quantities[cell, slot] <= 0:
                     cids[cell, slot] = cid
-                    quantities[cell, slot] = np.float32(qty)
+                    if physical:
+                        quantities[cell, slot] = qty
+                    else:
+                        quantities[cell, slot] = np.float32(qty)
                     placed[k] = True
                     break
     return placed
@@ -198,7 +211,7 @@ def _retry_formation_kernel(cids, quantities, keys, values):
 
 @njit(cache=True)
 def _weather_formation_kernel(cids, quantities, stock, budget, cid, cells,
-                              wants, haves, H, counts, exported):
+                              wants, haves, H, counts, exported, physical=False):
     for cell in cells:
         want = min(wants[cell], haves[cell])
         dH = -H * want
@@ -221,7 +234,10 @@ def _weather_formation_kernel(cids, quantities, stock, budget, cid, cells,
         done = want - max(0.0, rem)
         if done > 0:
             for elem in range(stock.shape[1]):
-                stock[cell, elem] = stock[cell, elem] + np.float32(counts[elem] * done)
+                if physical:
+                    stock[cell, elem] = stock[cell, elem] + counts[elem] * done
+                else:
+                    stock[cell, elem] = stock[cell, elem] + np.float32(counts[elem] * done)
             if -H * done < 0:
                 exported += 0.0
             if dH < 0:
@@ -231,7 +247,7 @@ def _weather_formation_kernel(cids, quantities, stock, budget, cid, cells,
 
 @njit(cache=True)
 def _weather_overflow_kernel(stock, budget, keys, values, retentions,
-                             energies, counts):
+                             energies, counts, physical=False):
     changed = np.zeros(len(keys), dtype=np.bool_)
     for k in range(len(keys)):
         cell, cid = keys[k]
@@ -251,7 +267,10 @@ def _weather_overflow_kernel(stock, budget, keys, values, retentions,
         values[k] = qty - lost
         changed[k] = True
         for elem in range(stock.shape[1]):
-            stock[cell, elem] = stock[cell, elem] + np.float32(counts[cid, elem] * lost)
+            if physical:
+                stock[cell, elem] = stock[cell, elem] + counts[cid, elem] * lost
+            else:
+                stock[cell, elem] = stock[cell, elem] + np.float32(counts[cid, elem] * lost)
     return changed
 
 
@@ -354,6 +373,8 @@ class Ecology:
             return self._solar_budget
         self._solar_budget = np.full(self.n_cells, float(self.sunlight),
                                      dtype=np.float64)
+        if getattr(self, 'physical_units', False):
+            self._solar_budget *= self.solar_factor
         self.energy_in_total += float(self._solar_budget.sum())
         return self._solar_budget
 
@@ -389,12 +410,15 @@ class Ecology:
         row_q = self.waste_qty[cell]
         for s in range(len(row_c)):
             if int(row_c[s]) == cid:
-                row_q[s] = float(row_q[s]) + np.float32(qty)
+                if getattr(self, 'physical_units', False):
+                    row_q[s] = float(row_q[s]) + qty
+                else:
+                    row_q[s] = float(row_q[s]) + np.float32(qty)
                 return -1, 0.0
         for s in range(len(row_c)):
             if int(row_c[s]) < 0 or float(row_q[s]) <= 0:
                 row_c[s] = cid
-                row_q[s] = np.float32(qty)
+                row_q[s] = qty if getattr(self, 'physical_units', False) else np.float32(qty)
                 return -1, 0.0
         key = (cell, cid)
         self.overflow[key] = float(self.overflow.get(key, 0.0)) + qty
@@ -407,7 +431,8 @@ class Ecology:
         keys = sorted(self.overflow)
         placed = _retry_formation_kernel(
             self.waste_cid, self.waste_qty, np.asarray(keys, dtype=np.int64),
-            np.array([self.overflow[key] for key in keys], dtype=np.float64))
+            np.array([self.overflow[key] for key in keys], dtype=np.float64),
+            getattr(self, 'physical_units', False))
         for key, done in zip(keys, placed):
             if done:
                 del self.overflow[key]
@@ -514,6 +539,9 @@ class Ecology:
         return qty
 
     def _regrow(self):
+        if getattr(self, 'physical_units', False):
+            # A finite SI inventory is not logistic growth or a boundary flux.
+            return
         stock = self.stock.astype(np.float64)
         ratio = np.divide(stock, self.cap, out=np.zeros_like(stock), where=self.cap > 0)
         ratio = np.clip(ratio, 0, 1)
@@ -582,7 +610,11 @@ class Ecology:
                     tox = 0.0
                 load += (np.where(self.waste_cid == cid, self.waste_qty, 0).sum(axis=1)
                          * tox)
-        growth = np.minimum(growth, 0.32 * float(self.sunlight) / max(1e-9, 1.0) / (1 + 0.025 * load))
+        if not getattr(self, 'physical_units', False):
+            growth = np.minimum(growth, 0.32 * float(self.sunlight) / max(1e-9, 1.0) / (1 + 0.025 * load))
+        # In the SI world the kernel below limits formation by the actual
+        # local solar work and chemical barrier/enthalpy, not 0.32 energy
+        # units relabelled as a quantity of molecules.
         growth = np.maximum(-p0, np.minimum(growth, nutrient0 / 2))
         eaten = np.minimum(p0 + np.maximum(growth, 0), 0.02 * (p0 + np.maximum(growth, 0)) * g0)
         died = np.minimum(g0, 0.025 * g0)
@@ -637,7 +669,8 @@ class Ecology:
         self._ensure_atom_counts()
         keys, amounts = _diffuse_formation_kernel(
             self.waste_cid, self.waste_qty, self._atom_counts,
-            self._neighbor_array, self._degrees, float(self.diffusion_rate))
+            self._neighbor_array, self._degrees, float(self.diffusion_rate),
+            getattr(self, 'physical_units', False))
         for cell, k in zip(*np.nonzero(keys >= 0)):
             key = (int(cell), int(keys[cell, k]))
             self.overflow[key] = float(self.overflow.get(key, 0.0)) + float(amounts[cell, k])
@@ -847,7 +880,8 @@ class Ecology:
             self._formation_export = _weather_formation_kernel(
                 self.waste_cid, self.waste_qty, self.stock, self._solar_budget,
                 int(cid), np.flatnonzero(wants > 1e-12), wants,
-                before_qty.sum(axis=1), H, counts, self._formation_export)
+                before_qty.sum(axis=1), H, counts, self._formation_export,
+                getattr(self, 'physical_units', False))
         for elem in range(self.n_elements):
             mask = self.waste_cid == elem
             fraction = .02
@@ -873,7 +907,8 @@ class Ecology:
                     energies[cid] = float(self.chem.formation_energy(int(cid)))
             changed = _weather_overflow_kernel(
                 self.stock, self._solar_budget, key_array, values,
-                retentions, energies, self._atom_counts)
+                retentions, energies, self._atom_counts,
+                getattr(self, 'physical_units', False))
             for k in np.flatnonzero(changed):
                 key = keys[k]
                 if values[k] <= 1e-12:

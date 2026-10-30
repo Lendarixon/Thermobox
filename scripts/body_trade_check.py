@@ -6,6 +6,7 @@ Ablations alter the same initialized world; they never grant free body atoms.
 import argparse
 import json
 import time
+import sys
 
 import numpy as np
 
@@ -83,7 +84,10 @@ def budget(s):
                 initial_body=ref.sum(axis=0)[:s.cfg.n_elements].tolist(),
                 replacement_atoms_per_tick=flux[:s.cfg.n_elements].tolist(),
                 boundary_atoms_per_tick=growth.tolist(), demanded_work_per_tick=float(demand.sum()),
-                incoming_solar_per_tick=float(s.eco.sunlight*s.eco.n_cells), homodimer_contact_cycle=cycle)
+                incoming_solar_per_tick=float(s.eco.sunlight * np.sum(getattr(s.eco, 'solar_factor', np.ones(s.eco.n_cells)))),
+                units=(dict(id='surface_SI_v1', parcel_moles=s.eco.parcel_moles,
+                            cell_edge_m=s.eco.cell_edge_m, tick_seconds=s.eco.tick_seconds)
+                       if getattr(s.eco, 'physical_units', False) else None), homodimer_contact_cycle=cycle)
 
 
 def rejected_budget(s):
@@ -118,7 +122,10 @@ def run(seed, ticks, size, ablation):
     s=Sim.__new__(Sim)
     try:
         Sim.__init__(s,WorldConfig(**config),thermodynamics='formation')
-        reference = Sim(WorldConfig(**config),thermodynamics='formation') if ablation=='uniform' else None
+        # A closed finite SI inventory has identically zero mineral influx.
+        # Replaying an entire second population cannot improve that control.
+        reference = (Sim(WorldConfig(**config),thermodynamics='formation')
+                     if ablation=='uniform' and not getattr(s.eco,'physical_units',False) else None)
         before = s._element_total()
         ablate(s,ablation)
         np.testing.assert_allclose(s._element_total(),before,rtol=1e-12,atol=1e-9)
@@ -136,6 +143,7 @@ def run(seed, ticks, size, ablation):
         s.eco.regrowth_rate=s.eco.seed_rate=0.
     alive_over_time = [int(s.a['alive'].sum())]
     causes = {}; limiting = np.zeros(s.cfg.n_elements,dtype=np.int64)
+    intake = dict(energy_events=0, nutrient_events=0, net_energy=0.0)
     max_mass_error=max_energy_error=max_element_error=0.
     start=time.perf_counter(); reference_seconds=0.
     for _ in range(ticks):
@@ -148,12 +156,19 @@ def run(seed, ticks, size, ablation):
             s.eco.influx_total += float(boundary @ s.chem.elem_mass)
             reference_seconds += time.perf_counter()-ref_start
         s.step()
+        if s.tick % 100 == 0:
+            print('seed=%d ablation=%s tick=%d alive=%d trades=%d' %
+                  (seed, ablation, s.tick, int(s.a['alive'].sum()), s.trades_total),
+                  file=sys.stderr, flush=True)
         alive_over_time.append(int(s.a['alive'].sum()))
         live=np.flatnonzero(s.a['alive'])
         limiting += np.bincount(s.body_limiting[live],minlength=s.cfg.n_elements)
         for event in s.events:
             if event['tick']==s.tick and event['type']=='death':
                 cause=event['cause']; causes[cause]=causes.get(cause,0)+1
+            if event['tick']==s.tick and event['type']=='body_intake':
+                intake[event['detail']['route'] + '_events'] += 1
+                intake['net_energy'] += event['detail']['net_energy']
         if s.tick % s.metric_every == 0 or s.tick == ticks:
             ledger=s.ledger()
             max_mass_error=max(max_mass_error,abs(ledger['mass_drift']))
@@ -179,6 +194,8 @@ def run(seed, ticks, size, ablation):
                   ledger_energy_error=max_energy_error,ledger_final=s.ledger(),
                   replacement_atoms=s.body_replacement[:s.cfg.n_elements].tolist(),
                   rejected_reasons=s.body_rejections,trade_events=s.body_trade_log,
+                  action_counts=s.action_counts.tolist(),
+                  intake=intake,
                   body_deficit_reducing_trades=sum(all(x>0 for x in r['incoming_deficit_atoms']) for r in s.body_trade_log))
     return result
 

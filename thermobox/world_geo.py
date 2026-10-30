@@ -31,6 +31,70 @@ def load_surface_reservoirs():
     return _reservoirs_cache
 
 
+def load_world_scale():
+    """SI world data; no seed-dependent or per-element abundance calibration."""
+    return _json.loads((_Path(__file__).resolve().parent / "data" /
+                        "world_scale.json").read_text(encoding="utf-8"))
+
+
+def parcel_moles():
+    masses = {e["symbol"]: float(e["mass"])
+              for e in planet_gen.load_real_elements()["elements"]}
+    return load_world_scale()["organism"]["birth_element_kg"]["C"] * 1000 / masses["C"]
+
+
+def physical_reservoir_moles(terrain, planet):
+    """Finite atom inventories in mol/cell, each column in SI before conversion.
+
+    Regolith includes its carbonate carbon; liquid includes measured DIC and
+    dissolved nitrogen; the complete atmosphere includes N2 and CO2. A stock
+    is not a flow: do not multiply it by Arrhenius kinetics or precipitation.
+    Chemical speciation inside the elemental compartment is unresolved (B1).
+    """
+    data, scale = load_surface_reservoirs(), load_world_scale()
+    order = data["order"]
+    masses = {e["symbol"]: float(e["mass"])
+              for e in planet_gen.load_real_elements()["elements"]}
+    atomic_kg = np.array([masses[s] / 1000 for s in order])
+    area = scale["cell_edge_m"] ** 2
+    water = np.asarray(terrain["water"], dtype=bool)
+    liquid = np.asarray(terrain["liquid"], dtype=np.float64)
+    land_h = np.clip((terrain["elevation"].astype(np.float64) - .35) / .65, 0, 1)
+    # Existing geology supplies composition, never an amount multiplier.
+    dy, dx = np.zeros(water.shape), np.zeros(water.shape)
+    dy[:-1] = np.diff(terrain["elevation"].astype(np.float64), axis=0)
+    dx[:, :-1] = np.diff(terrain["elevation"].astype(np.float64), axis=1)
+    slope = np.clip(np.hypot(dx, dy) * data["process"]["slope_gain"], 0, 1)
+    mafic = np.clip(.9 * land_h + .6 * slope - .25, 0, 1)
+    ends = data["rock_endmembers"]
+    felsic = np.array([ends["felsic"][s] for s in order])
+    basalt = np.array([ends["mafic"][s] for s in order])
+    rock = ((1 - mafic[..., None]) * felsic + mafic[..., None] * basalt)
+    rock *= area * scale["regolith_depth_m"] * scale["regolith_bulk_density_kg_m3"] / atomic_kg
+    rock[water] = 0
+    formula = _parse_formula(planet["solvent"]["solvent"].get("formula", "H2O"))
+    solvent_kg_mol = sum(masses[s] * n for s, n in formula.items()) / 1000
+    own_atoms = np.array([formula.get(s, 0) / solvent_kg_mol for s in order])
+    sea = np.array([data["seawater_dissolved_mol_per_kg_water"].get(s, 0) for s in order])
+    river = np.array([data["river_dissolved_mol_per_kg_water"].get(s, 0) for s in order])
+    porosity = 1 - scale["regolith_bulk_density_kg_m3"] / scale["mineral_particle_density_kg_m3"]
+    depth = np.where(water, scale["ocean_mixed_depth_m"], scale["regolith_depth_m"] * porosity)
+    solvent = (area * depth * scale["water_density_kg_m3"] * liquid)[..., None]
+    solvent = solvent * (own_atoms + np.where(water[..., None], sea, river))
+    atm = data["atmosphere"]
+    # Declared reference atmosphere. Greenhouse temperature is not a partial
+    # pressure: do not infer CO2 abundance linearly from greenhouse_K.
+    co2 = atm["co2_base_mole_frac"]
+    air = np.zeros(len(order))
+    air[order.index("N")] = 2 * atm["N2"]
+    air[order.index("O")] = 2 * atm["O2"] + 2 * co2 + atm["h2o_vapor_mole_frac"]
+    air[order.index("C")] = co2
+    air[order.index("H")] = 2 * atm["h2o_vapor_mole_frac"]
+    pressure = np.exp(-land_h * planet["params"]["relief_m"] / (1000 * data["process"]["scale_height_km"]))
+    air = (area * atm["air_mol_per_m2"] * pressure)[..., None] * air
+    return rock + solvent + air
+
+
 def _parse_formula(formula):
     """Molecule formula (e.g. 'H2O') -> {symbol: count}."""
     out = {}
@@ -235,6 +299,15 @@ class GeographyLayer(Layer):
             self.terrain["elevation"], self.terrain["water"],
             self.terrain["river"], self.terrain["coast"],
         )
+        if getattr(cfg, 'body_model', 'off') == 'chnops_v1':
+            planet = planet_gen.generate(cfg.seed + 1000, cfg.width, cfg.height,
+                self.terrain['elevation'], self.terrain['water'],
+                self.terrain['river'], self.terrain['coast'],
+                solvent_name=load_world_scale()['reservoir_solvent'])
+            for field, key in (('liquid', 'liquid'), ('zone', 'zone'),
+                               ('zone_label', 'label'), ('biome', 'label')):
+                self.terrain[field] = planet[key].copy()
+            liquid = self.terrain['liquid']
         self.planet = planet
 
         # 1. Continuous primary-productivity potential (no lookup tables):
@@ -267,7 +340,37 @@ class GeographyLayer(Layer):
         symbols = getattr(self.sim.chem, "element_symbols", None)
         real_mode = (symbols is not None and n_elements == len(RESERVOIR_ORDER)
                      and set(symbols) == set(RESERVOIR_ORDER))
-        if real_mode:
+        physical = real_mode and getattr(cfg, "body_model", "off") == "chnops_v1"
+        if physical:
+            # Exactly one conversion, shared with birth bodies and chemistry.
+            scale = load_world_scale()
+            res = physical_reservoir_moles(self.terrain, planet)
+            to_chem = [RESERVOIR_ORDER.index(s) for s in symbols]
+            self.sim.eco.cap = np.ascontiguousarray(
+                res.reshape(n_cells, -1)[:, to_chem] / parcel_moles(), dtype=np.float64)
+            self.sim.eco.stock = self.sim.eco.cap.copy()
+            # No unbudgeted biomass from the old random cap field. The first
+            # formation step must assemble food from this finite inventory.
+            self.sim.eco.bio = np.zeros_like(self.sim.eco.bio, dtype=np.float64)
+            self.sim.eco.waste_qty = self.sim.eco.waste_qty.astype(np.float64)
+            # There is no external mineral grant. Released body/waste atoms are
+            # recycled; the finite root-zone/air/liquid inventory can deplete.
+            self.sim.eco.regrowth_rate = self.sim.eco.seed_rate = 0.0
+            self.sim.eco.physical_units = True
+            self.sim.eco.cell_edge_m = scale["cell_edge_m"]
+            self.sim.eco.tick_seconds = 86400 / cfg.ticks_per_day
+            # Explicit 2-D diffusion stencil: four faces, D dt / dx^2 each.
+            self.sim.eco.diffusion_rate = 4 * scale['aqueous_diffusion_m2_s'] * self.sim.eco.tick_seconds / scale['cell_edge_m'] ** 2
+            self.sim.eco.parcel_moles = parcel_moles()
+            self.sim.eco.reaction_event_parcels = 1 / (scale['avogadro_per_mol'] * parcel_moles())
+            # E engine = kJ / (RT_ref * mol_per_parcel). Latitude factor is
+            # already a geometric S/4 field in planet_gen, not a gameplay fit.
+            energy_kJ = parcel_moles() * float(planet["RT_ref_kJ_per_mol"])
+            self.sim.eco.sunlight = (planet["params"]["stellar_flux_W_m2"] *
+                (1 - planet["params"]["albedo"]) / 4 * scale["cell_edge_m"] ** 2 *
+                self.sim.eco.tick_seconds / (1000 * energy_kJ))
+            self.sim.eco.solar_factor = insol.astype(np.float64).ravel()
+        elif real_mode:
             # 2. Accessible element reservoir = rock + solvent + atmosphere
             # (surface_reservoir_moles, canonical order). ONE global scale
             # factor for all elements (owner's consistency rule): the true

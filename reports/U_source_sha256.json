@@ -1,0 +1,10 @@
+{
+  "scripts/body_trade_check.py": "a9222271eee63b35dcbe61ffee7716205a21ee9334f56901fff4f9cee0d7fd07",
+  "tests/test_body.py": "bdaee725fd7fa8212e2de9f608aa86bd2f7657f4d6341779f0922cce16466f70",
+  "thermobox/data/surface_reservoirs.json": "1686ba5620e67de5a1e53ceba0a440f92dc9462cfbaad32757c78a81fd26d06e",
+  "thermobox/data/world_scale.json": "4ecfb3d9f06c3a59b9d8c50927272bf6c85ac9520df876bab3d38ec28925af2f",
+  "thermobox/ecology.py": "efba2c68f30c9a7936acd7345b1b571901c78f96a488df65f509816ef1f7df05",
+  "thermobox/planet_gen.py": "731beeed73a4b2db655a2cf4f726c919740d2cc6842e987c582aee765584b385",
+  "thermobox/sim.py": "796a3fe0ed6ebe30b9f2a0878cb606e810dbcde4518cc12faeced0daf55011d1",
+  "thermobox/world_geo.py": "c482c0b0df24730a261fbb58a5ea9fbecf1a67c09cf1e773c63bc18628b67077"
+}

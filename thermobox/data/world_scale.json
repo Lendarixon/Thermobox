@@ -1,0 +1,41 @@
+{
+  "id": "surface_SI_v1",
+  "scope": "chnops_v1 geography worlds; body_model=off retains the historical compatibility simulation",
+  "cell_edge_m": 1000.0,
+  "avogadro_per_mol": 6.02214076e23,
+  "avogadro_source": "Exact SI definition of the mole since 2019: https://www.bipm.org/en/si-base-units/mole",
+  "aqueous_diffusion_m2_s": 2.299e-9,
+  "diffusion_source": "Holz, Heil & Sacco 2000, water self-diffusion at 298.15 K, https://doi.org/10.1039/B005319H; primary-author calibration table reproduced in Bruker diffusion manual Table B.10. This is the reference mobility for the unresolved aqueous waste mixture, not a measured diffusion coefficient for every solute.",
+  "cell_note": "A 1 km square surface patch, a spatial discretisation (not an abundance fit). Human-scale walkers can cross this distance within the default one-hour tick. Perception samples landscape cells, not individual distant molecules.",
+  "regolith_depth_m": 1.0,
+  "regolith_bulk_density_kg_m3": 1500.0,
+  "mineral_particle_density_kg_m3": 2650.0,
+  "ocean_mixed_depth_m": 100.0,
+  "water_density_kg_m3": 1000.0,
+  "reservoir_solvent": "H2O",
+  "solvent_note": "This Earth-reference inventory describes water and aqueous dissolved loads. The physical mode explicitly declares a water reservoir; selecting HF solely because its liquid range covers a larger area would invent a fluorine ocean without a volatile inventory.",
+  "reservoir_note": "Land solvent depth = regolith_depth * (1-bulk_density/particle_density) * planet_gen liquid availability. Ocean solvent depth = mixed_depth * liquid availability. Regolith is a finite accessible inventory, not a per-tick weathering grant; atmospheric column is the full pressure-corrected column. No kinetic or land-mean normalisation is applied to inventories.",
+  "organism": {
+    "description": "Human-sized CHNOPS omnivore accounting proxy, with reference-man wet elemental composition. Binary fission is an explicit synthetic-organism extrapolation, not human reproduction. Unrepresented Ca/K/Na/Mg/trace mass is excluded, never reassigned to CHNOPS.",
+    "birth_element_kg": {"C": 16.0, "H": 7.0, "O": 43.0, "N": 1.8, "P": 0.78, "S": 0.14},
+    "parcel_definition": "One parcel is the amount of carbon in one reference birth body: birth_element_kg[C]*1000/atomic_mass[C] mol. Every stock, compound, body and flux uses this same amount of substance; no per-element scale.",
+    "basal_kJ_day": 6670.0,
+    "protein_breakdown_g_kg_day": 2.12,
+    "reference_mass_kg": 70.0,
+    "reference_water_kg": 42.0,
+    "protein_nitrogen_mass_fraction": 0.16,
+    "walking_net_J_kg_m": 2.4,
+    "physiology_note": "Gross protein breakdown divided by reference protein mass (body N / 0.16) defines fractional turnover. Applying this to all body elements with no salvage remains the explicit B1 open-turnover approximation. Assembly uses the existing ATP-per-dry-gram chemical-work reference; wet-body retained mass is corrected by the reference dry fraction. Neither is a measured human fission rate."
+  },
+  "sources": {
+    "composition": "ICRP 1975 Publication 23, Report of the Task Group on Reference Man, whole-body chemical composition: https://www.icrp.org/publication.asp?id=ICRP+Publication+23&lang=en",
+    "soil": "Brady & Weil, Nature and Properties of Soils, root-zone column and mineral particle density; bulk density range: https://www.soilquality.org.au/factsheets/bulk-density-measurement",
+    "mixed_layer": "de Boyer Montegut et al. 2004, Mixed layer depth over the global ocean, doi:10.1029/2004JC002378. 100 m is an explicitly chosen representative mixed-layer column, not a universal measured depth.",
+    "atmosphere": "Trenberth & Smith 2005, doi:10.1175/JCLI-3299.1; column/composition in surface_reservoirs.json",
+    "solar": "Planet stellar flux and albedo give absorbed S*(1-A)/4; https://science.nasa.gov/earth/earth-observatory/climate-and-earths-energy-budget/",
+    "basal": "FAO/WHO/UNU Energy and protein requirements, Table 2 normal 70 kg men: https://www.fao.org/4/AA040E/AA040E04.htm",
+    "turnover": "Jeevanandam et al. 1986, mean breakdown 2.12 g protein/kg/day: https://pubmed.ncbi.nlm.nih.gov/16831747/",
+    "walking": "Das Gupta et al. 2021, measured young-adult net walking cost approximately 2.4 J/kg/m: https://doi.org/10.1007/s00421-021-04740-2",
+    "dry_fraction": "ICRP reference total body water 42 kg in 70 kg adult; CHNOPS dry proxy subtracts the H2O elemental mass without changing the body atom census."
+  }
+}

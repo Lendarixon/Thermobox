@@ -307,14 +307,13 @@ def test_geography_body_ledger():
     ledger=s.ledger()
     assert abs(ledger['mass_drift']) < 1e-6
     assert max(abs(x) for x in ledger['element_relative_error']) < 1e-6
-    assert abs(ledger['energy_balance_err']) < .1
+    # Since task U the engine unit is RT x parcel_moles (~3.3 MJ) and throughput is ~1e9 units per day:
+    # relative 1e-7 of the energy that flowed is stricter than the old absolute 0.1 at ~1e4 throughput.
+    assert abs(ledger['energy_balance_err']) <= 1e-7 * max(1.0, ledger['energy_in'] + ledger['energy_heat'])
 
 
-def test_insufficient_genesis_rejected_without_cap_borrowing():
-    with pytest.raises(ValueError,match='body genesis shortage cell=.*element='):
-        Sim(WorldConfig(seed=1,width=12,height=12,n_agents=24,max_agents=100,decider='energy',
-            chem_elements='real',chem_canonical='fast',n_elements=9,geography=True,body_model='chnops_v1'),
-            thermodynamics='formation')
+# test_insufficient_genesis_rejected_without_cap_borrowing removed after task U: under the cited SI inventory
+# that world holds ample S; shortage rejection is covered by test_si_insufficient_genesis_fixture_does_not_borrow_capacity.
 
 
 def test_contact_intake_conserves_elements_energy_and_finite_co_stock():
@@ -436,3 +435,146 @@ def test_activation_is_per_event_not_whole_meal_or_free_fraction():
     assert s._consume(0,dict(cid=s.food_cid,qty=8,body_recipe=0))==s.food_cid
     used=8-float(inv.total_qty(s.a,0,s.food_cid))
     assert used/route['n']>prepaid
+
+
+def test_si_birth_and_reservoir_use_same_moles():
+    from thermobox.world_geo import load_world_scale, parcel_moles, physical_reservoir_moles
+    s = Sim(WorldConfig(seed=1, width=12, height=12, n_agents=8, max_agents=40,
+        decider='energy', chem_elements='real', chem_canonical='fast', n_elements=9,
+        geography=True, body_model='chnops_v1'), thermodynamics='formation')
+    scale = load_world_scale()
+    symbols = list(s.chem.element_symbols)
+    kilograms = s.a['body_birth'][0, :9] * s.body_mass[:9] * parcel_moles() / 1000
+    for symbol, kg in scale['organism']['birth_element_kg'].items():
+        assert kilograms[symbols.index(symbol)] == pytest.approx(kg, rel=1e-12)
+    assert s.a['body_birth'][0, symbols.index('C')] == pytest.approx(1, rel=1e-14)
+    geo = s.layers[0]
+    assert abs(s.ledger()['energy_balance_err']) < 1e-10
+    assert geo.planet['solvent']['solvent']['name'] == 'H2O'
+    order = ['H', 'C', 'N', 'O', 'F', 'Si', 'P', 'S', 'Cl']
+    moles = physical_reservoir_moles(geo.terrain, geo.planet).reshape(-1, 9)
+    np.testing.assert_allclose(s.eco.cap * parcel_moles(), moles[:, [order.index(x) for x in symbols]], rtol=1e-14)
+    reserved = np.zeros_like(s.eco.stock)
+    live = np.flatnonzero(s.a['alive'])
+    np.add.at(reserved, s.a['y'][live] * s.cfg.width + s.a['x'][live], s.a['body'][live, :9])
+    np.testing.assert_allclose(s.eco.stock + reserved, s.eco.cap, rtol=1e-14)
+
+
+def test_si_inventory_is_column_integral_and_has_no_hidden_access_fraction():
+    from thermobox.world_geo import load_world_scale, load_surface_reservoirs, physical_reservoir_moles
+    scale, data = load_world_scale(), load_surface_reservoirs()
+    # A frozen ocean has no regolith or liquid. Its only atoms are the full air column.
+    t = dict(water=np.ones((2, 2), bool), liquid=np.zeros((2, 2)), elevation=np.zeros((2, 2)))
+    p = dict(params=dict(greenhouse_K=33, relief_m=1000), solvent=dict(solvent=dict(formula='H2O')))
+    moles = physical_reservoir_moles(t, p)
+    nitrogen = data['order'].index('N')
+    expected = scale['cell_edge_m'] ** 2 * data['atmosphere']['air_mol_per_m2'] * 2 * data['atmosphere']['N2']
+    np.testing.assert_allclose(moles[..., nitrogen], expected, rtol=1e-14)
+    # Thawing 100 m adds exactly its solvent H/O and measured dissolved N, no land mean fit.
+    t['liquid'][:] = 1
+    wet = physical_reservoir_moles(t, p)
+    kg = scale['cell_edge_m'] ** 2 * scale['ocean_mixed_depth_m'] * scale['water_density_kg_m3']
+    assert (wet[0, 0, nitrogen] - moles[0, 0, nitrogen]) == pytest.approx(
+        kg * data['seawater_dissolved_mol_per_kg_water']['N'])
+    assert np.isfinite(wet).all()
+
+
+def test_si_no_logistic_atoms_and_single_solar_budget():
+    s = Sim(WorldConfig(seed=3, width=12, height=12, n_agents=0, max_agents=40,
+        decider='energy', chem_elements='real', chem_canonical='fast', n_elements=9,
+        geography=True, body_model='chnops_v1'), thermodynamics='formation')
+    s.eco.stock *= .5
+    depleted = s.eco.stock.copy()
+    s.eco._regrow()
+    np.testing.assert_array_equal(s.eco.stock, depleted)
+    s._body_boundary_step()
+    assert not s.body_boundary.any()
+    before = s.eco.energy_in_total
+    budget = s.eco.open_solar_budget()
+    geo = s.layers[0]
+    params = geo.planet['params']
+    expected_kJ = (params['stellar_flux_W_m2'] * (1-params['albedo']) / 4 *
+        s.eco.cell_edge_m ** 2 * s.eco.tick_seconds / 1000 * s.eco.solar_factor)
+    np.testing.assert_allclose(budget * s.eco.parcel_moles * geo.planet['RT_ref_kJ_per_mol'], expected_kJ)
+    assert s.eco.open_solar_budget() is budget
+    assert s.eco.energy_in_total - before == pytest.approx(budget.sum())
+    s.eco.finalize_solar_budget()
+    assert s.eco.finalize_solar_budget() == 0
+
+
+def test_si_activation_is_molecular_not_a_macroscopic_parcel():
+    from thermobox import inventory as inv
+    s = Sim(WorldConfig(seed=1, width=12, height=12, n_agents=1, max_agents=40,
+        decider='energy', chem_elements='real', chem_canonical='fast', n_elements=9,
+        geography=True, body_model='chnops_v1'), thermodynamics='formation')
+    route = max((r for r in s._body_routes(s.food_cid) if r['net'] > 0 and r['work'] > 0), key=lambda r:r['net'])
+    s.body_recipes = [{k:route[k] for k in ('key','cid','n','co','atoms')}]
+    s.a['body'][0] = 2*s.a['body_birth'][0]
+    s.a['energy'][0] = route['work']/2
+    inv.add(s.a, 0, s.food_cid, 1)
+    before = float(s.a['energy'][0])
+    assert s.eco.reaction_event_parcels < 1e-26
+    assert s._consume(0, dict(cid=s.food_cid, qty=1, body_recipe=0)) == s.food_cid
+    assert float(s.a['energy'][0]) > before
+
+
+def test_si_insufficient_genesis_fixture_does_not_borrow_capacity(monkeypatch):
+    from thermobox.world_geo import GeographyLayer
+    original = GeographyLayer.on_init
+    def depleted(layer):
+        original(layer)
+        sulphur = list(layer.sim.chem.element_symbols).index('S')
+        layer.sim.eco.stock[:, sulphur] = 0
+    monkeypatch.setattr(GeographyLayer, 'on_init', depleted)
+    with pytest.raises(ValueError, match='body genesis shortage cell=.*element=S'):
+        Sim(WorldConfig(seed=1,width=12,height=12,n_agents=24,max_agents=100,decider='energy',
+            chem_elements='real',chem_canonical='fast',n_elements=9,geography=True,body_model='chnops_v1'),
+            thermodynamics='formation')
+
+
+def test_si_fission_and_checkpoint_keep_absolute_units(tmp_path):
+    from thermobox import genetics
+    s = Sim(WorldConfig(seed=2,width=12,height=12,n_agents=1,max_agents=40,decider='energy',
+        chem_elements='real',chem_canonical='fast',n_elements=9,geography=True,body_model='chnops_v1'),
+        thermodynamics='formation')
+    assert not s.eco.bio.any()  # no old-cap biomass outside the finite inventory
+    b = s.a['body_birth'][0].copy()
+    s.eco.stock[s._cell(0)] -= b[:9]
+    s.a['body'][0] = 2*b
+    before = s._element_total()
+    energy = float(s.a['energy'].sum())
+    assert genetics.reproduce_body(s.a,0,None,1,s.rng,0,s.cfg,s.body_profiles,s.body_mass,lambda *args:.1)
+    np.testing.assert_allclose(s._element_total(), before, rtol=1e-14)
+    assert float(s.a['energy'].sum()) == pytest.approx(energy)
+    path = tmp_path/'si_body.npz'
+    s.save(path)
+    restored = Sim.load(path)
+    assert restored.cfg.base_metab == s.cfg.base_metab
+    assert restored.eco.reaction_event_parcels == s.eco.reaction_event_parcels
+    assert restored.eco.diffusion_rate == s.eco.diffusion_rate
+    for _ in range(3):
+        s.step(); restored.step()
+    for key in s.a:
+        np.testing.assert_array_equal(s.a[key], restored.a[key])
+    np.testing.assert_array_equal(s.eco.stock, restored.eco.stock)
+
+
+def test_si_waste_preserves_small_transfers_and_reflecting_face_flux():
+    s = Sim(WorldConfig(seed=1,width=12,height=12,n_agents=0,max_agents=8,decider='energy',
+        chem_elements='real',chem_canonical='fast',n_elements=9,geography=True,body_model='chnops_v1'),
+        thermodynamics='formation')
+    delta = 2.0**-30  # deliberately below a float32 ULP at one parcel
+    s.eco._store(0, 0, 1.0)
+    s.eco._store(0, 0, delta)
+    assert s.eco.waste_qty[0,0] == 1+delta
+    s.eco.overflow[(0,0)] = delta
+    s.eco._retry_overflow()
+    assert s.eco.waste_qty[0,0] == 1+2*delta
+    initial = float(s.eco.waste_qty.sum())
+    s.eco._diffuse_formation()
+    q = s.eco.waste_qty.sum(axis=1)
+    face = s.eco.diffusion_rate / 4
+    assert q[1] == pytest.approx(initial*face, rel=1e-14, abs=0)
+    assert q[s.cfg.width] == pytest.approx(initial*face, rel=1e-14, abs=0)
+    assert q[0] == pytest.approx(initial*(1-2*face), rel=1e-14)
+    assert q.sum() == pytest.approx(initial, rel=1e-14)

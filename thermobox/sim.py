@@ -464,6 +464,39 @@ class Sim:
         self.body_k_turn = data['turnover_per_hour']
         self.body_mass = np.zeros(MAX_ELEMENTS)
         self.body_mass[:self.cfg.n_elements] = self.chem.elem_mass
+        if getattr(self.eco, 'physical_units', False):
+            from .world_geo import load_world_scale, parcel_moles
+            scale = load_world_scale()
+            organism = scale['organism']
+            from .planet_gen import load_real_elements
+            physical_mass = {e['symbol']: e['mass'] for e in load_real_elements()['elements']}
+            self.body_mass[:self.cfg.n_elements] = [physical_mass[s] for s in symbols]
+            self.body_profiles[:] = 0
+            for symbol, kg in organism['birth_element_kg'].items():
+                e = symbols.index(symbol)
+                self.body_profiles[:, e] = kg * 1000 / self.body_mass[e] / parcel_moles()
+            # RT energy convention is already used by real-element chemistry.
+            eunit = rt * parcel_moles()
+            birth_g = float(self.body_profiles[0] @ self.body_mass) * parcel_moles()
+            # Water is not dry biomass to be assembled using the ATP/gDW cost.
+            dry_fraction = (organism['reference_mass_kg'] - organism['reference_water_kg']) / organism['reference_mass_kg']
+            self.body_k_syn *= dry_fraction
+            self.body_k_maint = organism['basal_kJ_day'] / (24 * rt * birth_g)
+            protein_g = organism['birth_element_kg']['N'] * 1000 / organism['protein_nitrogen_mass_fraction']
+            self.body_k_turn = (organism['protein_breakdown_g_kg_day'] * organism['reference_mass_kg'] /
+                                protein_g / 24)
+            self.body_work_scale = organism['basal_kJ_day'] / self.cfg.ticks_per_day / eunit / self.cfg.base_metab
+            self.body_walk_work = (organism['walking_net_J_kg_m'] * sum(organism['birth_element_kg'].values()) *
+                                   scale['cell_edge_m'] / (1000 * eunit))
+            self.a['energy'] *= self.body_work_scale
+            # Every energy-denominated action/observation must see the same
+            # basal work, including exploration uncertainty in the decider.
+            # This is measured BMR in RT*parcel units, not an inventory scale.
+            self.cfg.base_metab = organism['basal_kJ_day'] / self.cfg.ticks_per_day / eunit
+            self._energy_boundary = float(self.a['energy'].sum(dtype=np.float64))
+            # Geography has replaced the old-cap biomass initial condition.
+            # Its chemical reference must describe the actual initial world.
+            self._initial_chemical = self._formation_H_total()
         self.body_rng = np.random.default_rng(np.random.SeedSequence([self.cfg.seed, 0x43484E4F]))
         alive = np.flatnonzero(self.a['alive'])
         genes = self.body_rng.integers(256, size=len(alive), dtype=np.uint8)
@@ -504,7 +537,9 @@ class Sim:
         self.body_phi = np.zeros(len(self.a['alive']))
         self.body_limiting = np.full(len(self.a['alive']), -1, dtype=np.int16)
         self.body_step_work = np.zeros(len(self.a['alive']))
-        self.body_move_work = np.full(len(self.a['alive']), 0.1 * self.cfg.base_metab)
+        if getattr(self.eco, 'physical_units', False):
+            self.body_step_work[alive] = demand
+        self.body_move_work = np.full(len(self.a['alive']), getattr(self, 'body_walk_work', 0.1 * self.cfg.base_metab))
         self.body_replacement = np.zeros(MAX_ELEMENTS)
         self.body_boundary = np.zeros(self.cfg.n_elements)
         self.body_trade_log, self.body_decision_times = [], []
@@ -528,8 +563,9 @@ class Sim:
         total = amounts.sum(axis=1)
         exposure = np.divide((toxins[np.maximum(waste, 0)] * amounts).sum(axis=1), total,
                              out=np.zeros_like(total), where=total > 0)[cells] * (1 - g[:, G_TOXRES])
+        overhead_unit = self.cfg.base_metab if getattr(self.eco, 'physical_units', False) else 1.0
         return (self.cfg.base_metab * (0.7 + 0.6 * g[:, G_METAB])
-                + genetics.gene_cost(a['genome'][indices]) + 0.1 * exposure
+                + overhead_unit * (genetics.gene_cost(a['genome'][indices]) + 0.1 * exposure)
                 + .002 * np.maximum(0, a['energy'][indices] - 80 * self.cfg.base_metab))
 
     def _body_refresh(self, indices):
@@ -576,6 +612,8 @@ class Sim:
         _regrow runs first in formation ecology. Match its float32 storage
         boundary, without using total-census changes to conceal internal errors.
         """
+        if getattr(self.eco, 'physical_units', False):
+            return  # finite reservoirs, no external mineral proposal
         stock, cap = self.eco.stock.astype(np.float64), self.eco.cap
         ratio = np.clip(np.divide(stock, cap, out=np.zeros_like(stock), where=cap > 0), 0, 1)
         limit = np.min(ratio[:, self.eco.limiting_elements], axis=2)
@@ -717,7 +755,11 @@ class Sim:
         for route in routes:
             # Preserve 4cbcc74's activation gate: fund the first elementary
             # chemical event, not a whole meal and not a free fractional spark.
-            if free < route['work']:
+            # A parcel is macroscopic amount of substance. In the SI world the
+            # first elementary chemical event involves ONE molecule, not one
+            # parcel. Batched work/release below remains per reaction extent.
+            event = getattr(self.eco, 'reaction_event_parcels', 1.0)
+            if free < route['work'] * event:
                 continue
             co = route['co'][:E]
             cap = min(requested, have) / route['n']
@@ -2044,9 +2086,17 @@ class Sim:
         free = np.flatnonzero(~a['alive'] & ~a['is_player'])
         room, slot = max(0, self.active_limit - len(alive)), 0
         def work_for(genome, x, y, energy):
+            if getattr(self.eco, 'physical_units', False):
+                for layer in self.layers:
+                    if hasattr(layer, 'passable') and not bool(layer.passable(x, y)[0]):
+                        # Previewed child locations must be habitable. An
+                        # unaffordable finite quote refuses without committing
+                        # inheritance/RNG or creating a child in deep water.
+                        return np.nextafter(float(energy), np.inf)
             exposure = self.eco.toxicity(y * self.cfg.width + x) * (1 - float(genome[G_TOXRES]) / 255)
+            overhead_unit = self.cfg.base_metab if getattr(self.eco, 'physical_units', False) else 1.0
             return (self.cfg.base_metab * (0.7 + 0.6 * float(genome[G_METAB]) / 255)
-                    + float(genetics.gene_cost(genome[None, :])[0]) + 0.1 * exposure
+                    + overhead_unit * (float(genetics.gene_cost(genome[None, :])[0]) + 0.1 * exposure)
                     + .002 * max(0, energy - 80 * self.cfg.base_metab))
         for i in fertile:
             if room <= 0 or slot >= len(free):
@@ -2059,7 +2109,7 @@ class Sim:
                 self.births += 1; self._window_births += 1
                 slot += 1; room -= 1
                 self.body_step_work[child] = 0
-                self.body_move_work[child] = 0.1 * self.cfg.base_metab
+                self.body_move_work[child] = getattr(self, 'body_walk_work', 0.1 * self.cfg.base_metab)
                 self._body_refresh(np.array([int(i), child]))
                 self._event('birth', child, dict(parent=int(a['id'][i]), body_gene=int(a['body_gene'][child])))
 
@@ -2336,6 +2386,8 @@ class Sim:
                                 m = layer.move_cost_multiplier(idx_arr, x0, y0, nx, ny, load)
                                 mult *= float(np.asarray(m)[0])
                         actual_move_work = 0.1 * self.cfg.base_metab * mult
+                        if 'body' in a and hasattr(self, 'body_walk_work'):
+                            actual_move_work = self.body_walk_work * mult
                         self._pay(i, actual_move_work)
                         if 'body' in a:
                             self.body_move_work[i] = actual_move_work
@@ -2462,6 +2514,8 @@ class Sim:
                 cost = (self.cfg.base_metab * (0.7 + 0.6 * genome[:, G_METAB])
                         + genetics.gene_cost(a["genome"][alive]) + 0.1 * exposure
                         + .002 * np.maximum(0, a['energy'][alive] - 80 * self.cfg.base_metab))
+                if 'body' in a and hasattr(self, 'body_work_scale'):
+                    cost = self._body_work_batch(alive)
                 before = a["energy"][alive].copy()
                 a["energy"][alive] = np.maximum(0, before - cost)
                 self.energy_heat += float(np.sum(before.astype(np.float64) - a["energy"][alive]))
@@ -2691,9 +2745,10 @@ class Sim:
         cell = y * self.cfg.width + x
         if np.any(self.eco.stock[cell] < birth[:self.cfg.n_elements]):
             raise ValueError('player body genesis shortage cell=%d' % cell)
+        overhead_unit = self.cfg.base_metab if getattr(self.eco, 'physical_units', False) else 1.0
         demand = (self.cfg.base_metab * (0.7 + 0.6 * float(genome[G_METAB]) / 255)
-                  + float(genetics.gene_cost(genome[None,:])[0])
-                  + .1 * self.eco.toxicity(cell) * (1-float(genome[G_TOXRES])/255)
+                  + overhead_unit * (float(genetics.gene_cost(genome[None,:])[0])
+                  + .1 * self.eco.toxicity(cell) * (1-float(genome[G_TOXRES])/255))
                   + .002 * max(0, energy-80*self.cfg.base_metab))
         if self.body_k_turn * demand / (self.body_k_maint * float(birth @ self.body_mass)) >= 1:
             raise ValueError('player physiological step fraction must be less than one')
@@ -2708,7 +2763,7 @@ class Sim:
         self.eco.stock[cell] = self.eco.stock[cell].astype(np.float64) - birth[:self.cfg.n_elements]
         self.rng.bit_generator.state, self.body_rng.bit_generator.state = rng.bit_generator.state, brng.bit_generator.state
         self._energy_boundary += float(a['energy'][i])
-        self.body_step_work[i], self.body_move_work[i] = 0, .1 * self.cfg.base_metab
+        self.body_step_work[i], self.body_move_work[i] = 0, getattr(self, 'body_walk_work', .1 * self.cfg.base_metab)
         self._body_refresh(np.array([i]))
         self.player = i
         self._event('player_join', i)
