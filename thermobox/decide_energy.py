@@ -798,7 +798,8 @@ class BodySnapshot:
 
     def value(self, cargo, *, energy=None, deficit=None, environment=None):
         from .body import processing_value_trusted as processing_value
-        stock = np.r_[[cargo.get(c, 0.) for c in self.cids], self.environment if environment is None else environment]
+        stock = np.concatenate((np.array([cargo.get(c, 0.) for c in self.cids], dtype=np.float64),
+                                self.environment if environment is None else np.asarray(environment, dtype=np.float64)))
         cached = energy is None and deficit is None and environment is None
         if cached:
             key = tuple(stock)
