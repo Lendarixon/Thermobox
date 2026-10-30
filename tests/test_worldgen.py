@@ -31,6 +31,9 @@ def test_default_physics():
     assert cfg.chem_canonical == "fast"
     assert cfg.n_elements == 9
     assert cfg.geography is True
+    assert cfg.body_model == 'chnops_v1'
+    assert cfg.thermodynamics == 'formation'
+    assert cfg.established_population is True
 
 
 def test_overrides():
@@ -52,8 +55,11 @@ def test_capacity_positive_and_headroom():
     cfg = generate_world(2, "medium")
     info = carrying_capacity(cfg)
     assert info["predicted"] > 0
-    assert info["predicted"] == cfg.n_agents
-    assert cfg.max_agents >= 4 * info["predicted"]
+    # Since p8h: n_agents is the declared founding cohort, capped by the physical capacity bound.
+    from thermobox.worldgen import FOUNDERS, MAX_AGENTS_PER_FOUNDER
+    assert cfg.n_agents == min(FOUNDERS["medium"], info["predicted"])
+    assert cfg.max_agents >= MAX_AGENTS_PER_FOUNDER * cfg.n_agents
+    assert cfg.capacity_info["predicted"] == info["predicted"]
     assert info["n_hab_cells"] > 0
     assert info["food_exergy"] > 0
     assert info["food_energy_flux"] > 0
@@ -65,8 +71,18 @@ def test_capacity_deterministic():
     assert carrying_capacity(cfg) == carrying_capacity(cfg)
 
 
-def test_play_build_game_uses_generator():
+def test_play_build_game_uses_generator(monkeypatch):
     import play
+    # Integration wiring with an explicit bounded initial cohort. The physical
+    # full-capture count is tested separately above; unmocked play_accept checks
+    # whether that default cohort can actually run on the target machine.
+    original = worldgen.generate_world
+    generated = []
+    def bounded(seed, size):
+        cfg = original(seed, size, n_agents=8, max_agents=100)
+        generated.append(cfg)
+        return cfg
+    monkeypatch.setattr(worldgen, 'generate_world', bounded)
     parser = play.build_parser()
     args = parser.parse_args([])
     game = play.build_game(args, parser)
@@ -74,15 +90,17 @@ def test_play_build_game_uses_generator():
     assert cfg.decider == "energy"
     assert cfg.geography is True
     assert (cfg.width, cfg.height) == (48, 48)
-    expected = carrying_capacity(cfg)["predicted"]
-    assert cfg.n_agents == expected
-    assert cfg.max_agents >= 4 * expected
+    assert cfg is generated[0]
+    assert cfg.n_agents == 8
+    assert game.sim.thermodynamics == 'formation'
+    assert game.sim.eco.producer_mode
+    assert 'body' in game.sim.a
 
 
 def test_play_size_and_agents_override():
     import play
     parser = play.build_parser()
-    game = play.build_game(parser.parse_args(["--size", "small"]), parser)
+    game = play.build_game(parser.parse_args(["--size", "small", "--agents", "8"]), parser)
     assert (game.sim.cfg.width, game.sim.cfg.height) == (32, 32)
     game2 = play.build_game(parser.parse_args(["--agents", "123"]), parser)
     assert game2.sim.cfg.n_agents == 123

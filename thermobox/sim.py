@@ -274,7 +274,9 @@ class _SimMetrics(EmergenceMetrics):
 
 
 class Sim:
-    def __init__(self, cfg: WorldConfig, *, thermodynamics: str = "legacy"):
+    def __init__(self, cfg: WorldConfig, *, thermodynamics: str | None = None):
+        if thermodynamics is None:
+            thermodynamics = getattr(cfg, 'thermodynamics', 'legacy')
         if thermodynamics not in ("legacy", "formation"):
             raise ValueError("thermodynamics must be legacy or formation")
         if not 0 <= cfg.n_agents <= cfg.max_agents or cfg.max_agents < 1:
@@ -328,7 +330,16 @@ class Sim:
             # energy per mass, edible), never an abundance homodimer.
             from . import producers as _producers
             self.chem.ox_cid = int(_producers.ensure_oxidant(self.chem))
-            winner, edible, ranking = _producers.search_food(self.chem, cfg.base_metab)
+            initial_metab, event_parcels = cfg.base_metab, 1.
+            if cfg.geography:
+                from .world_geo import load_world_scale, parcel_moles
+                from .planet_gen import load_real_elements
+                scale = load_world_scale()
+                energy_unit = load_real_elements()['RT_kJ_per_mol'] * parcel_moles()
+                initial_metab = scale['organism']['basal_kJ_day'] / cfg.ticks_per_day / energy_unit
+                event_parcels = 1 / (scale['avogadro_per_mol'] * parcel_moles())
+            winner, edible, ranking = _producers.search_food(
+                self.chem, initial_metab, event_parcels=event_parcels)
             self.food_cids = [int(r["cid"]) for r in edible[:3]]
             food = int(winner["cid"])
             self.producer_food = {k: v for k, v in winner.items()}
@@ -527,7 +538,7 @@ class Sim:
             stocks[cell] -= need
         # Reject the maximum demand of the actual initial cohort, including toxins.
         demand = self._body_work_batch(alive)
-        fractions = self.body_k_turn * demand / (self.body_k_maint * (births @ self.body_mass))
+        fractions = self._body_turn_fractions(demand, births)
         if np.any(fractions >= 1):
             raise ValueError('body physiological step fraction must be less than one')
         self.eco.stock[:] = stocks
@@ -549,6 +560,9 @@ class Sim:
         if not any(r['net'] > 0 for r in self._body_routes(self.food_cid)):
             raise ValueError('unsupported body chemistry: no positive net homodimer/contact cycle after activation')
         self._body_refresh(alive)
+        if getattr(self.cfg, 'established_population', False):
+            for i in alive:
+                self._seed_body_history(int(i))
         self._mass_initial, self._influx_initial = self._mass_total(), self.eco.influx_total
         self._body_initial_elements = self._element_total()
 
@@ -574,10 +588,19 @@ class Sim:
         self.body_phi[indices] = np.minimum(1, ratios.min(axis=1))
         self.body_limiting[indices] = ratios.argmin(axis=1)
 
+    def _body_turn_fractions(self, demand, ref):
+        """Per-tick turnover fraction. SI worlds have a physical tick (24 ticks = 1 day), so turnover is the
+        measured rate times hours per tick, independent of how much energy the organism burns. Lab (non-SI)
+        worlds keep the B1 demand-derived physiological clock."""
+        if getattr(self.eco, 'physical_units', False):
+            hours = 24.0 / float(self.cfg.ticks_per_day)
+            return np.full(np.shape(demand), self.body_k_turn * hours, dtype=np.float64)
+        return self.body_k_turn * demand / (self.body_k_maint * (ref @ self.body_mass))
+
     def _body_upkeep(self, alive, demand):
         """Batch mandatory E-vector turnover, with one indexed stock emission."""
         ref = self.a['body_birth'][alive]
-        fractions = self.body_k_turn * demand / (self.body_k_maint * (ref @ self.body_mass))
+        fractions = self._body_turn_fractions(demand, ref)
         if np.any(fractions >= 1):
             raise ValueError('body physiological step fraction must be less than one')
         loss = np.minimum(self.a['body'][alive], ref * fractions[:, None])
@@ -640,9 +663,11 @@ class Sim:
             slot = int(empty[0]) if empty.size else int(np.argmin(a['body_m_stamp'][i]))
             for field in ('body_m_net', 'body_m_work', 'body_m_conf'):
                 a[field][i, slot] = 0
+            a['body_m_recipe'][i, slot] = -1
         a['body_m_cid'][i, slot] = cid
         a['body_m_atoms'][i, slot] = self._body_atoms(cid)
         if net is not None:
+            a['body_m_recipe'][i, slot] = -1
             a['body_m_net'][i, slot], a['body_m_work'][i, slot] = net, work
             a['body_m_conf'][i, slot] = knowledge.need_attention(
                 genetics.gene(a, i, G_MEMCAP), a['energy'][i], a['health'][i],
@@ -834,8 +859,35 @@ class Sim:
         if not hasattr(self, '_consumed_by_good'):
             self._consumed_by_good = {}
         self._consumed_by_good[cid] = self._consumed_by_good.get(cid, 0.) + removed
+        self._record_body_intake(i, cid, route, free)
+        self._body_refresh(np.array([i]))
+        self._event('body_intake', i, dict(cid=cid, extent=extent, route='nutrient' if route['nutrient'] else 'energy',
+                                         net_energy=float(a['energy'][i]) - free, retained=retained.tolist()))
+        return cid
+
+    def _seed_body_history(self, i):
+        """Established-cohort past meal; no present matter/energy transfer.
+
+        Use resolution's route order and this organism's genesis affordability.
+        Only the common observation adapter writes the inherited evidence.
+        """
+        self._body_census(i, self.food_cid)
+        event = getattr(self.eco, 'reaction_event_parcels', 1.0)
+        routes = sorted(self._body_routes(self.food_cid), key=lambda r: (-r['net']/r['n'], r['key']))
+        for route in routes:
+            if route['work'] * event <= float(self.a['energy'][i]):
+                self._record_body_intake(i, self.food_cid, route, float(self.a['energy'][i]), inherited=True)
+                break
+
+    def _record_body_intake(self, i, cid, route, free, *, inherited=False):
+        """Common uncensored census and signed intake-route observation path."""
+        a = self.a
+        self._body_census(i, cid)
         if route['nutrient']:
             self._body_census(i, cid, net=route['net'] / route['n'], work=route['work'] / route['n'])
+            if inherited:
+                slot = int(np.flatnonzero(a['body_m_cid'][i] == cid)[0])
+                a['body_m_conf'][i, slot] *= 0.6  # reproduce_body confidence
         else:
             if not hasattr(self, 'body_recipes'):
                 self.body_recipes = []
@@ -847,10 +899,19 @@ class Sim:
             attention = knowledge.need_attention(genetics.gene(a, i, G_MEMCAP), free, a['health'][i],
                                                  K_PROP, P_ENERGY_YIELD, self.cfg.base_metab)
             knowledge.mem_write(a, i, K_RECIPE, rid, (rid, route['net'], route['work']), 1., self.tick, attn=attention)
-        self._body_refresh(np.array([i]))
-        self._event('body_intake', i, dict(cid=cid, extent=extent, route='nutrient' if route['nutrient'] else 'energy',
-                                         net_energy=float(a['energy'][i]) - free, retained=retained.tolist()))
-        return cid
+            # One witnessed intake record, in the existing bounded body cache.
+            # A route tag distinguishes its products/co-inputs from atomization;
+            # the uncensored input census alone must never imply free nutrients.
+            slot = int(np.flatnonzero(a['body_m_cid'][i] == cid)[0])
+            a['body_m_recipe'][i, slot] = rid
+            a['body_m_net'][i, slot] = route['net']/route['n']
+            a['body_m_work'][i, slot] = route['work']/route['n']
+            a['body_m_conf'][i, slot] = attention * (0.6 if inherited else 1.)
+            a['body_m_stamp'][i, slot] = self.tick
+            if inherited:
+                slots = (a['m_kind'][i] == K_RECIPE) & (a['m_subj'][i] == rid)
+                a['m_conf'][i, slots] *= 0.6  # same attenuation as child inheritance
+                a['m_hops'][i, slots] = 1
 
     def _build_layers(self):
         self.layers = []
@@ -1954,7 +2015,7 @@ class Sim:
             cell = self._cell(i)
             self.eco.stock[cell] = self.eco.stock[cell].astype(np.float64) + a['body'][i, :self.cfg.n_elements]
             for field in BODY_FIELDS:
-                a[field][i] = -1 if field == 'body_m_cid' else 0
+                a[field][i] = -1 if field in ('body_m_cid', 'body_m_recipe') else 0
             self.body_phi[i], self.body_limiting[i] = 0, -1
         self.exchange_audit.death(int(a['id'][i]))
         if a["is_player"][i]:
@@ -2743,18 +2804,29 @@ class Sim:
         x, y = int(rng.integers(self.cfg.width)), int(rng.integers(self.cfg.height))
         gene = int(brng.integers(256)); birth = birth_composition(gene, self.body_profiles)
         cell = y * self.cfg.width + x
-        if np.any(self.eco.stock[cell] < birth[:self.cfg.n_elements]):
-            raise ValueError('player body genesis shortage cell=%d' % cell)
+        geo = next((l for l in self.layers if hasattr(l, 'passable')), None)
+        if (np.any(self.eco.stock[cell] < birth[:self.cfg.n_elements])
+                or (geo is not None and not bool(geo.passable(x, y)))):
+            cells = np.arange(self.eco.n_cells)
+            cx, cy = cells % self.cfg.width, cells // self.cfg.width
+            eligible = np.all(self.eco.stock >= birth[:self.cfg.n_elements], axis=1)
+            if geo is not None:
+                eligible &= np.asarray(geo.passable(cx, cy), dtype=bool)
+            if not eligible.any():
+                raise ValueError('player body genesis shortage: no passable cell holds its atoms')
+            distance = np.abs(cx-x) + np.abs(cy-y)
+            cell = int(np.lexsort((cells, np.where(eligible, distance, np.iinfo(np.int64).max)))[0])
+            x, y = cell % self.cfg.width, cell // self.cfg.width
         overhead_unit = self.cfg.base_metab if getattr(self.eco, 'physical_units', False) else 1.0
         demand = (self.cfg.base_metab * (0.7 + 0.6 * float(genome[G_METAB]) / 255)
                   + overhead_unit * (float(genetics.gene_cost(genome[None,:])[0])
                   + .1 * self.eco.toxicity(cell) * (1-float(genome[G_TOXRES])/255))
                   + .002 * max(0, energy-80*self.cfg.base_metab))
-        if self.body_k_turn * demand / (self.body_k_maint * float(birth @ self.body_mass)) >= 1:
+        if float(np.max(self._body_turn_fractions(np.array([demand]), birth[None, :]))) >= 1:
             raise ValueError('player physiological step fraction must be less than one')
         new_id = int(a['id'].max()) + 1
         for k in (*AGENT_FIELDS, *BODY_FIELDS):
-            a[k][i] = -1 if k in ('inv_cid', 'parent', 'attacked_by', 'm_src', 'body_m_cid') else 0
+            a[k][i] = -1 if k in ('inv_cid', 'parent', 'attacked_by', 'm_src', 'body_m_cid', 'body_m_recipe') else 0
         a['alive'][i] = a['is_player'][i] = True
         a['id'][i], a['born'][i], a['health'][i], a['energy'][i] = new_id, self.tick, 1, energy
         a['genome'][i], a['x'][i], a['y'][i] = genome, x, y
@@ -2766,6 +2838,8 @@ class Sim:
         self.body_step_work[i], self.body_move_work[i] = 0, getattr(self, 'body_walk_work', .1 * self.cfg.base_metab)
         self._body_refresh(np.array([i]))
         self.player = i
+        if getattr(self.cfg, 'established_population', False):
+            self._seed_body_history(i)
         self._event('player_join', i)
         return i
 
@@ -2954,7 +3028,9 @@ class Sim:
                 if getattr(obj, 'body_profile', None) != ('chnops_v1', 1):
                     raise ValueError('unknown body checkpoint profile')
                 fields.update(BODY_FIELDS)
-            obj.a = {key: saved["a_" + key].copy() for key in fields}
+            obj.a = {key: (np.full((obj.cfg.max_agents, MEM_SLOTS), -1, dtype=np.int32)
+                           if key == 'body_m_recipe' and 'a_'+key not in saved else saved['a_'+key].copy())
+                     for key in fields}
         obj.market = Market(obj.chem, knowledge, obj.rng, obj.cfg.width)
         obj.market.__dict__.update(obj.__dict__.pop("_market_state"))
         obj._properties = _Properties(obj.chem)

@@ -33,7 +33,7 @@ keeps those formable from the cell's inorganic matter (CO2 + H2O + N2, with
 a positive uphill formation enthalpy paid from sunlight) and ranks them by
 the energy released per unit mass on complete aerobic oxidation, with the
 engine's own formation energies and engine-validated balanced reactions.
-An edibility filter requires the oxidation's engine activation to be payable
+An edibility filter requires one event's engine activation to be payable
 from the world's minimum initial free-energy endowment (Sim starts agents at
 55..85 x base_metab); otherwise no agent could ever take the first bite.
 
@@ -191,7 +191,7 @@ def _counts_vec(chem, cid):
     return np.bincount(chem.graph(int(cid))[0], minlength=chem.n_elements)
 
 
-def search_food(chem, base_metab=1.0):
+def search_food(chem, base_metab=1.0, *, event_parcels=1.0):
     """Rank edible producer-biomass compounds; return (winner, edible, ranking).
 
     Entries are plain dicts: name, cid, counts, H, mass, dH_form (per food
@@ -210,6 +210,8 @@ def search_food(chem, base_metab=1.0):
     co2, h2o, n2 = _precursor_cids(chem)
     H = {c: float(chem.formation_energy(int(c))) for c in (o2, co2, h2o, n2)}
     cap = float(MIN_ENDOWMENT) * float(base_metab)
+    if not np.isfinite(event_parcels) or event_parcels <= 0:
+        raise ValueError('event_parcels must be finite and positive')
     ranking = []
     for name, atoms, bonds in _candidates(chem):
         try:
@@ -260,7 +262,7 @@ def search_food(chem, base_metab=1.0):
                             H=float(chem.formation_energy(cid)), mass=mass,
                             dH_form=float(dH_form), dH_comb=float(-drop),
                             yield_per_mass=float(drop / mass), work=float(work),
-                            affordable=bool(work <= cap),
+                            affordable=bool(work * event_parcels <= cap),
                             form_coeffs=(a, b, cc, k, d),
                             comb_coeffs=(kk, qq, kC, kH, kN)))
     if not ranking:
@@ -346,6 +348,38 @@ def wire(sim, food_cid):
     eco.producer_mode = True
 
 
+def fixation_rate(eco, budget=None):
+    """Per-cell food parcels/tick from the same physical production law.
+
+    Pure preview: no matter or energy is transferred. The budget supplied by
+    Sim already includes solar_factor; callers can preview it before a tick.
+    """
+    p, n = eco.producer, eco.n_cells
+    if budget is None:
+        budget = eco._solar_budget
+    if budget is None:
+        budget = np.full(n, float(eco.sunlight), dtype=np.float64)
+    stock = np.asarray(eco.stock, dtype=np.float64)
+    insol = np.ones(n) if eco._producer_insol is None else np.asarray(eco._producer_insol, dtype=np.float64)
+    photons = np.asarray(budget, dtype=np.float64) * insol / float(p['photon_RT'])
+    g = np.minimum(photons / (p['photons_per_C'] * p['nC']), np.asarray(budget) / p['dH_form'])
+    for e, v in p['need'].items():
+        if v > 0:
+            g = np.minimum(g, stock[:, e] / v)
+    rt = float(planet_gen.load_real_elements()['RT_kJ_per_mol'])
+    if eco._producer_T is not None:
+        t = np.maximum(np.asarray(eco._producer_T, dtype=np.float64), 1e-6)
+        g = g * np.exp(-eco._producer_Ea / (rt * t) + eco._producer_Ea / rt)
+    if p['catalytic']:
+        factor = np.ones(n)
+        for e, v in p['catalytic'].items():
+            if v > 0:
+                factor = np.minimum(factor, stock[:, e] / (stock[:, e] + v))
+        g = g * factor
+    # Includes the post-kinetic affordability constraint used by step.
+    return np.minimum(np.maximum(g, 0.), np.asarray(budget) / p['dH_form'])
+
+
 def step(eco):
     """One producer tick: grow biomass from inorganic stock on solar pay.
 
@@ -380,34 +414,7 @@ def step(eco):
         stock = np.asarray(eco.stock, dtype=np.float64)
         eco.bio[:, 1] = 0.0
 
-    # --- rate: photon cap, solar-affordability cap, inorganic hard caps ----
-    if eco._producer_insol is None:
-        insol = np.ones(n, dtype=np.float64)
-    else:
-        insol = np.asarray(eco._producer_insol, dtype=np.float64)
-    photons = np.asarray(budget, dtype=np.float64) * insol / float(p["photon_RT"])
-    g = photons / (float(p["photons_per_C"]) * nC)
-    g = np.minimum(g, np.asarray(budget, dtype=np.float64) / cost)
-    for e, v in need.items():
-        if v > 0:
-            g = np.minimum(g, stock[:, e] / v)
-    # --- temperature kinetics: same Arrhenius form as planet_gen ------------
-    rt_ref = float(planet_gen.load_real_elements()["RT_kJ_per_mol"])
-    Ea = float(eco._producer_Ea)
-    if eco._producer_T is None:
-        arr = np.ones(n, dtype=np.float64)
-    else:
-        t = np.maximum(np.asarray(eco._producer_T, dtype=np.float64), 1e-6)
-        arr = np.exp(-Ea / (rt_ref * t) + Ea / rt_ref)
-    g = g * arr
-    # --- Liebig catalytic factor: machinery N/P/S availability -------------
-    if catalytic:
-        factor = np.ones(n, dtype=np.float64)
-        for e, v in catalytic.items():
-            if v > 0:
-                factor = np.minimum(factor, stock[:, e] / (stock[:, e] + v))
-        g = g * factor
-    g = np.maximum(g, 0.0)
+    g = fixation_rate(eco, budget)
     # --- pay from the cell budget (never exceed it) --------------------------
     paid = g * cost
     over = paid > np.asarray(budget, dtype=np.float64)

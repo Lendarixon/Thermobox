@@ -1,51 +1,15 @@
-"""Seeded world generator: world config + carrying-capacity agent count.
+"""Consistent generated worlds and physical resource bounds.
 
-Default physics (the game): decider="energy", chem_elements="real",
-chem_canonical="fast", n_elements=9, geography=True.
-
-Agent count follows from the energy flux the ecology can deliver as food
-and the metabolic cost of an average agent (owner's rule: one consistent
-physical system, no tuned headcount)::
-
-    per-cell plant growth cap (molecules/tick, zero toxic load):
-        g = 0.32 * sunlight / exergy            # ecology.py: _biology
-    world food-molecule flux:
-        F = n_hab * g
-    usable food-energy flux (assimilation):
-        E = F * exergy * assim_eff              # exergy cancels out
-    per-agent maintenance cost (gene-neutral):
-        C = base_metab * (0.7 + 0.6 * g_metab) + gene_cost(neutral)
-    raw headcount  N_raw = E / C
-    predicted      N = round(ETA_CAPTURE * N_raw)
-
-ETA_CAPTURE = 0.18 is not hand-picked: it is the mean measured capture
-efficiency (alive at t=500 / N_raw) over seeds 1-5 on the 48x48 geography
-configuration, starting each run at 1500 agents (calibration 2026-10-30:
-etas 0.1927, 0.1682, 0.1831, 0.1846, 0.1722). It absorbs everything the
-flux upper bound ignores: grazer interception (Lotka-Volterra 0.6
-conversion / 0.025 mortality), toxic-load derating 1/(1+0.025*load),
-foraging shortfall (15-way action choice with Gumbel noise, decide every
-4th tick), movement, spoilage, reproduction overhead. Validation (start at
-N, alive at t=1000) is reported in reports/p8h_A1_worldgen.md.
-Re-measured 2026-10-30 under continuous-zone physics (productivity =
-insolation x liquid-availability x Arrhenius kinetics, normalised): raw
-headcount N_raw is unchanged in form (n_hab x 0.32 x sunlight x assim / C)
-and N-start runs give alive/N_raw = 0.15-0.19 at t=500-1500 (raw Sim) and
-0.13-0.15 at t=800 in interactive play with a harvesting player; see
-reports/p8h_W_planet.md. ETA_CAPTURE = 0.18 is retained: it predicts the
-unharvested carrying capacity, and starting there the population is
-viable (births ~= deaths, never extinct, never capped).
-A first-principles derivation would replace ETA_CAPTURE by the product of
-the named loss factors (0.6 grazer conversion, 1/(1+0.025*load) toxicity,
-foraging interception probability, decision duty cycle); ETA_CAPTURE is
-their measured joint value.
+Photon fixation, actual intake work/return, body maintenance and finite
+CHNOPS inventories replace the former fitted capture efficiency. These are
+resource bounds, not a calibrated prediction of foraging or equilibrium.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from .contracts import G_ASSIM, WorldConfig
+from .contracts import G_METAB, WorldConfig
 
 SIZES: dict[str, tuple[int, int]] = {
     "small": (32, 32),
@@ -53,12 +17,13 @@ SIZES: dict[str, tuple[int, int]] = {
     "large": (64, 64),
 }
 
+# Founding cohort per map size: a declared INITIAL CONDITION bounded by this computer (like the map size),
+# not a fit. The physical capacity (carrying_capacity) of a 1-km-cell planet patch is tens of millions of
+# human-scale organisms; the founders start far below it and grow only by physical fission.
+FOUNDERS: dict[str, int] = {"small": 100, "medium": 300, "large": 600}
+MAX_AGENTS_PER_FOUNDER = 8
+
 NEUTRAL_BYTE = 128  # gene-neutral genome byte; trait ~= range midpoint
-
-# Mean measured capture efficiency, seeds 1-5, medium geography world
-# (alive@t500 from 1500-start runs divided by the raw flux headcount).
-ETA_CAPTURE = 0.18
-
 
 def _neutral_row() -> np.ndarray:
     return np.full(16, NEUTRAL_BYTE, dtype=np.uint8)
@@ -72,73 +37,67 @@ def base_config(seed: int, size: str = "medium") -> WorldConfig:
     return WorldConfig(
         seed=seed, width=width, height=height, n_elements=9,
         decider="energy", chem_elements="real", chem_canonical="fast",
-        geography=True, n_agents=0, max_agents=1,
+        geography=True, body_model="chnops_v1", thermodynamics="formation",
+        established_population=True, n_agents=0, max_agents=1,
     )
 
 
 def carrying_capacity(cfg: WorldConfig) -> dict:
-    """Predict agents for cfg's world; returns predicted count and factors.
+    """Physical upper bound, without a fitted foraging/capture coefficient.
 
-    Builds a throw-away Sim (n_agents=0) so habitability, food exergy and
-    sunlight are read from the same code paths the simulation uses. The
-    probe build is deterministic for a given cfg.
+    Predicts full resource capture. Realized equilibrium must be measured;
+    this function cannot infer private decisions or future nutrient recycling.
+    Element supply is a finite stock, not an invented weathering flux. Reserve
+    birth atoms plus turnover over the two decision intervals needed to harvest
+    and ingest replacements. Thereafter emitted atoms can recycle; the reserve
+    is a startup constraint, not a claimed perpetual external source.
     """
-    from . import genetics
+    from copy import deepcopy
+    from . import genetics, producers
     from .sim import Sim
 
-    probe_cfg = WorldConfig(
-        seed=cfg.seed, width=cfg.width, height=cfg.height,
-        n_elements=cfg.n_elements, decider=cfg.decider,
-        chem_elements=cfg.chem_elements, chem_canonical=cfg.chem_canonical,
-        chem_barrier=cfg.chem_barrier, geography=cfg.geography,
-        modifiers=cfg.modifiers, matter_effects=cfg.matter_effects,
-        info_channels=cfg.info_channels, sexes=cfg.sexes,
-        discovery_metrics=cfg.discovery_metrics, physics=cfg.physics,
-        pool=cfg.pool, soil=cfg.soil, planet=cfg.planet, tribes=cfg.tribes,
-        n_agents=0, max_agents=1, ticks_per_day=cfg.ticks_per_day,
-        base_metab=cfg.base_metab,
-    )
+    probe_cfg = deepcopy(cfg)
+    probe_cfg.n_agents, probe_cfg.max_agents = 0, 1
     sim = Sim(probe_cfg)
-    sunlight = float(sim.eco.sunlight)  # thermobox/ecology.py:132
-    food_cid = int(sim.food_cid)  # selected thermobox/sim.py:337-342
-    exergy = float(sim.chem.exergy_value(food_cid))  # thermobox/chem.py:326
-    if not np.isfinite(exergy) or exergy <= 0:
-        raise ValueError("food has no positive exergy for seed %d" % cfg.seed)
-    cap_food = np.asarray(
-        sim.eco.cap[:, sim.eco.food_element], dtype=np.float64)
-    # world_geo.py sets ocean caps from the solvent reservoir (not zero), so
-    # only land cells count toward the accessible food flux.
-    layers = getattr(sim, "layers", [])
-    water = layers[0].terrain["water"].ravel() if layers else None
-    land = ~water if water is not None else np.ones_like(cap_food, dtype=bool)
-    n_hab = int(((cap_food > 0) & land).sum())
+    eco = sim.eco
+    budget = eco.sunlight * np.asarray(getattr(eco, 'solar_factor', np.ones(eco.n_cells)))
+    rates = producers.fixation_rate(eco, budget)
+    water = sim.layers[0].terrain['water'].ravel() if sim.layers else np.zeros(eco.n_cells, dtype=bool)
+    land = ~water
     neutral = _neutral_row()
-    assim_eff = min(0.95, 0.8 * float(genetics.trait(neutral, G_ASSIM)))
-    # thermobox/sim.py:1272 (consume) and :1861-1866 (metabolism tick).
-    metab_gene = NEUTRAL_BYTE / 255.0
-    gene_cost = float(genetics.gene_cost(neutral.reshape(1, -1))[0])
-    metab_cost = float(cfg.base_metab) * (0.7 + 0.6 * metab_gene) + gene_cost
-    # thermobox/ecology.py:385 caps per-cell growth at
-    # 0.32 * sunlight / exergy / (1 + 0.025 * load); load = 0 here.
-    food_energy_flux = n_hab * 0.32 * sunlight * assim_eff
-    raw = food_energy_flux / metab_cost
-    predicted = max(1, int(round(ETA_CAPTURE * raw)))
-    planet = planet_info_from_cfg(cfg)
-    return {
-        "predicted": predicted,
-        "max_agents": 4 * predicted,
-        "n_hab_cells": n_hab,
-        "sunlight": sunlight,
-        "food_cid": food_cid,
-        "food_exergy": exergy,
-        "assim_eff": assim_eff,
-        "metab_cost": metab_cost,
-        "gene_cost": gene_cost,
-        "food_energy_flux": food_energy_flux,
-        "raw_flux_agents": raw,
-        "eta_capture": ETA_CAPTURE,
-        "planet": planet,
-    }
+    overhead = sim.cfg.base_metab if getattr(eco, 'physical_units', False) else 1.
+    gene_cost = overhead * float(genetics.gene_cost(neutral[None, :])[0])
+    demand = sim.cfg.base_metab * (0.7 + 0.6 * float(neutral[G_METAB]) / 255) + gene_cost
+    route = max(sim._body_routes(sim.food_cid), key=lambda r: r['net']/r['n'])
+    net = float(route['net'] / route['n'])  # includes actual engine heat and activation
+    work = float(route['work'] / route['n'])
+    birth = sim.body_profiles.mean(axis=0)
+    replacement = birth * float(sim._body_turn_fractions(np.array([demand]), birth[None, :])[0])
+    assembly = sim.body_k_syn * float(replacement @ sim.body_mass)
+    total_demand = demand + assembly
+    per_cell_energy = rates * net / total_demand
+    reserve = birth[:cfg.n_elements] + 2 * sim.decide_period * replacement[:cfg.n_elements]
+    required = reserve > 0
+    per_cell_elements = (eco.stock[:, required] / reserve[required]).min(axis=1)
+    energy_bound = float(per_cell_energy[land].sum())
+    element_bound = float((eco.stock[land].sum(axis=0)[required] / reserve[required]).min())
+    # Goods/organisms can move and trade. Sum stock by element before taking
+    # its minimum; isolated-cell minima would impose nonexistent trade walls.
+    predicted = int(np.floor(min(energy_bound, element_bound)))
+    return dict(predicted=predicted, max_agents=max(1,4*predicted),
+                prediction_kind='full_capture_resource_upper_bound',
+                n_hab_cells=int(np.count_nonzero(land & (rates > 0))),
+                sunlight=float(eco.sunlight), food_cid=int(sim.food_cid),
+                food_exergy=net, food_net_energy=net, food_activation=work,
+                food_molecules_per_tick=float(rates[land].sum()),
+                food_energy_flux=float(rates[land].sum()*net),
+                metab_cost=demand, gene_cost=gene_cost, assembly_cost=assembly,
+                raw_flux_agents=energy_bound, element_supply_agents=element_bound,
+                element_reserve_agents=float(per_cell_elements[land].sum()),
+                per_agent_turnover=replacement[:cfg.n_elements].tolist(),
+                accessible_element_stock=eco.stock[land].sum(axis=0).tolist(),
+                external_element_flux=[0.]*cfg.n_elements if getattr(eco,'physical_units',False) else None,
+                agent_step_work=total_demand, planet=planet_info_from_cfg(cfg))
 
 
 def planet_info_from_cfg(cfg: WorldConfig) -> dict:
@@ -154,7 +113,12 @@ def planet_info_from_cfg(cfg: WorldConfig) -> dict:
                         rng=cfg.seed + 1000)
     planet = planet_for(cfg.seed + 1000, cfg.width, cfg.height,
                         t["elevation"], t["water"], t["river"], t["coast"])
-    lab = np.asarray(t["zone_label"]).ravel()
+    if cfg.body_model == 'chnops_v1':
+        from .planet_gen import generate
+        from .world_geo import load_world_scale
+        planet = generate(cfg.seed+1000, cfg.width, cfg.height, t['elevation'],
+                          t['water'], t['river'], t['coast'], solvent_name=load_world_scale()['reservoir_solvent'])
+    lab = np.asarray(planet['label']).ravel()
     shares = {name: float(np.mean(lab == i))
               for i, name in enumerate(planet["label_names"])}
     return {
@@ -170,11 +134,10 @@ def planet_info_from_cfg(cfg: WorldConfig) -> dict:
 
 
 def generate_world(seed: int, size: str = "medium", **overrides) -> WorldConfig:
-    """Build the game world config for seed/size with a capacity agent count.
+    """Build the game world config for seed/size.
 
-    Overrides set WorldConfig fields (e.g. geography=False). Unless
-    n_agents/max_agents are overridden, n_agents is the predicted carrying
-    capacity and max_agents is 4x predicted so the population never caps.
+    n_agents = the declared founding cohort (FOUNDERS, capped by the physical capacity bound); the
+    capacity itself is reported in cfg.capacity_info. Overrides set WorldConfig fields.
     """
     cfg = base_config(seed, size)
     for key in overrides:
@@ -185,13 +148,16 @@ def generate_world(seed: int, size: str = "medium", **overrides) -> WorldConfig:
     for key, value in overrides.items():
         setattr(cfg, key, value)
     info = carrying_capacity(cfg)
-    cfg.n_agents = info["predicted"] if n_agents_given is None else n_agents_given
+    founders = min(FOUNDERS[size], int(info["predicted"]))
+    cfg.n_agents = founders if n_agents_given is None else n_agents_given
     if max_agents_given is not None:
         cfg.max_agents = max_agents_given
     else:
-        cfg.max_agents = max(4 * int(cfg.n_agents), int(cfg.n_agents) + 1)
+        cfg.max_agents = max(MAX_AGENTS_PER_FOUNDER * int(cfg.n_agents), int(cfg.n_agents) + 1)
+    info["founders"] = int(cfg.n_agents)
     try:
         cfg.planet_info = info.get("planet", {})
+        cfg.capacity_info = {k: v for k, v in info.items() if k != "planet"}
     except AttributeError:
         pass
     return cfg

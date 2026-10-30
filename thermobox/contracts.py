@@ -71,6 +71,8 @@ class WorldConfig:
     chem_elements: str = "random"   # "random" (default) or "real" (thermobox/data/real_elements.json)
     decider: str = "legacy"  # "legacy" (sim._choose) or "energy" (decide_energy.choose)
     body_model: str = "off"  # opt-in conserved elemental bodies; legacy state stays unchanged
+    thermodynamics: str = "legacy"  # persisted world choice; old configs remain legacy
+    established_population: bool = False  # initial condition: inherited local-food intake
     dtype = np.float32
 
     def __getstate__(self):
@@ -78,6 +80,10 @@ class WorldConfig:
         state = self.__dict__.copy()
         if state.get('body_model', 'off') == 'off':
             state.pop('body_model', None)
+        if state.get('thermodynamics', 'legacy') == 'legacy':
+            state.pop('thermodynamics', None)
+        if not state.get('established_population', False):
+            state.pop('established_population', None)
         return state
 
     def __setstate__(self, state):
@@ -124,6 +130,7 @@ BODY_FIELDS = {
     "body_gene": (np.uint8, ()),
     "body_birth": (np.float64, (MAX_ELEMENTS,)),
     "body_m_cid": (np.int32, (MEM_SLOTS,)),
+    "body_m_recipe": (np.int32, (MEM_SLOTS,)),  # -1 nutrient primitive; otherwise witnessed route id
     "body_m_atoms": (np.float32, (MEM_SLOTS, MAX_ELEMENTS)),
     "body_m_net": (np.float32, (MEM_SLOTS,)),
     "body_m_work": (np.float32, (MEM_SLOTS,)),
@@ -135,6 +142,30 @@ BODY_FIELDS = {
 def alloc_agents(n: int, *, body_model="off") -> dict[str, np.ndarray]:
     if body_model not in ("off", "chnops_v1"):
         raise ValueError("unknown body_model")
+    # Operational preflight, never a population rule or a silent count clamp.
+    # A physically derived cohort can exceed this computer's memory by orders
+    # of magnitude. Reject before touching arrays rather than exhausting RAM.
+    if body_model != 'off':
+        import ctypes
+        import os
+        fields = {**AGENT_FIELDS, **BODY_FIELDS}
+        required_bytes = n * sum(np.dtype(dt).itemsize * int(np.prod(shape)) for dt, shape in fields.values())
+        if os.name == 'nt':
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+                    (key, ctypes.c_ulonglong) for key in ('total', 'available', 'page_total', 'page_available',
+                                                          'virtual_total', 'virtual_available', 'extended')]
+            status = MemoryStatus()
+            status.length = ctypes.sizeof(status)
+            available = status.available if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        else:
+            try:
+                available = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+            except (ValueError, AttributeError):
+                available = None
+        if available is not None and required_bytes > available:
+            raise MemoryError('physical cohort needs %d bytes for %d agent slots; available RAM %d bytes. '
+                              'No fitted population clamp was applied.' % (required_bytes, n, available))
     a = {}
     for k, (dt, shp) in AGENT_FIELDS.items():
         a[k] = np.zeros((n,) + shp, dtype=dt)
@@ -147,6 +178,7 @@ def alloc_agents(n: int, *, body_model="off") -> dict[str, np.ndarray]:
         for k, (dt, shp) in BODY_FIELDS.items():
             a[k] = np.zeros((n,) + shp, dtype=dt)
         a["body_m_cid"][:] = -1
+        a["body_m_recipe"][:] = -1
     return a
 
 

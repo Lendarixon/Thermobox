@@ -472,7 +472,7 @@ def exchange_body(a, i, j, tick, trust):
         else:
             empty = np.flatnonzero(a['body_m_cid'][j] < 0)
             dest = int(empty[0]) if empty.size else int(np.argmin(a['body_m_stamp'][j]))
-        for key in ('body_m_cid','body_m_atoms','body_m_net','body_m_work','body_m_stamp'):
+        for key in ('body_m_cid','body_m_recipe','body_m_atoms','body_m_net','body_m_work','body_m_stamp'):
             a[key][j,dest] = a[key][i,s]
         a['body_m_conf'][j,dest] = a['body_m_conf'][i,s] * trust * .9
         count += 1

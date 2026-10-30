@@ -730,10 +730,21 @@ class BodySnapshot:
             distance = abs(cell % cfg.width - self.x) + abs(cell // cfg.width - self.y)
             self.places.append((cell, resource, cid, q * conf, conf, distance))
         self.routes = []
+        witnessed = set()
         for s in np.flatnonzero(a['body_m_cid'][i] >= 0):
             cid = int(a['body_m_cid'][i, s])
             conf = float(a['body_m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['body_m_stamp'][i, s])))
-            if cid < self.E:
+            rid = int(a['body_m_recipe'][i,s])
+            if conf > 0 and 0 <= rid < len(recipes) and recipes[rid]['cid'] == cid:
+                r = recipes[rid]
+                self.routes.append(dict(key=(2, rid), cid=cid, n=float(r['n']), atoms=r['atoms'].copy(),
+                                        co=r['co'][:self.E].copy(), net=float(a['body_m_net'][i,s])*r['n']*conf,
+                                        work=max(0.,float(a['body_m_work'][i,s])*r['n']), conf=conf,
+                                        action=dict(body_recipe=rid)))
+                witnessed.add(rid)
+            elif rid >= 0:
+                continue  # absent/expired route evidence is not atomization evidence
+            elif cid < self.E:
                 atoms = np.zeros(len(mass)); atoms[cid] = 1
                 self.routes.append(dict(key=(0, cid), cid=cid, n=1., atoms=atoms,
                                         net=0., work=0., co=np.zeros(self.E), conf=1., action=dict(route='nutrient')))
@@ -747,6 +758,8 @@ class BodySnapshot:
             if not np.isfinite(raw) or not raw.is_integer() or not 0 <= raw < len(recipes):
                 continue
             rid = int(raw); r = recipes[rid]
+            if rid in witnessed:
+                continue
             conf = float(a['m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['m_stamp'][i, s])))
             if conf > 0:
                 self.routes.append(dict(key=(2, rid), cid=int(r['cid']), n=float(r['n']), atoms=r['atoms'].copy(),

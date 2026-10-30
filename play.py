@@ -50,7 +50,7 @@ def build_game(args, parser=None):
     _apply_flags(cfg, args, parser)
     from thermobox.sim import Sim
     from ui.game import Game
-    return Game(Sim(cfg))
+    return Game(Sim(cfg, thermodynamics=cfg.thermodynamics))
 
 
 def _apply_flags(cfg, args, parser):

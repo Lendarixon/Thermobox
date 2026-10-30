@@ -213,7 +213,7 @@ def reproduce_body(a, i, j, child, rng, tick, cfg, profiles, mass, work_for):
     new_id = int(a['id'].max()) + 1
     for key in (*AGENT_FIELDS, *BODY_FIELDS):
         a[key][child] = 0
-    for key in ('inv_cid', 'parent', 'attacked_by', 'm_src', 'body_m_cid'):
+    for key in ('inv_cid', 'parent', 'attacked_by', 'm_src', 'body_m_cid', 'body_m_recipe'):
         a[key][child] = -1
     a['alive'][child] = True
     a['id'][child], a['parent'][child], a['born'][child] = new_id, a['id'][i], tick

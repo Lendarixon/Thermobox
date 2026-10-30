@@ -1,12 +1,14 @@
 """Paired B1 measurements; every outcome, including rejected genesis, is JSON.
 
-medium matches the legacy energy benchmark's 24x24 / 300-agent density.
+Sizes match the game generator. Cohorts are bounded experimental initial
+conditions; they do not claim to represent its full-capture capacity.
 Ablations alter the same initialized world; they never grant free body atoms.
 """
 import argparse
 import json
 import time
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -15,7 +17,7 @@ from thermobox.sim import Sim
 from thermobox.decide_energy import body_snapshot
 
 
-SIZES = {'small': (12, 12, 24, 200), 'medium': (24, 24, 300, 2000), 'large': (48, 48, 2000, 20000)}
+SIZES = {'small': (32, 32, 24, 200), 'medium': (48, 48, 300, 2000), 'large': (64, 64, 2000, 20000)}
 
 
 def stats(values):
@@ -117,8 +119,10 @@ def run(seed, ticks, size, ablation):
     w, h, n, max_agents = SIZES[size]
     config = dict(seed=seed,width=w,height=h,n_agents=n,max_agents=max_agents,
                   decider='energy',chem_elements='real',chem_canonical='fast',n_elements=9,
-                  geography=True,body_model='chnops_v1')
-    result = dict(seed=seed,ticks_requested=ticks,size=size,ablation=ablation,config=config)
+                  geography=True,body_model='chnops_v1',thermodynamics='formation',
+                  established_population=True)
+    result = dict(seed=seed,ticks_requested=ticks,size=size,ablation=ablation,config=config,
+                  population_source='bounded experimental initial cohort, not full physical capacity')
     s=Sim.__new__(Sim)
     try:
         Sim.__init__(s,WorldConfig(**config),thermodynamics='formation')
@@ -206,12 +210,19 @@ def main():
     parser.add_argument('--ticks',type=int,default=1000)
     parser.add_argument('--size',choices=SIZES,default='medium')
     parser.add_argument('--ablation',choices=['none','uniform','single'],default='none')
+    parser.add_argument('--out', type=Path, help='optional UTF-8 JSONL output, one completed seed per line')
     args=parser.parse_args()
     if args.ticks<=0: parser.error('--ticks must be positive')
     failed=False
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text('',encoding='utf-8')
     for seed in (int(s) for s in args.seeds.split(',')):
         result=run(seed,args.ticks,args.size,args.ablation)
         print(json.dumps(result,ensure_ascii=False),flush=True)
+        if args.out:
+            with args.out.open('a',encoding='utf-8') as stream:
+                stream.write(json.dumps(result,ensure_ascii=False)+'\n')
         failed = failed or result['status']!='completed'
     raise SystemExit(int(failed))
 
