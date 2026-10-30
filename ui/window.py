@@ -48,8 +48,10 @@ class Window:
         font = font or self.font
         text = str(text)
         if width:
-            while text and font.size(text)[0] > width:
-                text = text[:-1]
+            if font.size(text)[0] > width:
+                while text and font.size(text + '...')[0] > width:
+                    text = text[:-1]
+                text = (text + '...') if text else '...'
         # Record un-clipped glyph bounds so layout checks catch screen overflow.
         self.text_bounds.append((text, pygame.Rect(x, y, *font.size(text))))
         self.screen.blit(font.render(text, True, color), (x, y))
@@ -178,8 +180,8 @@ class Window:
                 self.text(name, lx + 11, 514, MUTED, self.small)
                 lx += 11 + self.small.size(name)[0] + 7
         else:
-            self.text('Position %d,%d | black: unknown | dim: memory | green: plants | blue: minerals' %
-                      (v['x'], v['y']), 24, 505, MUTED, self.small, 600)
+            self.text('Position %d,%d | black: unknown | dim: memory | green: plants | blue: minerals (%s)' %
+                      (v['x'], v['y'], ', '.join(g.label(i) for i in range(g.sim.cfg.n_elements))), 24, 505, MUTED, self.small, 600)
 
     def draw_status(self):
         g, v = self.game, self.game.view
@@ -191,7 +193,7 @@ class Window:
         for i in range(0, len(traits), 2):
             lines.append('  '.join('%s %.2g' % (k, value) for k, value in traits[i:i + 2]))
         lines += ['', 'INVENTORY']
-        lines += ['Compound %s: %.2f' % (c, q) for c, q in v.get('inv', {}).items()]
+        lines += ['%s: %.2f' % (g.label(c), q) for c, q in v.get('inv', {}).items()]
         if not v.get('inv'):
             lines.append('(empty - press H to harvest)')
 

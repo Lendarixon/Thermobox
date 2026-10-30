@@ -58,6 +58,12 @@ def frame(game):
     y0 = max(0, min(v['y'] - 7, height - min(height, 15)))
     seen = {(c['x'], c['y']): c for c in v.get('cells', [])}
     lines.append('MAP @ you / o seen agent / * biomass / : minerals / , memory / ? fog')
+    try:
+        elements = ', '.join(game.label(i) for i in range(game.sim.cfg.n_elements))
+    except (ValueError, TypeError, AttributeError):
+        elements = ''
+    if elements:
+        lines.append('Elements: ' + elements)
     for y in range(y0, min(height, y0 + 15)):
         row = ''
         for x in range(x0, min(width, x0 + 42)):
@@ -71,12 +77,13 @@ def frame(game):
             row += symbol
         lines.append(row)
     lines.append('TRAITS ' + ' '.join('%s=%.2g' % item for item in v.get('traits', {}).items()))
-    lines.append('INVENTORY ' + (', '.join('%s:%.2f' % item for item in v.get('inv', {}).items()) or '(empty)'))
+    lines.append('INVENTORY ' + (', '.join('%s:%.2f' % (game.label(c), q) for c, q in v.get('inv', {}).items()) or '(empty)'))
     lines.append('AUTOPILOT [P] %s | X: %d editable rules' %
                  ('ON' if game.autopilot else 'OFF', len(game.sim.player_rules)))
     lines.append(game.hint())
     lines.append('KNOWLEDGE (confidence sorted; [ / ] scroll)')
-    lines.extend(game.memory_lines()[game.knowledge_scroll:game.knowledge_scroll + 8])
+    for line in game.memory_lines()[game.knowledge_scroll:game.knowledge_scroll + 8]:
+        lines.append(line if len(line) <= 100 else line[:97] + '...')
     lines.append('EVENTS')
     lines.extend(list(game.log)[-3:])
     if game.menu:

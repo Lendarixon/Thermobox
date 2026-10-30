@@ -7,7 +7,9 @@ from pathlib import Path
 import time
 
 from thermobox.contracts import (A_MOVE, A_HARVEST, A_CONSUME, A_REACT,
-    A_OFFER, A_SEIZE, A_EXPLORE, A_REST, A_STORE, MEM_SLOTS)
+    A_OFFER, A_SEIZE, A_EXPLORE, A_REST, A_STORE, A_ACCEPT, MEM_SLOTS)
+
+from .text import compound_label, knowledge_line
 
 
 ACTION_NAMES = {A_MOVE: 'move', A_HARVEST: 'harvest', A_CONSUME: 'consume',
@@ -65,6 +67,8 @@ class Game:
         self._pending_ticks = 0
         self._elapsed = 0.0
         self._message_keys = deque(maxlen=100)
+        self._seen_events = 0
+        self._seen_trades = set()
         self.view = {}
         self.refresh()
         self.note('Starter rules active: eat / seek plants / rest. X edits; P autopilot; F1 help.')
@@ -105,20 +109,27 @@ class Game:
     def autopilot(self):
         return getattr(self.sim, 'player_autopilot', False)
 
+    def label(self, cid):
+        try:
+            return compound_label(self.sim.chem, int(cid))
+        except (ValueError, TypeError, IndexError):
+            return 'Compound %s' % cid
+
     def hint(self):
         if self.paused:
             return 'Press Space to start / resume. F1: help. X: edit starter rules.'
         if self.autopilot:
             return 'AUTOPILOT is choosing like an NPC. Press P to take control.'
         food = self.sim.food_cid
+        food_name = self.label(food)
         if self.view.get('energy', 0) < 80 * self.sim.cfg.base_metab:
             if self.view.get('inv', {}).get(food, 0) > .01:
-                return 'You are hungry: press C to eat carried food. Starter rules also eat for you.'
+                return 'You are hungry: press C to eat carried food (%s). Starter rules also eat for you.' % food_name
             cell = next((c for c in self.view.get('cells', [])
                          if (c['x'], c['y']) == (self.view['x'], self.view['y'])), {})
             if cell.get('bio', [0])[0] >= 4:
-                return 'Press H to harvest plants here, then C to eat. Starter rules also gather food.'
-            return 'Plants are scarce here: move toward greener visible cells. Rules will seek food.'
+                return 'Press H to harvest plants (%s) here, then press C to eat. Starter rules also gather food.' % food_name
+            return 'Plants are scarce here: move toward greener visible cells. Rules will seek food (%s).' % food_name
         if self.view.get('health', 1) < .9:
             return 'You are hurt: press Z to rest. X: review your rules.'
         return 'Food reserve is comfortable. Explore with arrows, inspect knowledge, or press P to watch.'
@@ -150,7 +161,13 @@ class Game:
             key = json.dumps(msg, sort_keys=True, default=str)
             if key not in self._message_keys:
                 self._message_keys.append(key)
-                self.note(str(msg))
+                try:
+                    sender = int(msg.get('sender', -1))
+                    count = int(msg.get('count', 0))
+                except (TypeError, ValueError, AttributeError):
+                    sender, count = -1, 0
+                if sender >= 0 and count > 0:
+                    self.note('Heard %d facts from agent #%d.' % (count, sender))
 
     def memories(self):
         return sorted(self.view.get('knowledge', []),
@@ -158,14 +175,36 @@ class Game:
 
     def memory_lines(self):
         result = []
+        width = int(self.sim.cfg.width)
+        chem = self.sim.chem
+        def name(cid):
+            try:
+                return compound_label(chem, int(cid))
+            except (ValueError, TypeError, IndexError):
+                return 'Compound %s' % cid
         for n, m in enumerate(self.memories(), 1):
-            result.append('%02d %-7s %s = [%s]' %
-                          (n, m.get('kind', '?'), m.get('subject', '?'), compact(m.get('value', []))))
-            result.append('   conf %.3f | age %s | source %s | hops %s' %
-                          (m.get('conf_eff', 0), m.get('age_ticks', '?'),
-                           m.get('src', '?'), m.get('hops', '?')))
-        for n in range(len(result) // 2 + 1, MEM_SLOTS + 1):
-            result.append('%02d empty / not exposed by player_view' % n)
+            sid = m.get('subject_id')
+            if sid is None:
+                try:
+                    sid = int(str(m.get('subject', '')).split()[-1].split(',')[0])
+                except (ValueError, IndexError):
+                    sid = -1
+            try:
+                value = [float(v) for v in (m.get('value', []) or [])]
+            except (TypeError, ValueError):
+                value = []
+            while len(value) < 3:
+                value.append(0.0)
+            slot = dict(kind=m.get('kind', '?'), subject=int(sid), value=value,
+                        conf_eff=float(m.get('conf_eff', 0)), age_ticks=int(m.get('age_ticks', 0)),
+                        src=int(m.get('src', -1)), hops=int(m.get('hops', 0)))
+            try:
+                body = knowledge_line(slot, width, name)
+            except (ValueError, TypeError, IndexError, KeyError):
+                body = '%s %s' % (slot['kind'], self.label(sid) if slot['kind'] != 'place' else sid)
+            result.append('%02d %s' % (n, body))
+        for n in range(len(result) + 1, MEM_SLOTS + 1):
+            result.append('%02d empty' % n)
         return result
 
     def matches(self, condition):
@@ -213,11 +252,139 @@ class Game:
                     action = next((a for c, a in self.sim.player_rules if self.matches(c)), None)
                     # Explicit rest prevents unsupported core conditions firing differently.
                     self.sim.set_player_action(dict(action or {'act': A_REST}))
+            prev = dict(id=self.view.get('id'), energy=float(self.view.get('energy', 0)),
+                        inv=dict(self.view.get('inv', {})),
+                        pending=(dict(self.sim._player_action)
+                                 if getattr(self.sim, '_player_action', None) is not None else None))
             self.sim.step()
             self._pending_ticks -= 1
             count += 1
             self.refresh()
+            self._log_tick(prev)
         return count
+
+    def _fmt_qty(self, cid, qty):
+        return '%.2f %s' % (qty, self.label(cid))
+
+    def _log_tick(self, prev):
+        """Short readable lines for this tick's events concerning the player."""
+        pid = prev.get('id')
+        if pid is None:
+            self._seen_events = len(self.sim.events)
+            return
+        acted = prev.get('pending') or {}
+        if not acted and self.sim.player is not None:
+            try:
+                last = int(self.sim.a['last_action'][self.sim.player])
+                acted = {'act': last}
+                if last == A_HARVEST:
+                    acted = dict(acted)
+            except (IndexError, TypeError, KeyError):
+                acted = {}
+        new_inv = dict(self.view.get('inv', {}))
+        new_energy = float(self.view.get('energy', 0))
+        old_inv = dict(prev.get('inv', {}) or {})
+        old_energy = float(prev.get('energy', 0) or 0)
+        if acted.get('act') == A_CONSUME:
+            try:
+                cid = int(acted.get('cid', -1))
+            except (TypeError, ValueError):
+                cid = -1
+            if cid >= 0:
+                self.note('Ate %s (energy %.0f -> %.0f).' % (
+                    self._fmt_qty(cid, max(0.0, old_inv.get(cid, 0) - new_inv.get(cid, 0))),
+                    old_energy, new_energy))
+        elif acted.get('act') == A_HARVEST:
+            gained = [(c, new_inv.get(c, 0) - old_inv.get(c, 0)) for c in new_inv]
+            gained = [(c, q) for c, q in gained if q > 1e-9]
+            if gained:
+                self.note('Harvested %s.' % ', '.join(
+                    self._fmt_qty(c, q) for c, q in sorted(gained)[:3]))
+            else:
+                self.note('Harvested nothing here.')
+        fresh = self.sim.events[self._seen_events:]
+        self._seen_events = len(self.sim.events)
+        for e in fresh:
+            try:
+                agent = int(e.get('agent', -1))
+            except (TypeError, ValueError):
+                continue
+            typ = e.get('type')
+            detail = e.get('detail') or {}
+            if typ in ('react', 'explore') and agent == pid:
+                rid = detail.get('reaction')
+                try:
+                    rxn = self.sim.reactions[int(rid)]
+                    cons = ', '.join(self._fmt_qty(c, q) for c, q in sorted(rxn.consumes.items()))
+                    prod = ', '.join(self._fmt_qty(c, q) for c, q in sorted(rxn.produces.items()))
+                    made = '%s -> %s' % (cons, prod)
+                except (TypeError, ValueError, IndexError, AttributeError):
+                    made = 'recipe #%s' % rid
+                if typ == 'explore':
+                    self.note('Experiment found %s.' % made)
+                else:
+                    self.note('Reacted %s.' % made)
+            elif typ == 'invest' and agent == pid:
+                try:
+                    cid = int(detail.get('cid', -1))
+                except (TypeError, ValueError):
+                    cid = -1
+                self.note('Studied %s.' % self.label(cid))
+            elif typ == 'recover' and agent == pid:
+                try:
+                    cid = int(detail.get('cid', -1))
+                    qty = float(detail.get('qty', 0))
+                except (TypeError, ValueError):
+                    cid, qty = -1, 0.0
+                self.note('Recovered %s from remains.' % self._fmt_qty(cid, qty))
+            elif typ == 'seize':
+                try:
+                    attacker = int(detail.get('attacker', agent))
+                    victim = int(detail.get('victim', -1))
+                except (TypeError, ValueError):
+                    continue
+                loot = detail.get('loot') or {}
+                try:
+                    parts = ', '.join(self._fmt_qty(int(c), float(q))
+                                      for c, q in sorted(loot.items()) if float(q) > 0)
+                except (TypeError, ValueError):
+                    parts = ''
+                outcome = detail.get('outcome', '')
+                if attacker == pid:
+                    line = 'Seized agent #%d (%s).' % (victim, outcome)
+                    if parts:
+                        line = 'Seized agent #%d (%s), gained %s.' % (victim, outcome, parts)
+                    self.note(line)
+                elif victim == pid:
+                    self.note('Attacked by agent #%d (%s).' % (attacker, outcome))
+            elif typ == 'birth':
+                try:
+                    parent = int(detail.get('parent', -1))
+                except (TypeError, ValueError):
+                    continue
+                if parent == pid and agent != pid:
+                    extra = ' (your successor)' if detail.get('succession') else ''
+                    self.note('Your child #%d was born%s.' % (agent, extra))
+            elif typ == 'death' and agent == pid:
+                self.note('You died (%s).' % detail.get('cause', 'unknown'))
+        for trade in list(getattr(self.sim, 'trades_window', [])):
+            try:
+                key = (int(trade.tick), int(trade.a_id), int(trade.b_id),
+                       int(trade.a_cid), int(trade.b_cid),
+                       round(float(trade.a_qty), 6), round(float(trade.b_qty), 6))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if key in self._seen_trades:
+                continue
+            self._seen_trades.add(key)
+            if pid == trade.a_id:
+                self.note('Traded %s for %s with agent #%d.' % (
+                    self._fmt_qty(trade.a_cid, trade.a_qty),
+                    self._fmt_qty(trade.b_cid, trade.b_qty), trade.b_id))
+            elif pid == trade.b_id:
+                self.note('Traded %s for %s with agent #%d.' % (
+                    self._fmt_qty(trade.b_cid, trade.b_qty),
+                    self._fmt_qty(trade.a_cid, trade.a_qty), trade.a_id))
 
     def queue(self, action):
         if action is not None:
@@ -251,6 +418,13 @@ class Game:
         goods = set(int(c) for c in self.view.get('inv', {}))
         for m in self.memories():
             if m.get('kind') in ('class', 'prop', 'price', 'recipe'):
+                sid = m.get('subject_id')
+                if sid is not None:
+                    try:
+                        goods.add(int(sid))
+                        continue
+                    except (ValueError, TypeError):
+                        pass
                 try:
                     goods.add(int(str(m['subject']).split()[-1]))
                 except (ValueError, KeyError):
@@ -272,31 +446,40 @@ class Game:
                         for label, d in [('North', (0, -1)), ('South', (0, 1)),
                                          ('West', (-1, 0)), ('East', (1, 0))]])
         elif action == A_HARVEST:
-            choices = [('Plants', ('bio', 0)), ('Grazers', ('bio', 1))]
-            choices += [('Element %d' % i, ('elem', i)) for i in range(self.sim.cfg.n_elements)]
+            choices = [('Plants (%s)' % self.label(self.sim.eco.bio_cids[0]), ('bio', 0)),
+                       ('Grazers (%s)' % self.label(self.sim.eco.bio_cids[1]), ('bio', 1))]
+            choices += [(self.label(i), ('elem', i)) for i in range(self.sim.cfg.n_elements)]
             self.choose('Harvest target', [(label, lambda t=t: done({'act': action, 'target': t}))
                                           for label, t in choices])
         elif action == A_CONSUME:
-            choices = [('Compound %d (%.2f carried)' % (cid, q),
+            choices = [('%s (%.2f carried)' % (self.label(cid), q),
                         lambda c=cid: self.number('Consume quantity', 4,
-                            lambda q: done({'act': action, 'cid': c, 'qty': q}), positive=True))
+                            lambda v: done({'act': action, 'cid': c, 'qty': v}), positive=True))
                        for cid, q in self.view.get('inv', {}).items() if q > 0]
             self.choose('Consume carried compound', choices)
         elif action == A_REACT:
             recipes = {}
             for m in self.memories():
                 if m.get('kind') == 'recipe' and m.get('value'):
-                    rid = int(m['value'][0])
-                    recipes[rid] = '%s; dG %s' % (m.get('subject', '?'), compact(m['value'][1:2]))
+                    try:
+                        rid = int(m['value'][0])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    sid = m.get('subject_id')
+                    try:
+                        sid = int(sid if sid is not None else str(m.get('subject', '')).split()[-1])
+                    except (TypeError, ValueError):
+                        continue
+                    recipes[rid] = '%s; dG %+.1f' % (self.label(sid), float(m['value'][1]))
             self.choose('Known reactions (E discovers recipes)',
-                        [('Recipe %d: %s' % (r, label),
+                        [('%s (recipe %d)' % (label, r),
                           lambda r=r: done({'act': action, 'reaction': r})) for r, label in recipes.items()])
         elif action == A_OFFER:
             def want(cid, qty):
-                self.choose('Want which known compound?', [('Compound %d' % c,
+                self.choose('Want which known compound?', [(self.label(c),
                     lambda c=c: done({'act': A_OFFER, 'give': (cid, qty), 'want': c}))
                     for c in self.known_goods() if c != cid])
-            self.choose('Give which compound?', [('Compound %d (%.2f carried)' % (c, q),
+            self.choose('Give which compound?', [('%s (%.2f carried)' % (self.label(c), q),
                 lambda c=c, q=q: self.number('Offer quantity (up to %.2f)' % q, min(q, 1),
                     lambda n: want(c, min(n, q)), positive=True))
                 for c, q in self.view.get('inv', {}).items() if q > 0])
@@ -317,12 +500,19 @@ class Game:
                     for i, (c, a) in enumerate(self.sim.player_rules)]
         self.choose('Delegation rules (first matching rule wins)', choices)
 
-    @staticmethod
-    def rule_label(condition, action):
+    def rule_label(self, condition, action):
         names = {'energy_lt': 'energy below', 'health_lt': 'health below',
-                 'inv_has': 'carrying compound', 'inv_missing': 'no compound',
+                 'inv_has': 'carrying', 'inv_missing': 'missing',
                  'hungry': 'hungry', 'energy_gt': 'energy above', 'age_gt': 'age above'}
-        label = 'if ' + ', '.join('%s %s' % (names.get(k, k), v) for k, v in condition.items())
+        parts = []
+        for k, v in condition.items():
+            if k in ('inv_has', 'inv_missing'):
+                try:
+                    v = self.label(int(v))
+                except (ValueError, TypeError):
+                    pass
+            parts.append('%s %s' % (names.get(k, k), v))
+        label = 'if ' + ', '.join(parts)
         label += ' -> ' + ACTION_NAMES.get(action['act'], str(action['act']))
         if action.get('seek_food'):
             label += ' plants (walk to visible food if depleted)'
@@ -351,15 +541,16 @@ class Game:
                     replace(condition, action)
                     return
                 self.sim.player_rules.append((condition, dict(action)))
-                self.note('Rule added: %s -> %s.' % (condition, ACTION_NAMES[action['act']]))
+                self.note('Rule added: %s.' % self.rule_label(condition, action))
                 self.rules_menu()
             self.choose('Then do...', [(name, lambda a=a: self.action_menu(a, added))
                         for a, name in ACTION_NAMES.items()])
+        known = ', '.join(self.label(c) for c in self.known_goods()[:8]) or 'none yet'
         self.choose('If condition...', [
             ('Energy below...', lambda: self.number('Energy threshold', 30, lambda v: actions({'energy_lt': v}))),
             ('Health below...', lambda: self.number('Health threshold (0 to 1)', 0.5, lambda v: actions({'health_lt': v}))),
-            ('Inventory has compound...', lambda: self.number('Compound id', 0, lambda v: actions({'inv_has': v}), integer=True)),
-            ('Inventory lacks compound...', lambda: self.number('Compound id', 0, lambda v: actions({'inv_missing': v}), integer=True)),
+            ('Inventory has compound... (known: %s)' % known, lambda: self.number('Compound number', 0, lambda v: actions({'inv_has': v}), integer=True)),
+            ('Inventory lacks compound... (known: %s)' % known, lambda: self.number('Compound number', 0, lambda v: actions({'inv_missing': v}), integer=True)),
             ('Hungry (energy below 30 x base metabolism)', lambda: actions({'hungry': True}))])
 
     def save(self):
@@ -391,6 +582,8 @@ class Game:
             self._manual.clear()
             self._pending_ticks = 0
             self._elapsed = 0
+            self._seen_events = 0
+            self._seen_trades = set()
             self.menu = None
             self.input_prompt = None
             self.refresh()

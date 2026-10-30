@@ -11,15 +11,26 @@ from thermobox.sim import Sim
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ticks", type=int, default=2000)
-    parser.add_argument("--agents", type=int, default=1000)
+    parser.add_argument("--agents", type=int, default=None,
+                        help="agent count (default 1000, or carrying capacity with --world)")
+    parser.add_argument("--world", default=None, choices=("small", "medium", "large"),
+                        help="build the world with the generator instead of the fixed config")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", type=Path, default=Path("reports/run_1"))
     parser.add_argument("--progress-every", type=int, default=100)
     parser.add_argument("--flags", default="", help="comma list of WorldConfig layer flags: geography,modifiers,matter_effects,info_channels,sexes,discovery_metrics,pool,soil,planet,tribes or all")
     args = parser.parse_args(argv)
-    if args.ticks < 0 or args.agents < 0 or args.progress_every < 1:
+    if args.ticks < 0 or (args.agents is not None and args.agents < 0) or args.progress_every < 1:
         parser.error("ticks/agents must be nonnegative; progress-every must be positive")
-    cfg = WorldConfig(seed=args.seed, n_agents=args.agents, max_agents=max(2000, args.agents * 2))
+    if args.world is not None:
+        from thermobox.worldgen import generate_world
+        cfg = generate_world(args.seed, args.world)
+        if args.agents is not None:
+            cfg.n_agents = args.agents
+            cfg.max_agents = max(4 * int(cfg.n_agents), int(cfg.n_agents) + 1)
+    else:
+        n_agents = 1000 if args.agents is None else args.agents
+        cfg = WorldConfig(seed=args.seed, n_agents=n_agents, max_agents=max(2000, n_agents * 2))
     names = ["geography", "modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics", "physics", "pool", "soil", "planet", "tribes"]
     all_names = ["geography", "modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics", "physics"]
     for flag in (all_names if args.flags == "all" else [f for f in args.flags.split(",") if f]):

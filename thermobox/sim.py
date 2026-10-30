@@ -2197,7 +2197,8 @@ class Sim:
             slots.append(dict(kind=kinds[kind], subject=("cell %d,%d" % (subject % self.cfg.width, subject // self.cfg.width)
                               if kind == K_PLACE else "subject %d" % subject), value=a["m_val"][i, s].tolist(),
                               conf_eff=float(a["m_conf"][i, s]) * float(np.exp(-0.002 * age)),
-                              age_ticks=age, src=int(a["m_src"][i, s]), hops=int(a["m_hops"][i, s])))
+                              age_ticks=age, src=int(a["m_src"][i, s]), hops=int(a["m_hops"][i, s]),
+                              subject_id=int(subject)))
         local = []
         for cell in sorted(visible):
             cy, cx = divmod(cell, self.cfg.width)
@@ -2210,7 +2211,9 @@ class Sim:
         return dict(tick=self.tick, id=int(a["id"][i]), alive=bool(a["alive"][i]), x=x, y=y,
                     energy=float(a["energy"][i]), health=float(a["health"][i]), age=int(a["age_ticks"][i]),
                     inv=inv.contents(a, i), traits={name: genetics.trait(a["genome"][i], g) for g, name in enumerate(GENE_NAMES)},
-                    knowledge=slots, cells=local, messages=[m.copy() for m in self.messages[-20:]])
+                    knowledge=slots, cells=local, messages=[m.copy() for m in self.messages[-20:]],
+                    symbols=(list(self.chem.element_symbols)
+                             if getattr(self.chem, "element_symbols", None) is not None else None))
 
     def save(self, path):
         """Trusted local checkpoints only: state includes a Python pickle."""
