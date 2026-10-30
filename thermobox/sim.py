@@ -1359,6 +1359,8 @@ class Sim:
             return
         self.exchange_audit.discard(int(self.a['id'][i]), cid, removed)
         extent = removed / n
+        # Activation is paid for the events that actually happen (removed may round below the plan).
+        self.a["energy"][i] = np.float32(before - unit_work * extent)
         reactants = {}
         for c, q in rxn.consumes.items():
             if int(c) == cid:
