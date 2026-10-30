@@ -110,7 +110,8 @@ muse total ~0.16 USD. Kiro failed both pure-function tasks in 2 rounds each: do 
 | PERF2 default world 1.9x | muse (timed out at 80 min, no report) | diff verified bit-identical, accepted | ~0.27 USD |
 | player docs | Gemini 3.8 flash medium + lead edits | accepted | 74k in / 13k out |
 | review of 95ecace | Kiro sonnet-4.5 | 1 valid edge case fixed | ~1.3 credits |
-| final review R | Codex | see reports/p8h_R_review.md | (running at 07:20) |
+| final review R | Codex (1st attempt 'model at capacity' after 164k tokens; 2nd done) + Gemini high parallel review | 7 Codex findings fixed (R1-R6, R9), R7/R8/R10 documented; Gemini: life-basis tie-break fixed | Codex ~0.3M tokens; Gemini 382k in / 76k out |
+| PERF2 review | Kiro sonnet-4.5 | no stale-cache defects (lead re-checked dirty marks) | ~1.3 credits |
 Totals (approximate): muse ~0.66 USD by month delta (overlapping, cost_exact=false); Codex 6 calls ~1.1M tokens
 (5h window exhausted 05:33-07:18; week ~70% -> more after R); Gemini 2 calls ~245k in / 36k out (weekly 17% before);
-Kiro 2 reviews (~2.6 of 15.17 credits); xKiro 0; local GPU: 6 crowd batches + 2 Mellum tasks, 0 USD.
+Kiro 3 reviews (~4 of 15.17 credits); xKiro 0; local GPU: 6 crowd batches + 2 Mellum tasks, 0 USD.
