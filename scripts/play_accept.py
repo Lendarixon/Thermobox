@@ -41,7 +41,7 @@ def state_hash(sim):
     return h.hexdigest()[:16]
 
 
-def run_seed(seed, ticks, play_args):
+def run_seed(seed, ticks, play_args, min_alive_frac=0.1):
     import play
     from ui.game import Game
     parser = play.build_parser()
@@ -84,6 +84,10 @@ def run_seed(seed, ticks, play_args):
                    tps=round(sim.tick / max(1e-9, time.time() - t0), 2))
         if alive <= 0:
             out['errors'].append('population died out')
+        # Since p8h: the population (not just the player's lineage) must stay above a floor of the founders.
+        if min_alive < max(1, int(min_alive_frac * out['n_agents_start'])):
+            out['errors'].append('population fell to %d (< %.0f%% of %d founders)'
+                                 % (min_alive, 100 * min_alive_frac, out['n_agents_start']))
         if alive >= sim.cfg.max_agents:
             out['errors'].append('population hit max_agents')
         if not player_alive:
@@ -124,11 +128,14 @@ def main():
     ap.add_argument('--jobs', type=int, default=5)
     ap.add_argument('--tag', default='play_accept')
     ap.add_argument('--no-ui', action='store_true')
+    ap.add_argument('--min-alive-frac', type=float, default=0.1,
+                    help='fail if the population ever falls below this fraction of the founders')
     a = ap.parse_args(argv)
     seeds = [int(s) for s in a.seeds.split(',') if s]
     t0 = time.time()
     with cf.ProcessPoolExecutor(max_workers=max(1, a.jobs)) as ex:
-        rows = list(ex.map(run_seed, seeds, [a.ticks] * len(seeds), [play_args] * len(seeds)))
+        rows = list(ex.map(run_seed, seeds, [a.ticks] * len(seeds), [play_args] * len(seeds),
+                           [a.min_alive_frac] * len(seeds)))
     ui = {} if a.no_ui else ui_smoke(play_args)
     ok = all(r['ok'] for r in rows) and all(v['ok'] for v in ui.values())
     report = dict(tag=a.tag, ok=ok, ticks=a.ticks, play_args=play_args, seeds=rows, ui=ui,
