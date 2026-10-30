@@ -1,6 +1,26 @@
 # HANDOFF
 **New agent: read docs/START_HERE.md first** (entry point: how to run, reading order, state, prioritized tasks, rules). Older dated sections below.
 
+## 2026-10-30 night run p8h (lead Claude Opus 5.5; plan and journal: docs/PLAN_PLAYABLE_8H.md; morning report: docs/MORNING_REPORT_2026-10-30.md)
+- DEFAULT GAME WORLD (play.py, no flags) is now the consistent world: worldgen.generate_world -> planet generator
+  (planet_gen.py: star flux/albedo/greenhouse/tilt -> temperature; solvent H2O and life basis C chosen from data;
+  continuous zones, Earth names only as labels), SI units (data/world_scale.json: 1 km cells, 1 tick = 1 h,
+  parcel = moles of C in ICRP reference man), surface reservoirs (rock end-members + water + air, data/surface_reservoirs.json),
+  formation thermodynamics (per-event activation, finite oxidant from cell stock), producers (producers.py: photon-limited,
+  food derived by chemistry search: C2H6O in SI worlds), CHNOPS bodies (body.py, body_fast.py; docs/BODY_DESIGN.md),
+  established population with one real intake memory, founders = declared initial condition (FOUNDERS in worldgen),
+  physical capacity reported in cfg.capacity_info. `play.py --legacy` = old world (hashes unchanged).
+- Gates: scripts/accept.py (fast 124/0, hash match), scripts/energy_hash.py (434939632baa13b3/20730d4f33874240/dc20c557f783bbc0),
+  formation hash (281851e38babde78/1872164f5df9e237/35c5c17ba6d6605e), scripts/world_hash.py (default world, 60 ticks:
+  38f65c5700cee7d2 / d76c74712654af7e), scripts/play_accept.py (default world through ui.game.Game).
+- Trade: present without trade rules (~180-235 per 1000 ticks, 300 founders); ablations: uniform resources no change,
+  single-element body ~35% fewer per agent-tick (not zero) -> reports/p8h_trade/SUMMARY.md.
+- Open: speed ~9-13 ticks/s on medium (target 12 borderline); free energy store unbounded (no fat/tissue limit);
+  CHNOPS organisms practically never reproduce in a session (bodies must double; human reproduction not modelled);
+  fitted factors in planet_gen (insolation shape, liquid availability, Ea=E/8, movement) and the Weibull ageing shape;
+  reservoir atoms at H=0 reference (free-atom chemistry releases energy forming molecules); OpenCode workers ignore
+  isolated copies (write into the main repo) - use Codex for isolated work or run one OpenCode worker at a time.
+
 # HANDOFF (updated 13:10)
 State: everything committed locally (no push). 521 tests pass (1 xfail by design). Read MORNING_REPORT.md first.
 Run: `venv\Scripts\python.exe play.py` (baseline, layers OFF). Layers opt-in: `--flags geography,sexes,...` (play.py and headless.py).
