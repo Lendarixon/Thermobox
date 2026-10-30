@@ -198,9 +198,10 @@ def _sense_trade_partners(a, i):
     out = {}
     me = int(i)
     xi, yi = int(a["x"][me]), int(a["y"][me])
-    for j in np.flatnonzero(a["alive"]).tolist():
+    here = a["alive"] & (a["x"] == xi) & (a["y"] == yi)
+    for j in np.flatnonzero(here).tolist():
         j = int(j)
-        if j == me or int(a["x"][j]) != xi or int(a["y"][j]) != yi:
+        if j == me:
             continue
         got = {}
         for c, q in zip(a["inv_cid"][j].tolist(), a["inv_qty"][j].tolist()):
