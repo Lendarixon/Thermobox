@@ -8,7 +8,7 @@ import numpy as np
 import numba
 
 @numba.njit(cache=True)
-def planner(s, inputs, atoms, n, w, need, p, m, e, syn, g):
+def planner(s, inputs, atoms, n, w, need, p, m, e, syn, g, e_cap=np.inf):
     # copy s and need
     s = s.copy()
     need = need.copy()
@@ -89,7 +89,15 @@ def planner(s, inputs, atoms, n, w, need, p, m, e, syn, g):
             sum_kept_p = 0.0
             for x in range(E):
                 sum_kept_p += kept[x] * p[x]
-            score = (q * n[r] - assembly + sum_kept_p) * (g ** delay)
+            # Free energy beyond what the body can store (e_cap) cannot be kept: it is worth nothing.
+            gain = q * n[r]
+            if gain > 0.0:
+                headroom = e_cap - e
+                if headroom < 0.0:
+                    headroom = 0.0
+                if gain > headroom:
+                    gain = headroom
+            score = (gain - assembly + sum_kept_p) * (g ** delay)
             if score > best_score:
                 best_score = score
                 best_idx = i
@@ -116,6 +124,8 @@ def planner(s, inputs, atoms, n, w, need, p, m, e, syn, g):
             else:
                 need[x] = 0.0
         new_e = e + best_q * n[r_best] - best_assembly
+        if new_e > e_cap:
+            new_e = e_cap
         if new_e > 0.0:
             e = new_e
         else:

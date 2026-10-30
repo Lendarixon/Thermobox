@@ -191,14 +191,14 @@ def processing_value(stock, consumes, delivered, net, upfront, deficit, prices, 
 
 
 def processing_value_trusted(stock, consumes, delivered, net, upfront, deficit, prices, energy, assembly_mass,
-                             k_syn, gamma):
+                             k_syn, gamma, energy_cap=np.inf):
     """processing_value for internal callers whose float64 arrays are built and validated once
     (decide_energy.BodySnapshot): no per-call copies or checks; identical arithmetic."""
     from .body_fast import planner
     if not len(net):
         return 0.0
     return float(planner(stock, consumes, delivered, net, upfront, deficit, prices, assembly_mass,
-                         float(energy), float(k_syn), float(gamma)))
+                         float(energy), float(k_syn), float(gamma), float(energy_cap)))
 
 
 def exchange_surplus(before, after, charged_work=0.0):

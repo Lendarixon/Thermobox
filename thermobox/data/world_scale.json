@@ -34,7 +34,10 @@
     "walking_net_J_kg_m": 2.4,
     "physiology_note": "Gross protein breakdown divided by reference protein mass (body N / 0.16) defines fractional turnover. Applying this to all body elements with no salvage remains the explicit B1 open-turnover approximation. Assembly uses the existing ATP-per-dry-gram chemical-work reference; wet-body retained mass is corrected by the reference dry fraction. Neither is a measured human fission rate.",
     "life_expectancy_years": 73.3,
-    "life_expectancy_source": "WHO World Health Statistics 2021: global life expectancy at birth 73.3 years (2019). Used as the reference age scale of the existing Weibull ageing hazard in SI worlds (the hazard shape itself remains a listed convention, docs/CONSISTENCY_AUDIT_p8h.md)."
+    "life_expectancy_source": "WHO World Health Statistics 2021: global life expectancy at birth 73.3 years (2019). Used as the reference age scale of the existing Weibull ageing hazard in SI worlds (the hazard shape itself remains a listed convention, docs/CONSISTENCY_AUDIT_p8h.md).",
+    "fat_mass_kg": 13.5,
+    "fat_energy_kJ_per_g": 37.7,
+    "energy_store_source": "Free-energy storage capacity of the body = reference fat mass x fat energy density: ICRP Publication 23 reference man fat 13.5 kg; Atwater factor 9 kcal/g = 37.7 kJ/g. Energy assimilated beyond this cannot be stored and leaves as heat. Glycogen (~0.5 kg) is neglected."
   },
   "sources": {
     "composition": "ICRP 1975 Publication 23, Report of the Task Group on Reference Man, whole-body chemical composition: https://www.icrp.org/publication.asp?id=ICRP+Publication+23&lang=en",

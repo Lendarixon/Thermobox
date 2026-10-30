@@ -523,6 +523,8 @@ class Sim:
             self.body_work_scale = organism['basal_kJ_day'] / self.cfg.ticks_per_day / eunit / self.cfg.base_metab
             self.body_walk_work = (organism['walking_net_J_kg_m'] * sum(organism['birth_element_kg'].values()) *
                                    scale['cell_edge_m'] / (1000 * eunit))
+            # A body stores free energy only up to its fat capacity (world data, see world_scale.json).
+            self.body_energy_cap = organism['fat_mass_kg'] * 1000 * organism['fat_energy_kJ_per_g'] / eunit
             self.a['energy'] *= self.body_work_scale
             # Every energy-denominated action/observation must see the same
             # basal work, including exploration uncertainty in the decider.
@@ -902,6 +904,11 @@ class Sim:
             self.body_rejections['intake_supply_or_work'] = self.body_rejections.get('intake_supply_or_work', 0) + 1
             return
         route, extent, b, energy, heat_total = selected
+        cap = getattr(self, 'body_energy_cap', None)
+        if cap is not None and energy > cap:
+            # Assimilated energy beyond the body's storage capacity cannot be kept: it leaves as heat.
+            heat_total += energy - cap
+            energy = cap
         saved = {k: a[k][i].copy() for k in ('inv_cid', 'inv_qty', 'inv_age', 'body', 'energy')}
         old_stock = self.eco.stock[cell].copy()
         old_cids, old_qty = self.eco.waste_cid[cell].copy(), self.eco.waste_qty[cell].copy()

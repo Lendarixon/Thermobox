@@ -916,7 +916,8 @@ class BodySnapshot:
         """Portfolio value for an already-assembled stock vector (identical arithmetic)."""
         return _processing_value(stock, self.consumes, self.delivered, self.net, self.upfront,
                                  self.deficit if deficit is None else deficit, self.prices,
-                                 self.energy if energy is None else energy, self.mass, self.k_syn, self.gamma)
+                                 self.energy if energy is None else energy, self.mass, self.k_syn, self.gamma,
+                                 getattr(self, 'energy_cap', np.inf))
 
     def value(self, cargo, *, energy=None, deficit=None, environment=None):
         if environment is None:
@@ -968,8 +969,11 @@ class BodySnapshot:
 
 
 def body_snapshot(sim, i):
-    return BodySnapshot(sim.a, int(i), sim.cfg, sim.tick, getattr(sim, 'body_recipes', []),
+    snap = BodySnapshot(sim.a, int(i), sim.cfg, sim.tick, getattr(sim, 'body_recipes', []),
                         sim.body_mass, sim.body_k_syn, sim.body_step_work[i], sim.body_move_work[i], sim.decide_period)
+    # The organism knows its own storage capacity (own physiology, not world truth).
+    snap.energy_cap = float(getattr(sim, 'body_energy_cap', np.inf))
+    return snap
 
 
 def plan_trade_body(snapshot, own, cellmates, ids):
