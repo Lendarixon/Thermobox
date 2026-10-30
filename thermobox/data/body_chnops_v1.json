@@ -1,0 +1,23 @@
+{
+  "id": "chnops_v1",
+  "version": 1,
+  "symbols": ["C", "H", "O", "N", "P", "S"],
+  "CHON_endpoints": [[1, 1.77, 0.49, 0.24], [1, 1.75, 0.43, 0.22]],
+  "P_per_C": 0.02326661070575321,
+  "S_per_C": 0.007492825951341234,
+  "dry_mass_reference": {"C": 50, "P": 3, "S": 1},
+  "atomic_mass_reference": {"C": 12.011, "P": 30.974, "S": 32.06},
+  "ATP_mol_per_dry_gram": 0.03471,
+  "ATP_maintenance_mol_per_gram_hour": 0.0076,
+  "ATP_hydrolysis_kJ_per_mol": 30.5,
+  "RT_kJ_per_mol": 2.4790,
+  "turnover_per_hour": 0.025,
+  "provenance": {
+    "CHON_and_PS_dry_mass": "https://cnam.scenari-community.org/Guiga/Bioproc%C3%A9d%C3%A9s/Module_Bioproc%C3%A9d%C3%A9s_Unit/co/Elements_de_methodologie/co/Formule_chimique_biomasse.html",
+    "assembly_ATP_Stouthamer_1973": "https://garcialab.berkeley.edu/courses/papers/Stouthamer1973.pdf",
+    "standard_ATP_energy": "https://interactivetextbooks.tudelft.nl/biochemistry/content/Chapter_5_Bioenergetics.html",
+    "protein_turnover_Pine_1970": "https://pmc.ncbi.nlm.nih.gov/articles/PMC248058/",
+    "maintenance_reference_2019": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6494807/"
+  },
+  "closure": "Interpolate whole CHON profiles, C=1 atom parcel. P/C=(3/30.974)/(50/12.011); S/C=(1/32.06)/(50/12.011). Body H=0 is an unresolved elemental compartment. Protein turnover applied to every element, no intracellular salvage. These are restricted reference conditions, not species-independent physiological bounds. Standard ATP hydrolysis energy is not measured cellular ATP yield. References copied from BODY_DESIGN.md; no new empirical calibration."
+}

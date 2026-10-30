@@ -17,8 +17,11 @@ def fsim(seed=1, w=4, h=3, n=0, **kw):
 def test_formation_rejects_physics_and_layers():
     with pytest.raises(ValueError):
         Sim(WorldConfig(seed=1, physics=True), thermodynamics="formation")
-    with pytest.raises(ValueError):
-        Sim(WorldConfig(seed=1, geography=True), thermodynamics="formation")
+    # Geography only shapes element caps/stocks and movement; since p8h it is allowed with formation
+    # thermodynamics (the game world). Layers with their own matter/energy rules stay rejected.
+    for flag in ("modifiers", "matter_effects", "info_channels", "sexes", "discovery_metrics"):
+        with pytest.raises(ValueError):
+            Sim(WorldConfig(seed=1, **{flag: True}), thermodynamics="formation")
     s = Sim(WorldConfig(seed=1))
     assert s.thermodynamics == "legacy"
 

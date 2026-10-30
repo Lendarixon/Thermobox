@@ -281,10 +281,21 @@ class Sim:
             raise ValueError("require 0 <= n_agents <= max_agents and max_agents > 0")
         if cfg.base_metab <= 0 or cfg.ticks_per_day <= 0:
             raise ValueError("metabolism and ticks_per_day must be positive")
+        body_on = getattr(cfg, "body_model", "off") != "off"
+        if getattr(cfg, "body_model", "off") not in ("off", "chnops_v1"):
+            raise ValueError("unknown body_model")
+        if body_on:
+            if (thermodynamics != "formation" or cfg.chem_elements != "real"
+                    or cfg.n_elements != 9 or cfg.decider != "energy"):
+                raise ValueError("chnops_v1 requires formation, real, nine elements and energy decider")
+            for flag in ("physics", "pool", "soil", "planet", "tribes", "modifiers",
+                         "matter_effects", "info_channels", "sexes", "discovery_metrics"):
+                if getattr(cfg, flag, False):
+                    raise ValueError("chnops_v1 unsupported layer: " + flag)
         if thermodynamics == "formation":
             if bool(getattr(cfg, "physics", False)):
                 raise ValueError("formation thermodynamics supports only non-physics mode")
-            for flag in ("geography", "modifiers", "matter_effects",
+            for flag in ("modifiers", "matter_effects",
                          "info_channels", "sexes", "discovery_metrics"):
                 if bool(getattr(cfg, flag, False)):
                     raise ValueError("formation thermodynamics supports only the base CPU sim plus its one PoolLayer")
@@ -355,7 +366,7 @@ class Sim:
         # Mineral/organic contact opens chemistry beyond the selected edible
         # dimer. Existing local stock and unused sunlight fund each reaction.
         self.eco.mineral_contact = .25
-        self.a = alloc_agents(cfg.max_agents)
+        self.a = alloc_agents(cfg.max_agents, body_model=getattr(cfg, "body_model", "off"))
         n = cfg.n_agents
         self.a["alive"][:n] = True
         self.a["id"][:n] = np.arange(1, n + 1)
@@ -405,7 +416,376 @@ class Sim:
         self._build_layers()
         for layer in self.layers:
             layer.on_init()
+        if body_on:
+            self._init_body()
         self._snapshot()
+
+    def _init_body(self):
+        """Load the documented envelope and reserve spawn atoms after geography."""
+        import json
+        from .body import birth_composition
+        data = json.loads((Path(__file__).parent / 'data' / 'body_chnops_v1.json').read_text(encoding='utf-8'))
+        self.body_profile = (data['id'], data['version'])
+        self.body_profiles = np.zeros((2, MAX_ELEMENTS), dtype=np.float64)
+        symbols = list(self.chem.element_symbols)
+        for k, row in enumerate(data['CHON_endpoints']):
+            for symbol, amount in zip(('C', 'H', 'O', 'N'), row):
+                self.body_profiles[k, symbols.index(symbol)] = amount
+        for symbol in ('P', 'S'):
+            amount = ((data['dry_mass_reference'][symbol] / data['atomic_mass_reference'][symbol])
+                      / (data['dry_mass_reference']['C'] / data['atomic_mass_reference']['C']))
+            self.body_profiles[:, symbols.index(symbol)] = amount
+        rt, atp = data['RT_kJ_per_mol'], data['ATP_hydrolysis_kJ_per_mol']
+        self.body_k_syn = data['ATP_mol_per_dry_gram'] * atp / rt
+        self.body_k_maint = data['ATP_maintenance_mol_per_gram_hour'] * atp / rt
+        self.body_k_turn = data['turnover_per_hour']
+        self.body_mass = np.zeros(MAX_ELEMENTS)
+        self.body_mass[:self.cfg.n_elements] = self.chem.elem_mass
+        self.body_rng = np.random.default_rng(np.random.SeedSequence([self.cfg.seed, 0x43484E4F]))
+        alive = np.flatnonzero(self.a['alive'])
+        genes = self.body_rng.integers(256, size=len(alive), dtype=np.uint8)
+        births = np.array([birth_composition(int(g), self.body_profiles) for g in genes])
+        if not len(alive):
+            births = np.zeros((0, MAX_ELEMENTS))
+        # Validate together on a copy, in stable row order, before any mutation.
+        stocks = self.eco.stock.astype(np.float64)
+        width, n_cells = self.cfg.width, self.eco.n_cells
+        cx, cy = np.arange(n_cells) % width, np.arange(n_cells) // width
+        geo = next((l for l in self.layers if hasattr(l, 'passable')), None)
+        passable = (np.array([bool(geo.passable(int(x), int(y))) for x, y in zip(cx, cy)])
+                    if geo is not None else np.ones(n_cells, dtype=bool))
+        for i, b in zip(alive, births):
+            cell = self._cell(i)
+            need = b[:self.cfg.n_elements]
+            if np.any(stocks[cell] < need):
+                # An initial organism exists where its atoms are: the nearest passable cell (Manhattan,
+                # ties by cell index) whose free stock covers its body. No RNG, no minted matter.
+                ok = passable & np.all(stocks >= need, axis=1)
+                if not ok.any():
+                    short = int(np.flatnonzero(stocks[cell] < need)[0])
+                    raise ValueError('body genesis shortage cell=%d element=%s (no passable cell holds a body of it)'
+                                     % (cell, symbols[short]))
+                dist = np.abs(cx - int(self.a['x'][i])) + np.abs(cy - int(self.a['y'][i]))
+                cell = int(np.lexsort((np.arange(n_cells), np.where(ok, dist, np.iinfo(np.int64).max)))[0])
+                self.a['x'][i], self.a['y'][i] = cell % width, cell // width
+            stocks[cell] -= need
+        # Reject the maximum demand of the actual initial cohort, including toxins.
+        demand = self._body_work_batch(alive)
+        fractions = self.body_k_turn * demand / (self.body_k_maint * (births @ self.body_mass))
+        if np.any(fractions >= 1):
+            raise ValueError('body physiological step fraction must be less than one')
+        self.eco.stock[:] = stocks
+        self.a['body_gene'][alive] = genes
+        self.a['body_birth'][alive] = births
+        self.a['body'][alive] = births
+        self.body_phi = np.zeros(len(self.a['alive']))
+        self.body_limiting = np.full(len(self.a['alive']), -1, dtype=np.int16)
+        self.body_step_work = np.zeros(len(self.a['alive']))
+        self.body_move_work = np.full(len(self.a['alive']), 0.1 * self.cfg.base_metab)
+        self.body_replacement = np.zeros(MAX_ELEMENTS)
+        self.body_boundary = np.zeros(self.cfg.n_elements)
+        self.body_trade_log, self.body_decision_times = [], []
+        self.body_rejections = {}
+        self.body_encounters = self.body_agent_ticks = 0
+        self._body_route_cache = {}
+        if not any(r['net'] > 0 for r in self._body_routes(self.food_cid)):
+            raise ValueError('unsupported body chemistry: no positive net homodimer/contact cycle after activation')
+        self._body_refresh(alive)
+        self._mass_initial, self._influx_initial = self._mass_total(), self.eco.influx_total
+        self._body_initial_elements = self._element_total()
+
+    def _body_work_batch(self, indices):
+        a = self.a
+        g = a['genome'][indices].astype(np.float64) / 255
+        cells = a['y'][indices].astype(int) * self.cfg.width + a['x'][indices]
+        waste, amounts = self.eco.waste_cid, self.eco.waste_qty.astype(np.float64)
+        toxins = np.zeros(self.chem.n_compounds)
+        for c in np.unique(waste[waste >= 0]):
+            toxins[c] = self._properties.properties(int(c))[P_TOXICITY]
+        total = amounts.sum(axis=1)
+        exposure = np.divide((toxins[np.maximum(waste, 0)] * amounts).sum(axis=1), total,
+                             out=np.zeros_like(total), where=total > 0)[cells] * (1 - g[:, G_TOXRES])
+        return (self.cfg.base_metab * (0.7 + 0.6 * g[:, G_METAB])
+                + genetics.gene_cost(a['genome'][indices]) + 0.1 * exposure
+                + .002 * np.maximum(0, a['energy'][indices] - 80 * self.cfg.base_metab))
+
+    def _body_refresh(self, indices):
+        b, ref = self.a['body'][indices], self.a['body_birth'][indices]
+        ratios = np.divide(b, ref, out=np.full(b.shape, np.inf), where=ref > 0)
+        self.body_phi[indices] = np.minimum(1, ratios.min(axis=1))
+        self.body_limiting[indices] = ratios.argmin(axis=1)
+
+    def _body_upkeep(self, alive, demand):
+        """Batch mandatory E-vector turnover, with one indexed stock emission."""
+        ref = self.a['body_birth'][alive]
+        fractions = self.body_k_turn * demand / (self.body_k_maint * (ref @ self.body_mass))
+        if np.any(fractions >= 1):
+            raise ValueError('body physiological step fraction must be less than one')
+        loss = np.minimum(self.a['body'][alive], ref * fractions[:, None])
+        self.a['body'][alive] -= loss
+        cells = self.a['y'][alive].astype(int) * self.cfg.width + self.a['x'][alive]
+        # Singleton atoms have H=0. No waste-slot congestion or cap clipping.
+        deposits = np.zeros(self.eco.stock.shape, dtype=np.float64)
+        np.add.at(deposits, cells, loss[:, :self.cfg.n_elements])
+        self.eco.stock[:] = self.eco.stock.astype(np.float64) + deposits
+        self.body_replacement += loss.sum(axis=0)
+        self.body_step_work[alive] = demand
+        self._body_refresh(alive)
+
+    def _element_total(self):
+        """Independent per-element census, including compound overflow and bodies."""
+        self.eco._ensure_atom_counts()
+        counts = self.eco._atom_counts.astype(np.float64)
+        total = self.eco.stock.sum(axis=0, dtype=np.float64)
+        total += self.eco.bio.sum(axis=0, dtype=np.float64) @ counts[self.eco.bio_cids]
+        for cids, qty in ((self.a['inv_cid'], self.a['inv_qty']), (self.eco.waste_cid, self.eco.waste_qty)):
+            good = cids >= 0
+            amounts = np.bincount(cids[good], weights=qty[good].astype(np.float64), minlength=len(counts))
+            total += amounts @ counts
+        for (_, c), q in self.eco.overflow.items():
+            total += counts[c] * q
+        total += self.a['body'].sum(axis=0)[:self.cfg.n_elements]
+        return total
+
+    def _body_boundary_step(self):
+        """Record the ecology's explicit mineral boundary proposal by element.
+
+        _regrow runs first in formation ecology. Match its float32 storage
+        boundary, without using total-census changes to conceal internal errors.
+        """
+        stock, cap = self.eco.stock.astype(np.float64), self.eco.cap
+        ratio = np.clip(np.divide(stock, cap, out=np.zeros_like(stock), where=cap > 0), 0, 1)
+        limit = np.min(ratio[:, self.eco.limiting_elements], axis=2)
+        growth = (self.eco.regrowth_rate * stock * (1 - ratio) * limit
+                  + self.eco.seed_rate * cap * (1 - ratio))
+        self.body_boundary += ((stock + growth).astype(np.float32).astype(np.float64) - stock).sum(axis=0)
+
+    def _body_atoms(self, cid):
+        cache = getattr(self, '_body_atom_cache', None)
+        if cache is None:
+            cache = self._body_atom_cache = {}
+        if cid not in cache:
+            cache[cid] = np.bincount(self.chem.graph(int(cid))[0], minlength=MAX_ELEMENTS).astype(np.float64)
+        return cache[cid]
+
+    def _body_census(self, i, cid, *, net=None, work=None):
+        """Sensor/resolution adapter; an atom census never implies a known yield."""
+        a = self.a
+        matches = np.flatnonzero(a['body_m_cid'][i] == cid)
+        if matches.size:
+            slot = int(matches[0])
+        else:
+            empty = np.flatnonzero(a['body_m_cid'][i] < 0)
+            slot = int(empty[0]) if empty.size else int(np.argmin(a['body_m_stamp'][i]))
+            for field in ('body_m_net', 'body_m_work', 'body_m_conf'):
+                a[field][i, slot] = 0
+        a['body_m_cid'][i, slot] = cid
+        a['body_m_atoms'][i, slot] = self._body_atoms(cid)
+        if net is not None:
+            a['body_m_net'][i, slot], a['body_m_work'][i, slot] = net, work
+            a['body_m_conf'][i, slot] = knowledge.need_attention(
+                genetics.gene(a, i, G_MEMCAP), a['energy'][i], a['health'][i],
+                K_PROP, P_ENERGY_YIELD, self.cfg.base_metab)
+            a['body_m_stamp'][i, slot] = self.tick
+        elif cid < self.cfg.n_elements:
+            a['body_m_conf'][i, slot] = 1  # known zero-change intake primitive
+            a['body_m_stamp'][i, slot] = self.tick
+
+    def _observe_body(self, i):
+        """Only current cell and one sampled visible cell cross the boundary."""
+        a, E = self.a, self.cfg.n_elements
+        cell = self._cell(i)
+        radius = int(genetics.trait(a['genome'][i], G_PERCEPT))
+        dx = int(self.rng.integers(-radius, radius + 1))
+        dy = int(self.rng.integers(-(radius - abs(dx)), radius - abs(dx) + 1))
+        x, y = int(a['x'][i]) + dx, int(a['y'][i]) + dy
+        seen = [cell]
+        if 0 <= x < self.cfg.width and 0 <= y < self.cfg.height and y * self.cfg.width + x != cell:
+            seen.append(y * self.cfg.width + x)
+        attention = knowledge.need_attention(genetics.gene(a, i, G_MEMCAP), a['energy'][i],
+                                             a['health'][i], K_PLACE, -1, self.cfg.base_metab)
+        for c in seen:
+            for resource in range(E + 2):
+                cid = int(self.eco.bio_cids[resource]) if resource < 2 else resource - 2
+                q = float(self.eco.bio[c, resource]) if resource < 2 else float(self.eco.stock[c, resource - 2])
+                knowledge.mem_write(a, i, K_PLACE, c * (E + 2) + resource,
+                                    (cid, q, self.body_move_work[i]), 1, self.tick, attn=attention)
+                self._body_census(i, cid)
+        for c in inv.contents(a, i):
+            self._body_census(i, c)
+        # Waste recovery is a current, transient sense; its census is identifiable.
+        if not hasattr(self, 'body_seen_waste'):
+            self.body_seen_waste = {}
+        self.body_seen_waste[i] = (self.tick, [(int(c), float(q)) for c, q in
+                                            zip(self.eco.waste_cid[cell], self.eco.waste_qty[cell]) if c >= 0 and q > 0])
+        for c, _ in self.body_seen_waste[i][1]:
+            self._body_census(i, c)
+        return cell
+
+    def _body_routes(self, cid):
+        """Cache physical stoichiometry and elementary-event outcomes in resolution."""
+        if cid in self._body_route_cache:
+            return self._body_route_cache[cid]
+        from .energy import required_work
+        if cid < self.cfg.n_elements:
+            routes = [Reaction({cid: 1}, {cid: 1}, 0., 0.)]
+        else:
+            routes = self.chem.contact_routes(cid, getattr(self.chem, 'ox_cid', None))
+        result = []
+        for r in routes:
+            if r.consumes.get(cid, 0) <= 0:
+                continue
+            nutrient = (set(r.consumes) == {cid} and all(c < self.cfg.n_elements for c in r.produces))
+            co = np.zeros(MAX_ELEMENTS)
+            co_h = 0.
+            for c, q in r.consumes.items():
+                if c != cid:
+                    co += q * self._body_atoms(c)
+                    co_h += q * self.chem.formation_energy(c)
+            # Preserve the prerequisite's atom-stock assembly. Endothermic
+            # co-assembly is paid, exothermic co-assembly exports its heat.
+            work = required_work(r.dG, r.barrier)
+            outcome = self.chem.react(dict(r.consumes), r, work)
+            if not outcome.ok:
+                continue
+            delivered = np.zeros(MAX_ELEMENTS)
+            molecular = {}
+            for c, q in r.produces.items():
+                if c < self.cfg.n_elements:
+                    delivered[c] += q
+                else:
+                    molecular[c] = q
+            upfront = work + max(0., co_h)
+            released, heat = outcome.released, outcome.heat + max(0., -co_h)
+            net = released - upfront
+            key = (tuple(sorted(r.consumes.items())), tuple(sorted(r.produces.items())))
+            result.append(dict(rxn=r, key=key, nutrient=nutrient, cid=cid,
+                               n=float(r.consumes[cid]), co=co, atoms=delivered,
+                               molecular=molecular, work=upfront, net=net, heat=heat,
+                               released=released, dh=float(r.dG) + co_h))
+        result.sort(key=lambda r: (not r['nutrient'], r['key']))
+        self._body_route_cache[cid] = result
+        return result
+
+    def _consume_body(self, i, d):
+        """Atomic elementary-event intake on the finite no-pool formation path."""
+        from .body import retain_atoms, reaction_account
+        a, E = self.a, self.cfg.n_elements
+        cid, requested = d.get('cid', self.food_cid), float(d.get('qty', 8))
+        if (not isinstance(cid, (int, np.integer)) or not 0 <= cid < self.chem.n_compounds
+                or not np.isfinite(requested) or requested <= 0):
+            return
+        cid = int(cid)
+        have = float(inv.total_qty(a, i, cid))
+        if have <= 0:
+            return
+        routes = self._body_routes(cid)
+        if d.get('route') == 'nutrient':
+            routes = [r for r in routes if r['nutrient']]
+        elif 'body_recipe' in d:
+            routes = [r for r in routes if r['key'] == self.body_recipes[int(d['body_recipe'])]['key']]
+        else:
+            # Resolution discovers a physically available contact; it does not
+            # preload a chemistry oracle in the chooser. Highest signed work,
+            # stable stoichiometric key on ties, same prerequisite selection.
+            routes = sorted(routes, key=lambda r: (-r['net'] / r['n'], r['key']))
+        cell, free = self._cell(i), float(a['energy'][i])
+        selected = None
+        for route in routes:
+            # Preserve 4cbcc74's activation gate: fund the first elementary
+            # chemical event, not a whole meal and not a free fractional spark.
+            if free < route['work']:
+                continue
+            co = route['co'][:E]
+            cap = min(requested, have) / route['n']
+            if (co > 0).any():
+                cap = min(cap, float(np.min(self.eco.stock[cell, co > 0] / co[co > 0])))
+            b = a['body'][i].copy()
+            extent, energy, heat_total = 0., free, 0.
+            while extent < cap:
+                q = min(1., cap - extent)  # one elementary event, possibly fractional
+                need = np.maximum(2 * a['body_birth'][i] - b, 0)
+                # Assembly changes slope only where a required deficit fills.
+                cuts = sorted({0., q, *(float(need[e] / route['atoms'][e]) for e in
+                                      np.flatnonzero((need > 0) & (route['atoms'] > 0))
+                                      if 0 < need[e] / route['atoms'][e] < q)})
+                affordable = 0.
+                for left, right in zip(cuts[:-1], cuts[1:]):
+                    active = (need > route['atoms'] * left) & (route['atoms'] > 0)
+                    slope = route['work'] + self.body_k_syn * float((route['atoms'] * active) @ self.body_mass)
+                    at_left = route['work'] * left + self.body_k_syn * float(np.minimum(need, route['atoms'] * left) @ self.body_mass)
+                    if energy < at_left:
+                        break
+                    affordable = right if slope == 0 else min(right, left + (energy - at_left) / slope)
+                    if affordable < right:
+                        break
+                q = min(q, affordable)
+                if q <= np.finfo(float).eps:
+                    break
+                kept, surplus, assembly = retain_atoms(b, 2 * a['body_birth'][i], q * route['atoms'], self.body_mass, self.body_k_syn)
+                delta, heat = reaction_account(q * route['work'], q * route['released'], q * route['heat'], q * route['dh'], assembly)
+                energy += delta
+                b += kept
+                heat_total += heat
+                extent += q
+                if q < 1 and extent < cap and energy <= 0:
+                    break
+            if extent > np.finfo(float).eps:
+                selected = route, extent, b, energy, heat_total
+                break
+        if selected is None:
+            self.body_rejections['intake_supply_or_work'] = self.body_rejections.get('intake_supply_or_work', 0) + 1
+            return
+        route, extent, b, energy, heat_total = selected
+        saved = {k: a[k][i].copy() for k in ('inv_cid', 'inv_qty', 'inv_age', 'body', 'energy')}
+        old_stock = self.eco.stock[cell].copy()
+        old_cids, old_qty = self.eco.waste_cid[cell].copy(), self.eco.waste_qty[cell].copy()
+        old_overflow = self.eco.overflow.copy()
+        try:
+            removed = inv.remove(a, i, cid, route['n'] * extent)
+            if not np.isclose(removed, route['n'] * extent, rtol=2e-7, atol=1e-12):
+                raise ValueError('intake inventory changed')
+            co_stock = old_stock.astype(np.float64) - extent * route['co'][:E]
+            tolerance = 32 * np.finfo(float).eps * np.maximum(1, np.abs(old_stock))
+            if np.any(co_stock < -tolerance):
+                raise ValueError('intake co-reactant stock changed')
+            self.eco.stock[cell] = np.maximum(0, co_stock)
+            retained = b - a['body'][i]
+            surplus = extent * route['atoms'] - retained
+            self.eco.stock[cell] = self.eco.stock[cell].astype(np.float64) + np.maximum(0, surplus[:E])
+            for c, q in route['molecular'].items():
+                self.eco._store(cell, c, extent * q)
+            a['body'][i], a['energy'][i] = b, energy
+        except Exception:
+            for k, value in saved.items():
+                a[k][i] = value
+            self.eco.stock[cell] = old_stock
+            self.eco.waste_cid[cell], self.eco.waste_qty[cell] = old_cids, old_qty
+            self.eco.overflow = old_overflow
+            return
+        # Account float32 energy storage rounding explicitly as exported work.
+        self.energy_heat += heat_total + energy - float(a['energy'][i])
+        self.exchange_audit.discard(int(a['id'][i]), cid, removed)
+        if not hasattr(self, '_consumed_by_good'):
+            self._consumed_by_good = {}
+        self._consumed_by_good[cid] = self._consumed_by_good.get(cid, 0.) + removed
+        if route['nutrient']:
+            self._body_census(i, cid, net=route['net'] / route['n'], work=route['work'] / route['n'])
+        else:
+            if not hasattr(self, 'body_recipes'):
+                self.body_recipes = []
+            matches = [k for k, r in enumerate(self.body_recipes) if r['key'] == route['key'] and r['cid'] == cid]
+            rid = matches[0] if matches else len(self.body_recipes)
+            if not matches:
+                # Only observed stoichiometry enters the public categorical book.
+                self.body_recipes.append({k: route[k] for k in ('key', 'cid', 'n', 'co', 'atoms')})
+            attention = knowledge.need_attention(genetics.gene(a, i, G_MEMCAP), free, a['health'][i],
+                                                 K_PROP, P_ENERGY_YIELD, self.cfg.base_metab)
+            knowledge.mem_write(a, i, K_RECIPE, rid, (rid, route['net'], route['work']), 1., self.tick, attn=attention)
+        self._body_refresh(np.array([i]))
+        self._event('body_intake', i, dict(cid=cid, extent=extent, route='nutrient' if route['nutrient'] else 'energy',
+                                         net_energy=float(a['energy'][i]) - free, retained=retained.tolist()))
+        return cid
 
     def _build_layers(self):
         self.layers = []
@@ -476,6 +856,8 @@ class Sim:
         masses = np.array([self.chem.mass(c) for c in range(self.chem.n_compounds)])
         total = self.eco.total_mass() + float(np.sum(
             self.a["inv_qty"][valid].astype(np.float64) * masses[cids[valid]]))
+        if 'body' in self.a:
+            total += float(self.a['body'].sum(axis=0)[:self.cfg.n_elements] @ self.chem.elem_mass)
         for layer in getattr(self, "layers", []):
             total += float(layer.mass_total())
         return total
@@ -563,7 +945,7 @@ class Sim:
                     exported += float(getattr(pool, "_bath_exchange", 0.0))
                 except Exception:
                     pass
-            return dict(mass_total=mass, mass_initial=self._mass_initial,
+            result = dict(mass_total=mass, mass_initial=self._mass_initial,
                         mass_influx=self.eco.influx_total - self._influx_initial,
                         mass_drift=(mass - expected) / max(1.0, expected),
                         mass_drift_absolute=mass - expected,
@@ -571,6 +953,14 @@ class Sim:
                         energy_stored=stored,
                         energy_balance_err=self._energy_boundary + self._initial_chemical
                         + float(getattr(self, "_initial_U", 0.0)) + self.eco.energy_in_total - exported - stored)
+            if 'body' in self.a and hasattr(self, '_body_initial_elements'):
+                expected_atoms = self._body_initial_elements + self.body_boundary
+                error = self._element_total() - expected_atoms
+                result.update(element_total=self._element_total().tolist(),
+                              element_boundary=self.body_boundary.tolist(),
+                              element_error=error.tolist(),
+                              element_relative_error=(error / np.maximum(1, expected_atoms)).tolist())
+            return result
         mass = self._mass_total()
         expected = self._mass_initial + self.eco.influx_total - self._influx_initial
         stored = float(self.a["energy"].sum(dtype=np.float64)) + self._chemical_energy()
@@ -660,6 +1050,8 @@ class Sim:
             stability = max(0.0, float(self._properties.properties(int(cid))[P_STABILITY]))
             rates[int(cid)] = np.exp(-0.01 / (0.1 + stability))
         skip_death = any(l.replace_death_rules() for l in getattr(self, "layers", []))
+        if 'body' in a:
+            return self._body_spoil_deaths(alive, old_death, rates)
         if skip_death:
             dead = np.zeros(len(alive), dtype=bool)
         else:
@@ -696,7 +1088,40 @@ class Sim:
                 self._die(i, 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age')
         self.exchange_audit.reconcile(a, rates)
 
+    def _body_spoil_deaths(self, alive, old_death, rates):
+        """Batch spoilage; Python visits only occupied lost lots and actual deaths."""
+        a = self.a
+        cids, qty = a['inv_cid'][alive], a['inv_qty'][alive].astype(np.float64)
+        valid = (cids >= 0) & (qty > 0)
+        remaining = np.where(valid, qty * rates[np.maximum(cids, 0)], 0)
+        remaining = np.where(remaining <= 1e-9, 0, remaining)
+        # Account actual rounded stores, rather than ideal pre-rounding loss.
+        a['inv_qty'][alive] = remaining
+        lost = qty - a['inv_qty'][alive].astype(np.float64)
+        a['inv_age'][alive] = np.where(remaining > 0, a['inv_age'][alive] + 1, 0)
+        a['inv_cid'][alive] = np.where(remaining > 0, cids, -1)
+        cells = a['y'][alive].astype(int) * self.cfg.width + a['x'][alive]
+        for c in np.unique(cids[valid]):
+            amounts = np.where(cids == c, lost, 0).sum(axis=1)
+            by_cell = np.bincount(cells, weights=amounts, minlength=self.eco.n_cells)
+            for cell in np.flatnonzero(by_cell > 0):
+                self.eco._store(int(cell), int(c), float(by_cell[cell]))
+        ref, b = a['body_birth'][alive], a['body'][alive]
+        exhausted = ((ref > 0) & (b == 0)).any(axis=1)
+        dead = exhausted | (a['energy'][alive] <= 0) | (a['health'][alive] <= 0) | old_death
+        for pos in np.flatnonzero(dead):
+            i = int(alive[pos])
+            if exhausted[pos]:
+                e = int(np.flatnonzero((ref[pos] > 0) & (b[pos] == 0))[0])
+                cause = 'deficiency:' + self.chem.element_symbols[e]
+            else:
+                cause = 'starve' if a['energy'][i] <= 0 else 'toxin' if a['health'][i] <= 0 else 'age'
+            self._die(i, cause)
+        self.exchange_audit.reconcile(a, rates)
+
     def _observe(self, i):
+        if 'body' in self.a:
+            return self._observe_body(int(i))
         a = self.a
         cell = self._cell(i)
         # Attention is spent on the current cell and one sampled visible cell.
@@ -719,6 +1144,10 @@ class Sim:
 
     def _observe_batch(self, indices):
         a = self.a
+        if 'body' in a:
+            for i in indices:
+                self._observe_body(int(i))
+            return
         knowledge._observe_places(a['m_kind'], a['m_subj'], a['m_val'], a['m_conf'],
                                   a['m_stamp'], a['m_src'], a['m_hops'], a['genome'],
                                   a['energy'], a['health'], self.cfg.base_metab,
@@ -732,6 +1161,9 @@ class Sim:
         self._seen_waste_tick = self.tick
 
     def _choose(self, idx):
+        if 'body' in self.a:
+            from .decide_energy import choose_body
+            return choose_body(self, idx)
         """Batch one-step utilities with a discounted move/harvest lookahead.
 
         Hot candidate generation is numpy-only and independent of population
@@ -977,6 +1409,18 @@ class Sim:
         return actions
 
     def _reaction(self, i, action):
+        if 'body' in self.a:
+            # B1 has one intake evaluator/recipe namespace. Manual REACT and
+            # EXPLORE must not write legacy recipe ids into that memory cache.
+            selected = action.get('reaction')
+            recipes = getattr(self, 'body_recipes', [])
+            if isinstance(selected, (int, np.integer)) and 0 <= selected < len(recipes):
+                return self._consume_body(i, dict(cid=recipes[selected]['cid'],body_recipe=int(selected),qty=8))
+            if action['act'] == A_EXPLORE:
+                cargo = inv.contents(self.a, i)
+                if cargo:
+                    return self._consume_body(i, dict(cid=min(cargo),qty=min(8,cargo[min(cargo)])))
+            return
         if getattr(self, "thermodynamics", "legacy") == "formation":
             return self._reaction_formation(i, action)
         a = self.a
@@ -1211,6 +1655,9 @@ class Sim:
             catalyst=catalyst if catalyzed else None, catalyst_tried=catalyst, extent=extent))
 
     def _learn_prop(self, i, cid):
+        if 'body' in self.a:
+            self._body_census(i, cid)
+            return
         props = self._properties.properties(cid)
         feat = self.chem._features[int(cid)]
         # A food trial estimates yield and one other property. Attention limits
@@ -1240,6 +1687,10 @@ class Sim:
 
     def _learn_props(self, pairs):
         """Batch independent harvest sensors without changing observations."""
+        if 'body' in self.a:
+            for i, cid in pairs:
+                self._body_census(int(i), int(cid))
+            return
         if not pairs:
             return
         pairs = np.asarray(pairs, dtype=np.int64)
@@ -1287,6 +1738,8 @@ class Sim:
 
     def _consume_formation(self, i, d, *, learn=True):
         """Best downhill contact route with paid activation; assimilation on released."""
+        if 'body' in self.a:
+            return self._consume_body(i, d)
         import numpy as np
         from .energy import required_work
         cid = d.get("cid", self.food_cid)
@@ -1430,6 +1883,14 @@ class Sim:
 
     def _die(self, i, cause):
         a = self.a
+        if 'body' in a and not a['alive'][i] and not np.any(a['body'][i]):
+            return
+        if 'body' in a:
+            cell = self._cell(i)
+            self.eco.stock[cell] = self.eco.stock[cell].astype(np.float64) + a['body'][i, :self.cfg.n_elements]
+            for field in BODY_FIELDS:
+                a[field][i] = -1 if field == 'body_m_cid' else 0
+            self.body_phi[i], self.body_limiting[i] = 0, -1
         self.exchange_audit.death(int(a['id'][i]))
         if a["is_player"][i]:
             self._player_dead = (int(a["id"][i]), int(a["x"][i]), int(a["y"][i]),
@@ -1540,6 +2001,44 @@ class Sim:
                 before = a['energy'][living].astype(np.float64)
                 a['energy'][living] = np.maximum(0.0, before - max(0.0, cost))
                 self.energy_heat += float(np.sum(before - a['energy'][living].astype(np.float64)))
+        if 'body' in a:
+            # Conditional nutrient-memory adapter, using the existing social
+            # encounter rate and trust. Generic K_PLACE/K_RECIPE transfer above
+            # already preserves their categorical resource/recipe ids.
+            for ii in idx:
+                i = int(ii)
+                if not a['alive'][i]:
+                    continue
+                mates = [j for j in occupants.get(self._cell(i), ()) if j != i and a['alive'][j]]
+                if mates and self.rng.random() < genetics.gene(a, i, G_SOCIAL) * .1:
+                    j = int(mates[int(self.rng.integers(len(mates)))])
+                    knowledge.exchange_body(a, i, j, self.tick, genetics.gene(a, i, G_TRUST))
+
+    def _body_births(self, occupants):
+        a = self.a
+        alive = np.flatnonzero(a['alive'])
+        fertile = alive[(a['body'][alive] >= 2 * a['body_birth'][alive]).all(axis=1)]
+        free = np.flatnonzero(~a['alive'] & ~a['is_player'])
+        room, slot = max(0, self.active_limit - len(alive)), 0
+        def work_for(genome, x, y, energy):
+            exposure = self.eco.toxicity(y * self.cfg.width + x) * (1 - float(genome[G_TOXRES]) / 255)
+            return (self.cfg.base_metab * (0.7 + 0.6 * float(genome[G_METAB]) / 255)
+                    + float(genetics.gene_cost(genome[None, :])[0]) + 0.1 * exposure
+                    + .002 * max(0, energy - 80 * self.cfg.base_metab))
+        for i in fertile:
+            if room <= 0 or slot >= len(free):
+                break
+            mates = [j for j in occupants.get(self._cell(i), ()) if j != i and a['alive'][j]]
+            mate = mates[0] if mates else None
+            child = int(free[slot])
+            if genetics.reproduce_body(a, int(i), mate, child, self.rng, self.tick, self.cfg,
+                                       self.body_profiles, self.body_mass, work_for):
+                self.births += 1; self._window_births += 1
+                slot += 1; room -= 1
+                self.body_step_work[child] = 0
+                self.body_move_work[child] = 0.1 * self.cfg.base_metab
+                self._body_refresh(np.array([int(i), child]))
+                self._event('birth', child, dict(parent=int(a['id'][i]), body_gene=int(a['body_gene'][child])))
 
     def _clear_market(self, members):
         if getattr(self.cfg, "decider", "legacy") == "energy":
@@ -1605,6 +2104,7 @@ class Sim:
         remove/add with mass verification; the caller audits/counts the
         returned Trade tuples exactly like legacy trades."""
         from .decide_energy import belief_unit_yield
+        from .decide_energy import body_snapshot
         from .market import Trade
         a = self.a
         tick = int(self.tick)
@@ -1635,15 +2135,32 @@ class Sim:
             want_id = d.get("target_id")
             cands.sort(key=lambda j: (0 if int(a["id"][j]) == want_id else 1))
             for j in cands:
-                try:
-                    yg, _ = belief_unit_yield(a, j, g, self.chem._features[g], tick)
-                    yh, _ = belief_unit_yield(a, j, h, self.chem._features[h], tick)
-                except Exception:
-                    continue
-                gamma_j = float(genetics.trait(a["genome"][j], G_TIMEPREF))
-                eff_j = min(0.95, 0.8 * float(genetics.trait(a["genome"][j], G_ASSIM)))
-                if eff_j * (gamma_j * q * yg - r * yh) <= 0:
-                    continue
+                if 'body' in a:
+                    # Both agents freeze their own current beliefs and prices.
+                    # No proposer reads the partner's body to construct an offer.
+                    ps, js = body_snapshot(self, p), body_snapshot(self, j)
+                    sp = ps.exchange(inv.contents(a, p), g, q, h, r)
+                    sj = js.exchange(inv.contents(a, j), h, r, g, q)
+                    if sp <= 0 or sj <= 0:
+                        reason = 'proposer_nonpositive' if sp <= 0 else 'partner_nonpositive'
+                        self.body_rejections[reason] = self.body_rejections.get(reason, 0) + 1
+                        self._event('body_trade_rejected', p, dict(partner=int(a['id'][j]), reason=reason,
+                                                                 surplus=[sp, sj], q=q, r=r, cids=[g, h]))
+                        continue
+                    if (sum(inv.contents(a, p).values()) - q + r > genetics.trait(a['genome'][p], G_CARRY)
+                            or sum(inv.contents(a, j).values()) - r + q > genetics.trait(a['genome'][j], G_CARRY)):
+                        self.body_rejections['trade_capacity'] = self.body_rejections.get('trade_capacity', 0) + 1
+                        continue
+                else:
+                    try:
+                        yg, _ = belief_unit_yield(a, j, g, self.chem._features[g], tick)
+                        yh, _ = belief_unit_yield(a, j, h, self.chem._features[h], tick)
+                    except Exception:
+                        continue
+                    gamma_j = float(genetics.trait(a["genome"][j], G_TIMEPREF))
+                    eff_j = min(0.95, 0.8 * float(genetics.trait(a["genome"][j], G_ASSIM)))
+                    if eff_j * (gamma_j * q * yg - r * yh) <= 0:
+                        continue
                 pre = {}
                 for c, v in list(inv.contents(a, p).items()) + list(inv.contents(a, j).items()):
                     pre[c] = pre.get(c, 0.0) + v
@@ -1688,6 +2205,16 @@ class Sim:
                         for key in fields:
                             a[key][[p, j]] = saved[key]
                 if committed:
+                    if 'body' in a:
+                        record = dict(tick=tick, ids=[int(a['id'][p]), int(a['id'][j])],
+                                      cids=[g, h], quantities=[q, r], surplus=[float(sp), float(sj)],
+                                      limiting=[int(ps.limiting), int(js.limiting)],
+                                      prices=[ps.prices.tolist(), js.prices.tolist()],
+                                      # Predicted deficits only; realized intake is logged separately.
+                                      incoming_deficit_atoms=[float(ps.deficit[h]) if h < self.cfg.n_elements else 0.,
+                                                              float(js.deficit[g]) if g < self.cfg.n_elements else 0.])
+                        self.body_trade_log.append(record)
+                        self._event('body_trade', p, record)
                     used.update((p, j))
                     break
         return trades
@@ -1704,6 +2231,8 @@ class Sim:
         a = self.a
         self._properties.refresh()
         if _is_form:
+            if 'body' in a:
+                self._body_boundary_step()
             self.eco.step(self.tick)
         else:
             # Unused sunlight and environmental reaction losses are dissipated.
@@ -1715,6 +2244,8 @@ class Sim:
             if cid >= self.cfg.n_elements:
                 self._note(int(cid))
         alive = np.flatnonzero(a["alive"])
+        if 'body' in a:
+            self.body_agent_ticks += len(alive)
         deciders = alive[(self.tick + a["id"][alive]) % self.decide_period == 0]
         if len(alive) > self.active_limit and deciders.size:
             # Rotate within this turn's eligible cohort. Rotating all alive
@@ -1765,6 +2296,11 @@ class Sim:
                     if not bool(np.asarray(p)[0]):
                         passable = False
                         break
+                if 'body' in a:
+                    # Fractional functionality bounds attainable movement using
+                    # the inherited speed trait, without reducing maintenance.
+                    capability = min(1., self.body_phi[i] * genetics.trait(a['genome'][i], G_SPEED))
+                    passable = passable and self.rng.random() < capability
                 if passable:
                     a["x"][i] = nx
                     a["y"][i] = ny
@@ -1776,7 +2312,10 @@ class Sim:
                             for layer in self.layers:
                                 m = layer.move_cost_multiplier(idx_arr, x0, y0, nx, ny, load)
                                 mult *= float(np.asarray(m)[0])
-                        self._pay(i, 0.1 * self.cfg.base_metab * mult)
+                        actual_move_work = 0.1 * self.cfg.base_metab * mult
+                        self._pay(i, actual_move_work)
+                        if 'body' in a:
+                            self.body_move_work[i] = actual_move_work
         occupants = {}
         locations = a['y'][alive].astype(np.int32) * self.cfg.width + a['x'][alive]
         for i, cell in zip(alive.tolist(), locations.tolist()):
@@ -1794,11 +2333,14 @@ class Sim:
                 for layer in self.layers:
                     hm = layer.harvest_multiplier(np.array([i], dtype=np.int64))
                     amount *= float(np.asarray(hm)[0])
+            if 'body' in a:
+                amount *= self.body_phi[i]
             if kind == "elem" and 0 <= target < self.cfg.n_elements:
                 # Preserve food carrying room; minerals cannot be eaten.
                 raw = float(a["inv_qty"][i, (a["inv_cid"][i] >= 0)
                             & (a["inv_cid"][i] < self.cfg.n_elements)].sum())
-                amount = min(amount, max(0, 0.35 * genetics.trait(a["genome"][i], G_CARRY) - raw))
+                if 'body' not in a:
+                    amount = min(amount, max(0, 0.35 * genetics.trait(a["genome"][i], G_CARRY) - raw))
                 cid, q = int(target), self.eco.harvest(self._cell(i), int(target), amount)
             elif kind == "bio" and target in (0, 1):
                 cid, q = int(self.eco.bio_cids[target]), self.eco.harvest_bio(self._cell(i), int(target), amount)
@@ -1867,6 +2409,12 @@ class Sim:
             elif d["act"] in (A_REST, A_STORE):
                 a["health"][i] = min(1, float(a["health"][i]) + 0.003)
         self._learn_props(consumption_observations)
+        if 'body' in a:
+            # Fission at the material-feasible instant, before this tick's
+            # mandatory loss. A hard 2*b intake cap followed by turnover before
+            # testing 2*b would make every physically full parent ineligible.
+            # Both equal halves enter the same mandatory maintenance batch.
+            self._body_births(occupants)
         alive = np.flatnonzero(a["alive"])
         if alive.size:
             genome = a["genome"][alive].astype(np.float64) / 255
@@ -1907,7 +2455,10 @@ class Sim:
                 a["energy"][alive] = np.maximum(0, before - cost)
                 self.energy_heat += float(np.sum(before.astype(np.float64) - a["energy"][alive]))
             a["age_ticks"][alive] += 1
-            a["sat"][alive] *= 0.99
+            if 'body' in a:
+                self._body_upkeep(alive, cost)
+            else:
+                a["sat"][alive] *= 0.99
             a["wealth_peak"][alive] = np.maximum(a["wealth_peak"][alive], a["energy"][alive])
             skip_death = any(l.replace_death_rules() for l in getattr(self, "layers", []))
             if skip_death:
@@ -1924,7 +2475,7 @@ class Sim:
             self._spoil_and_deaths(alive, old_death)
         # A budget limit gates births; it never silently deletes live matter.
         skip_repro = any(l.replace_reproduction() for l in getattr(self, "layers", []))
-        if not skip_repro:
+        if 'body' not in a and not skip_repro:
             alive = np.flatnonzero(a["alive"])
             free = iter(np.flatnonzero(~a["alive"] & ~a["is_player"]))
             room = max(0, self.active_limit - len(alive))
@@ -2003,6 +2554,12 @@ class Sim:
         # Metrics uses signed formation energy and excludes biomass energy;
         # expose the simulation's explicit exergy ledger in its energy columns.
         ledger = self.ledger()
+        if 'body' in self.a:
+            live = np.flatnonzero(self.a['alive'])
+            row['body_profile'] = self.body_profile
+            row['body_phi_mean'] = float(self.body_phi[live].mean()) if live.size else 0.
+            row['body_limiting'] = np.bincount(self.body_limiting[live], minlength=self.cfg.n_elements).tolist()
+            row['body_element_error'] = ledger.get('element_error', [])
         row["energy_total"] = ledger["energy_stored"]
         row["energy_balance_err"] = ledger["energy_balance_err"]
         row['energy_agent'] = float(self.a['energy'].sum(dtype=np.float64))
@@ -2055,6 +2612,8 @@ class Sim:
         return self.active_limit
 
     def add_player(self):
+        if 'body' in self.a:
+            return self._add_body_player()
         if self.player is not None and self.a["alive"][self.player]:
             return self.player
         free = np.flatnonzero(~self.a["alive"])
@@ -2090,6 +2649,46 @@ class Sim:
                 ({'health_lt': .9}, {'act': A_REST})]
             self._player_rules_initialized = True
         self._event("player_join", i)
+        return i
+
+    def _add_body_player(self):
+        import copy
+        from .body import birth_composition
+        a = self.a
+        if self.player is not None and a['alive'][self.player]:
+            return self.player
+        free = np.flatnonzero(~a['alive'])
+        if not free.size:
+            raise ValueError('no free player slot')
+        i = int(free[0]); rng = copy.deepcopy(self.rng); brng = copy.deepcopy(self.body_rng)
+        energy = rng.uniform(55, 85) * self.cfg.base_metab
+        genome = rng.triangular(16, 128, 240, N_GENES).astype(np.uint8)
+        x, y = int(rng.integers(self.cfg.width)), int(rng.integers(self.cfg.height))
+        gene = int(brng.integers(256)); birth = birth_composition(gene, self.body_profiles)
+        cell = y * self.cfg.width + x
+        if np.any(self.eco.stock[cell] < birth[:self.cfg.n_elements]):
+            raise ValueError('player body genesis shortage cell=%d' % cell)
+        demand = (self.cfg.base_metab * (0.7 + 0.6 * float(genome[G_METAB]) / 255)
+                  + float(genetics.gene_cost(genome[None,:])[0])
+                  + .1 * self.eco.toxicity(cell) * (1-float(genome[G_TOXRES])/255)
+                  + .002 * max(0, energy-80*self.cfg.base_metab))
+        if self.body_k_turn * demand / (self.body_k_maint * float(birth @ self.body_mass)) >= 1:
+            raise ValueError('player physiological step fraction must be less than one')
+        new_id = int(a['id'].max()) + 1
+        for k in (*AGENT_FIELDS, *BODY_FIELDS):
+            a[k][i] = -1 if k in ('inv_cid', 'parent', 'attacked_by', 'm_src', 'body_m_cid') else 0
+        a['alive'][i] = a['is_player'][i] = True
+        a['id'][i], a['born'][i], a['health'][i], a['energy'][i] = new_id, self.tick, 1, energy
+        a['genome'][i], a['x'][i], a['y'][i] = genome, x, y
+        a['body_gene'][i], a['body_birth'][i], a['body'][i] = gene, birth, birth
+        a['wealth_peak'][i] = a['energy'][i]
+        self.eco.stock[cell] = self.eco.stock[cell].astype(np.float64) - birth[:self.cfg.n_elements]
+        self.rng.bit_generator.state, self.body_rng.bit_generator.state = rng.bit_generator.state, brng.bit_generator.state
+        self._energy_boundary += float(a['energy'][i])
+        self.body_step_work[i], self.body_move_work[i] = 0, .1 * self.cfg.base_metab
+        self._body_refresh(np.array([i]))
+        self.player = i
+        self._event('player_join', i)
         return i
 
     def set_player_action(self, action_dict):
@@ -2129,6 +2728,9 @@ class Sim:
         """
         if not action.get('seek_food') or action.get('act') != A_HARVEST:
             return action
+        if 'body' in self.a:
+            from .decide_energy import choose_body
+            return choose_body(self, np.array([i]))[int(i)]
         view = self.player_view()
         x, y = view['x'], view['y']
         if getattr(self, '_player_seek_id', None) != view['id']:
@@ -2221,6 +2823,9 @@ class Sim:
         slots = []
         for s in np.flatnonzero(a["m_kind"][i] != K_EMPTY):
             kind, subject = int(a["m_kind"][i, s]), int(a["m_subj"][i, s])
+            resource = None
+            if 'body' in a and kind == K_PLACE:
+                subject, resource = divmod(subject, self.cfg.n_elements + 2)
             if kind == K_PLACE and subject not in visible:
                 continue
             age = max(0, self.tick - int(a["m_stamp"][i, s]))
@@ -2228,7 +2833,9 @@ class Sim:
                               if kind == K_PLACE else "subject %d" % subject), value=a["m_val"][i, s].tolist(),
                               conf_eff=float(a["m_conf"][i, s]) * float(np.exp(-0.002 * age)),
                               age_ticks=age, src=int(a["m_src"][i, s]), hops=int(a["m_hops"][i, s]),
-                              subject_id=int(subject)))
+                                subject_id=int(subject)))
+            if resource is not None:
+                slots[-1]['resource'] = resource
         local = []
         for cell in sorted(visible):
             cy, cx = divmod(cell, self.cfg.width)
@@ -2238,12 +2845,17 @@ class Sim:
                               zip(self.eco.waste_cid[cell], self.eco.waste_qty[cell]) if c >= 0 and q > 0},
                               agents=[dict(id=int(a["id"][j]), strength=round(genetics.trait(a["genome"][j], G_STRENGTH), 1))
                                       for j in seen if j != i]))
-        return dict(tick=self.tick, id=int(a["id"][i]), alive=bool(a["alive"][i]), x=x, y=y,
+        result = dict(tick=self.tick, id=int(a["id"][i]), alive=bool(a["alive"][i]), x=x, y=y,
                     energy=float(a["energy"][i]), health=float(a["health"][i]), age=int(a["age_ticks"][i]),
                     inv=inv.contents(a, i), traits={name: genetics.trait(a["genome"][i], g) for g, name in enumerate(GENE_NAMES)},
                     knowledge=slots, cells=local, messages=[m.copy() for m in self.messages[-20:]],
                     symbols=(list(self.chem.element_symbols)
-                             if getattr(self.chem, "element_symbols", None) is not None else None))
+                               if getattr(self.chem, "element_symbols", None) is not None else None))
+        if 'body' in a:
+            result.update(body=a['body'][i].tolist(), body_birth=a['body_birth'][i].tolist(),
+                          phi=float(self.body_phi[i]), limiting_element=int(self.body_limiting[i]),
+                          effective_health=min(float(a['health'][i]), float(self.body_phi[i])))
+        return result
 
     def save(self, path):
         """Trusted local checkpoints only: state includes a Python pickle."""
@@ -2259,7 +2871,12 @@ class Sim:
         with np.load(path, allow_pickle=False) as saved:
             obj = cls.__new__(cls)
             obj.__dict__.update(pickle.loads(saved["state"].tobytes()))
-            obj.a = {key: saved["a_" + key].copy() for key in AGENT_FIELDS}
+            fields = dict(AGENT_FIELDS)
+            if getattr(obj.cfg, 'body_model', 'off') != 'off':
+                if getattr(obj, 'body_profile', None) != ('chnops_v1', 1):
+                    raise ValueError('unknown body checkpoint profile')
+                fields.update(BODY_FIELDS)
+            obj.a = {key: saved["a_" + key].copy() for key in fields}
         obj.market = Market(obj.chem, knowledge, obj.rng, obj.cfg.width)
         obj.market.__dict__.update(obj.__dict__.pop("_market_state"))
         obj._properties = _Properties(obj.chem)

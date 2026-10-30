@@ -70,7 +70,18 @@ class WorldConfig:
     chem_canonical: str = "legacy"  # "legacy" or "fast" (thermobox/canon_fast.py)
     chem_elements: str = "random"   # "random" (default) or "real" (thermobox/data/real_elements.json)
     decider: str = "legacy"  # "legacy" (sim._choose) or "energy" (decide_energy.choose)
+    body_model: str = "off"  # opt-in conserved elemental bodies; legacy state stays unchanged
     dtype = np.float32
+
+    def __getstate__(self):
+        # Explicitly omit default-off metadata from legacy checkpoint projection.
+        state = self.__dict__.copy()
+        if state.get('body_model', 'off') == 'off':
+            state.pop('body_model', None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
 
 
 # ---------------- agent arrays (the only agent state) ----------------
@@ -108,7 +119,22 @@ AGENT_FIELDS = {
 }
 
 
-def alloc_agents(n: int) -> dict[str, np.ndarray]:
+BODY_FIELDS = {
+    "body": (np.float64, (MAX_ELEMENTS,)),
+    "body_gene": (np.uint8, ()),
+    "body_birth": (np.float64, (MAX_ELEMENTS,)),
+    "body_m_cid": (np.int32, (MEM_SLOTS,)),
+    "body_m_atoms": (np.float32, (MEM_SLOTS, MAX_ELEMENTS)),
+    "body_m_net": (np.float32, (MEM_SLOTS,)),
+    "body_m_work": (np.float32, (MEM_SLOTS,)),
+    "body_m_conf": (np.float32, (MEM_SLOTS,)),
+    "body_m_stamp": (np.int32, (MEM_SLOTS,)),
+}
+
+
+def alloc_agents(n: int, *, body_model="off") -> dict[str, np.ndarray]:
+    if body_model not in ("off", "chnops_v1"):
+        raise ValueError("unknown body_model")
     a = {}
     for k, (dt, shp) in AGENT_FIELDS.items():
         a[k] = np.zeros((n,) + shp, dtype=dt)
@@ -117,6 +143,10 @@ def alloc_agents(n: int) -> dict[str, np.ndarray]:
     a["attacked_by"][:] = -1
     a["parent"][:] = -1
     a["m_src"][:] = -1
+    if body_model != "off":
+        for k, (dt, shp) in BODY_FIELDS.items():
+            a[k] = np.zeros((n,) + shp, dtype=dt)
+        a["body_m_cid"][:] = -1
     return a
 
 

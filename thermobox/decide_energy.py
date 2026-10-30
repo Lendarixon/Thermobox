@@ -187,7 +187,7 @@ def belief_unit_yield(a, i, cid, feat, tick):
     return max(pred, prior), 0.0
 
 
-def _sense_trade_partners(a, i):
+def _sense_trade_partners(a, i, *, members=None):
     """SOLE cross-agent inventory reader for energy-mode trade valuation.
 
     Returns {j: {cid: qty}} for alive same-cell agents j != i, read from
@@ -198,8 +198,10 @@ def _sense_trade_partners(a, i):
     out = {}
     me = int(i)
     xi, yi = int(a["x"][me]), int(a["y"][me])
-    here = a["alive"] & (a["x"] == xi) & (a["y"] == yi)
-    for j in np.flatnonzero(here).tolist():
+    if members is None:
+        here = a["alive"] & (a["x"] == xi) & (a["y"] == yi)
+        members = np.flatnonzero(here)
+    for j in members:
         j = int(j)
         if j == me:
             continue
@@ -372,6 +374,8 @@ def score_pool_row(sim, pool, i, gamma, eff, room, prior, kinds_r,
 
 def choose(sim, idx):
     """Drop-in replacement for Sim._choose with identical return structure."""
+    if 'body' in sim.a:
+        return choose_body(sim, idx)
     a, cfg = sim.a, sim.cfg
     idx = np.asarray(idx, dtype=np.intp).reshape(-1)
     n = len(idx)
@@ -691,3 +695,262 @@ def _belief_features(sim, ids_batch):
     uniq = np.unique(safe)
     table = np.array([sim.chem._features[int(c)] for c in uniq])
     return table[np.searchsorted(uniq, safe)]
+
+
+class BodySnapshot:
+    """Frozen own beliefs/physiology. Evaluation reads no world or chemistry.
+
+    Environmental input columns contain only remembered current-cell elements,
+    required by the finite-stock formation prerequisite. A recipe's categorical
+    structure is consulted only when this organism remembers that recipe id.
+    """
+    def __init__(self, a, i, cfg, tick, recipes, mass, k_syn, step_work, move_work, period):
+        from .body import body_status, replacement_prices
+        self.i, self.E = int(i), int(cfg.n_elements)
+        self.gamma = float(genetics.trait(a['genome'][i], G_TIMEPREF))
+        self.mass, self.k_syn = mass.copy(), float(k_syn)
+        self.deficit, self.phi, self.limiting = body_status(a['body'][i], a['body_birth'][i])
+        self.energy = float(a['energy'][i])
+        self.demand = float(step_work) if step_work > 0 else (
+            cfg.base_metab * (0.7 + 0.6 * float(a['genome'][i, 10]) / 255)
+            + float(genetics.gene_cost(a['genome'][i:i+1])[0]))
+        self.period, self.move_work = int(period), float(move_work)
+        self.room = max(0., genetics.trait(a['genome'][i], G_CARRY) - float(a['inv_qty'][i].sum()))
+        self.cell = int(a['y'][i]) * cfg.width + int(a['x'][i])
+        self.x, self.y, self.width = int(a['x'][i]), int(a['y'][i]), cfg.width
+        self.birth = a['body_birth'][i].copy()
+        self.places = []
+        for s in np.flatnonzero(a['m_kind'][i] == K_PLACE):
+            subject = int(a['m_subj'][i, s])
+            cell, resource = divmod(subject, self.E + 2)
+            conf = float(a['m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['m_stamp'][i, s])))
+            if not 0 <= cell < cfg.width * cfg.height:
+                continue
+            cid, q = int(a['m_val'][i, s, 0]), max(0., float(a['m_val'][i, s, 1]))
+            distance = abs(cell % cfg.width - self.x) + abs(cell // cfg.width - self.y)
+            self.places.append((cell, resource, cid, q * conf, conf, distance))
+        self.routes = []
+        for s in np.flatnonzero(a['body_m_cid'][i] >= 0):
+            cid = int(a['body_m_cid'][i, s])
+            conf = float(a['body_m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['body_m_stamp'][i, s])))
+            if cid < self.E:
+                atoms = np.zeros(len(mass)); atoms[cid] = 1
+                self.routes.append(dict(key=(0, cid), cid=cid, n=1., atoms=atoms,
+                                        net=0., work=0., co=np.zeros(self.E), conf=1., action=dict(route='nutrient')))
+            elif conf > 0:
+                self.routes.append(dict(key=(1, cid), cid=cid, n=1., atoms=a['body_m_atoms'][i, s].astype(np.float64),
+                                        net=float(a['body_m_net'][i, s]) * conf,
+                                        work=float(a['body_m_work'][i, s]), co=np.zeros(self.E), conf=conf,
+                                        action=dict(route='nutrient')))
+        for s in np.flatnonzero(a['m_kind'][i] == K_RECIPE):
+            raw = float(a['m_val'][i, s, 0])
+            if not np.isfinite(raw) or not raw.is_integer() or not 0 <= raw < len(recipes):
+                continue
+            rid = int(raw); r = recipes[rid]
+            conf = float(a['m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['m_stamp'][i, s])))
+            if conf > 0:
+                self.routes.append(dict(key=(2, rid), cid=int(r['cid']), n=float(r['n']), atoms=r['atoms'].copy(),
+                                        co=r['co'][:self.E].copy(), net=float(a['m_val'][i, s, 1]) * conf,
+                                        work=max(0., float(a['m_val'][i, s, 2])), conf=conf,
+                                        action=dict(body_recipe=rid)))
+        self.routes.sort(key=lambda r: r['key'])
+        # All procurement estimates are remembered/sensed, never cap/stock truth.
+        expense, supply = [], []
+        for cell, resource, cid, amount, conf, distance in self.places:
+            for route in self.routes:
+                if route['cid'] != cid or amount <= 0:
+                    continue
+                q = min(amount / route['n'], _MEAL_Q / route['n'])
+                useful = (route['atoms'] > 0) & (self.deficit > 0)
+                if useful.any():
+                    q = min(q, float(np.max(self.deficit[useful] / route['atoms'][useful])))
+                if (route['co'] > 0).any():
+                    remembered = np.zeros(self.E)
+                    for pc, pr, _, pq, _, _ in self.places:
+                        if pc == cell and pr >= 2:
+                            remembered[pr-2] = pq
+                    pos = route['co'] > 0
+                    q = min(q, float(np.min(remembered[pos] / route['co'][pos])))
+                if q <= 0:
+                    continue
+                atoms = np.minimum(self.deficit, q * route['atoms']) * route['conf']
+                assembly = self.k_syn * float(atoms @ self.mass)
+                cost = (distance * self.move_work + self.demand * self.period * (distance + 2)
+                        + assembly - q * route['net'])
+                expense.append(max(0., cost)); supply.append(atoms)
+        atoms = np.array(supply).reshape((-1, len(mass)))
+        self.prices, self.known = replacement_prices(np.array(expense), atoms)
+        self.environment = np.zeros(self.E)
+        for cell, resource, cid, amount, conf, distance in self.places:
+            if cell == self.cell and resource >= 2:
+                self.environment[resource-2] = amount
+        self.cids = sorted({r['cid'] for r in self.routes})
+        self.columns = {cid: k for k, cid in enumerate(self.cids)}
+        k, g = len(self.routes), len(self.cids)
+        self.consumes = np.zeros((k, g + self.E))
+        for j, r in enumerate(self.routes):
+            self.consumes[j, self.columns[r['cid']]] = r['n']
+            self.consumes[j, g:] = r['co']
+        self.delivered = np.array([r['atoms'] for r in self.routes]).reshape((k, len(mass)))
+        self.net = np.array([r['net'] for r in self.routes])
+        self.upfront = np.array([r['work'] for r in self.routes])
+        self.cache = {}
+
+    def value(self, cargo, *, energy=None, deficit=None, environment=None):
+        from .body import processing_value
+        stock = np.r_[[cargo.get(c, 0.) for c in self.cids], self.environment if environment is None else environment]
+        cached = energy is None and deficit is None and environment is None
+        if cached:
+            key = tuple(stock)
+            if key in self.cache:
+                return self.cache[key]
+        value = processing_value(stock, self.consumes, self.delivered, self.net, self.upfront,
+                                 self.deficit if deficit is None else deficit, self.prices,
+                                 self.energy if energy is None else energy, self.mass, self.k_syn, self.gamma)
+        if cached:
+            self.cache[key] = value
+        return value
+
+    def environment_at(self, cell):
+        elements = np.zeros(self.E)
+        for pc, resource, _, q, _, _ in self.places:
+            if pc == cell and resource >= 2:
+                elements[resource-2] = q
+        return elements
+
+    def exchange(self, cargo, give, q, get, r, before=None):
+        from .body import exchange_surplus
+        if cargo.get(give, 0.) < q or q < 0 or r < 0:
+            return -np.inf
+        after = dict(cargo)
+        after[give] = max(0., after.get(give, 0.) - q)
+        after[get] = after.get(get, 0.) + r
+        return exchange_surplus(self.value(cargo) if before is None else before, self.value(after))
+
+
+def body_snapshot(sim, i):
+    return BodySnapshot(sim.a, int(i), sim.cfg, sim.tick, getattr(sim, 'body_recipes', []),
+                        sim.body_mass, sim.body_k_syn, sim.body_step_work[i], sim.body_move_work[i], sim.decide_period)
+
+
+def plan_trade_body(snapshot, own, cellmates, ids):
+    """Rank by own finite surplus only; partner cargo is the sole shared sense."""
+    before, best = snapshot.value(own), None
+    useful = {r['cid'] for r in snapshot.routes if r['net'] > 0 or
+              np.any((r['atoms'] > 0) & (snapshot.deficit > 0) & (snapshot.prices > 0))}
+    for j, hold in sorted(cellmates.items()):
+        for g, qh in sorted(own.items()):
+            for h, sh in sorted(hold.items()):
+                if h == g or h not in useful:
+                    continue
+                for fq in _TRADE_FRACS:
+                    q = fq * min(qh, _MEAL_Q)
+                    for fr in _TRADE_FRACS:
+                        r = fr * min(sh, _MEAL_Q)
+                        if r - q > snapshot.room:
+                            continue
+                        surplus = snapshot.exchange(own, g, q, h, r, before)
+                        if surplus > 0 and (best is None or surplus > best[0]):
+                            best = surplus, 1., dict(give_cid=g, give_qty=q, want_cid=h,
+                                                    want_qty=r, target_id=int(ids[j]))
+    return best
+
+
+def choose_body(sim, idx):
+    """Same finite portfolio comparison for meals, acquisition and barter."""
+    from . import inventory as inv
+    from .body import outcome_value, extent_limit
+    started, actions = time.perf_counter(), {}
+    alive = np.flatnonzero(sim.a['alive'])
+    cells = sim.a['y'][alive].astype(int) * sim.cfg.width + sim.a['x'][alive]
+    order = np.argsort(cells, kind='stable')
+    sorted_cells = cells[order]
+    bounds = np.r_[0, np.flatnonzero(np.diff(sorted_cells)) + 1, len(alive)]
+    groups = {int(sorted_cells[left]): alive[order[left:right]] for left, right in zip(bounds[:-1],bounds[1:]) if left < right}
+    for ii in idx:
+        i, a = int(ii), sim.a
+        snap = body_snapshot(sim, i)
+        cargo = inv.contents(a, i)
+        before = snap.value(cargo)
+        candidates = [(0., _SIGMA0 * sim.cfg.base_metab, dict(act=A_IDLE))]
+        # Known consume routes: immediate joint outcome + remaining portfolio,
+        # against exactly the same delayed no-action portfolio.
+        for route in snap.routes:
+            have = cargo.get(route['cid'], 0.)
+            if have <= 0:
+                continue
+            q = min(have, _MEAL_Q) / route['n']
+            if (route['co'] > 0).any():
+                pos = route['co'] > 0
+                q = min(q, float(np.min(snap.environment[pos] / route['co'][pos])))
+            positive = (route['atoms'] > 0) & (snap.deficit > 0)
+            if positive.any():
+                q = min(q, float(np.min(snap.deficit[positive] / route['atoms'][positive])))
+            kept = np.minimum(snap.deficit, q * route['atoms'])
+            work = q * route['work'] + snap.k_syn * float(kept @ snap.mass)
+            if work > snap.energy and work > 0:
+                q *= snap.energy / work
+                kept = np.minimum(snap.deficit, q * route['atoms'])
+            if q <= 0:
+                continue
+            net = q * route['net'] - snap.k_syn * float(kept @ snap.mass)
+            left = dict(cargo); left[route['cid']] -= q * route['n']
+            immediate = outcome_value(net, kept, snap.deficit, snap.prices, snap.gamma, 0)
+            mu = immediate + snap.gamma * (snap.value(left, energy=max(0., snap.energy + net),
+                                                      deficit=np.maximum(0, snap.deficit - kept),
+                                                      environment=np.maximum(0, snap.environment-q*route['co'])) - before)
+            candidates.append((mu, _SIGMA0 * sim.cfg.base_metab * (1-route['conf']),
+                               dict(act=A_CONSUME, cid=route['cid'], qty=q*route['n'], **route['action'])))
+        # Unknown compounds get uncertainty, not an invented nutritional yield.
+        known = {r['cid'] for r in snap.routes}
+        for cid, q in sorted(cargo.items()):
+            if cid not in known:
+                candidates.append((0., _SIGMA0 * sim.cfg.base_metab,
+                                   dict(act=A_CONSUME, cid=cid, qty=min(q, _MEAL_Q))))
+        for cell, resource, cid, amount, conf, distance in snap.places:
+            q = min(amount, snap.room, _MEAL_Q)
+            if q <= 0:
+                continue
+            obtained = dict(cargo); obtained[cid] = obtained.get(cid, 0.) + q * snap.phi
+            environment = snap.environment_at(cell)
+            gain = snap.value(obtained,environment=environment) - snap.value(cargo,environment=environment)
+            if distance == 0:
+                target = ('bio', resource) if resource < 2 else ('elem', resource-2)
+                candidates.append((snap.gamma * gain, _SIGMA0*sim.cfg.base_metab*(1-conf),
+                                   dict(act=A_HARVEST, target=target, qty=q)))
+            else:
+                dx, dy = int(np.sign(cell % snap.width - snap.x)), int(np.sign(cell // snap.width - snap.y))
+                if dx and dy:
+                    dy = 0
+                mu = snap.gamma ** (distance + 1) * gain - distance * snap.move_work
+                candidates.append((mu, _SIGMA0*sim.cfg.base_metab*(1-conf), dict(act=A_MOVE, dir=(dx, dy))))
+        sensed = getattr(sim, 'body_seen_waste', {}).get(i, (0, []))
+        if sensed[0] == sim.tick:
+            for cid, amount in sensed[1]:
+                q = min(amount, snap.room, _MEAL_Q)
+                if q > 0:
+                    obtained = dict(cargo); obtained[cid] = obtained.get(cid, 0.) + q * snap.phi
+                    candidates.append((snap.gamma * (snap.value(obtained) - before), _SIGMA0*sim.cfg.base_metab,
+                                       dict(act=A_HARVEST, target=('waste', cid), qty=q)))
+        mates = _sense_trade_partners(a, i, members=groups.get(snap.cell, [])) if cargo else {}
+        if mates:
+            sim.body_encounters += len(mates)
+            plan = plan_trade_body(snap, cargo, mates, a['id'])
+            if plan is not None:
+                candidates.append((plan[0], 0., dict(act=A_OFFER, **plan[2])))
+            else:
+                sim.body_rejections['no_positive_own_offer'] = sim.body_rejections.get('no_positive_own_offer', 0) + 1
+        elif cargo:
+            sim.body_rejections['no_sensed_partner_cargo'] = sim.body_rejections.get('no_sensed_partner_cargo', 0) + 1
+        # Existing uncertainty-driven exploration remains possible with no
+        # known destination; locomotion work is witnessed, never terrain truth.
+        direction = ((1,0),(-1,0),(0,1),(0,-1))[int(sim.rng.integers(4))]
+        candidates.append((-snap.move_work, _SIGMA0*sim.cfg.base_metab, dict(act=A_MOVE, dir=direction)))
+        means = np.array([c[0] for c in candidates]); sigma = np.array([c[1] for c in candidates])
+        winner = int(np.argmax(sim.rng.normal(means, sigma)))
+        actions[i] = candidates[winner][2]
+    seconds = time.perf_counter() - started
+    sim.decisions_total += len(idx); sim.decision_seconds += seconds
+    if len(idx):
+        sim.body_decision_times.append(seconds / len(idx))
+    return actions

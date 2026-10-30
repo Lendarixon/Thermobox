@@ -170,6 +170,72 @@ def lifespan_ticks(genome_row, cfg):
     return float(cfg.ticks_per_day * 50 * trait(genome_row, G_LONGEV))
 
 
+def reproduce_body(a, i, j, child, rng, tick, cfg, profiles, mass, work_for):
+    """Preview inheritance on a cloned RNG, then commit an atom/energy split.
+
+    Uses the legacy bit mutation, neighboring-cell birth and memory inheritance
+    rules. No endowment, sat inheritance, fecundity gate or birth heat applies.
+    work_for(genome, x, y, energy) quotes the next mandatory metabolic demand.
+    """
+    import copy
+    from .body import birth_composition, split_body
+    if (not a['alive'][i] or a['health'][i] <= 0 or a['alive'][child] or child == i
+            or a['energy'][child] != 0 or np.any(a['inv_qty'][child] != 0)
+            or (a['body'][i] < 2 * a['body_birth'][i]).any()):
+        return False
+    preview = copy.deepcopy(rng)
+    genome = (mutate(a['genome'][i], preview, ASEXUAL_MUTATION_RATE) if j is None
+              else mutate(crossover(a['genome'][i], a['genome'][j], preview), preview))
+    locus = int(a['body_gene'][i])
+    if j is not None:
+        mask = int(preview.integers(256))
+        locus = (locus & mask) | (int(a['body_gene'][j]) & (255 ^ mask))
+    flips = preview.random(GENE_BITS) < (ASEXUAL_MUTATION_RATE if j is None else MUTATION_RATE)
+    locus ^= int(np.packbits(flips, bitorder='little')[0])
+    birth = birth_composition(locus, profiles)
+    slots = np.flatnonzero((a['m_kind'][i] != K_EMPTY) & (a['m_conf'][i] > 0))
+    expected = KNOWLEDGE_FRACTION * len(slots)
+    count = int(np.floor(expected)) + int(preview.random() < expected % 1)
+    inherited = preview.choice(slots, size=count, replace=False)
+    records = np.flatnonzero(a['body_m_cid'][i] >= 0)
+    expected = KNOWLEDGE_FRACTION * len(records)
+    count = int(np.floor(expected)) + int(preview.random() < expected % 1)
+    body_inherited = preview.choice(records, size=count, replace=False)
+    px, py = int(a['x'][i]), int(a['y'][i])
+    neighbors = [(x, y) for x, y in ((px, py), (px-1, py), (px+1, py), (px, py-1), (px, py+1))
+                 if 0 <= x < cfg.width and 0 <= y < cfg.height]
+    x, y = neighbors[int(preview.integers(len(neighbors)))]
+    half_energy = float(a['energy'][i]) / 2
+    work = (work_for(a['genome'][i], px, py, half_energy), work_for(genome, x, y, half_energy))
+    split = split_body(a['body'][i], a['body_birth'][i], birth, float(a['energy'][i]), work, mass)
+    if split is None:
+        return False
+    new_id = int(a['id'].max()) + 1
+    for key in (*AGENT_FIELDS, *BODY_FIELDS):
+        a[key][child] = 0
+    for key in ('inv_cid', 'parent', 'attacked_by', 'm_src', 'body_m_cid'):
+        a[key][child] = -1
+    a['alive'][child] = True
+    a['id'][child], a['parent'][child], a['born'][child] = new_id, a['id'][i], tick
+    a['x'][child], a['y'][child], a['health'][child] = x, y, 1
+    a['genome'][child], a['body_gene'][child], a['body_birth'][child] = genome, locus, birth
+    a['body'][i], a['body'][child], a['energy'][i], a['energy'][child] = split
+    a['wealth_peak'][child] = a['energy'][child]
+    for key in ('m_kind', 'm_subj', 'm_val', 'm_stamp'):
+        a[key][child, inherited] = a[key][i, inherited]
+    a['m_conf'][child, inherited] = a['m_conf'][i, inherited] * 0.6
+    a['m_hops'][child, inherited] = np.minimum(a['m_hops'][i, inherited].astype(np.int16) + 1, 127)
+    a['m_src'][child, inherited] = a['id'][i]
+    for key in BODY_FIELDS:
+        if key.startswith('body_m_'):
+            a[key][child, body_inherited] = a[key][i, body_inherited]
+    a['body_m_conf'][child, body_inherited] *= 0.6
+    for key in ('l2_w', 'l2_b'):
+        a[key][child] = 0.5 * a[key][i] if j is None else 0.25 * (a[key][i] + a[key][j])
+    rng.bit_generator.state = preview.bit_generator.state
+    return True
+
+
 def age_hazard(genome_row, age_ticks, cfg):
     """Soft senescence probability per tick, to be sampled by the caller.
 

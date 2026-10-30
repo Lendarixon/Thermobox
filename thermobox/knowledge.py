@@ -449,6 +449,38 @@ class Repo:
         return len(expired)
 
 
+def exchange_body(a, i, j, tick, trust):
+    """Copy aligned, observed nutrient-route records within the existing limit.
+
+    The body adapter uses the same lazy decay, trust discount and three-fact
+    attention bound as ordinary telling. No structural or yield truth query.
+    Original timestamps survive transmission, so gossip cannot renew evidence.
+    """
+    weights = a['body_m_conf'][i] * np.exp(-DEFAULT_DECAY * np.maximum(0, tick-a['body_m_stamp'][i]))
+    slots = np.flatnonzero((a['body_m_cid'][i] >= 0) & (weights > 0))
+    order = sorted(slots, key=lambda s: (-weights[s], int(s)))
+    count = 0
+    for s in order:
+        cid = int(a['body_m_cid'][i,s])
+        match = np.flatnonzero(a['body_m_cid'][j] == cid)
+        received = weights[s] * trust * .9
+        if match.size:
+            dest = int(match[0])
+            prior = float(a['body_m_conf'][j,dest]) * np.exp(-DEFAULT_DECAY * max(0,tick-int(a['body_m_stamp'][j,dest])))
+            if received <= prior:
+                continue
+        else:
+            empty = np.flatnonzero(a['body_m_cid'][j] < 0)
+            dest = int(empty[0]) if empty.size else int(np.argmin(a['body_m_stamp'][j]))
+        for key in ('body_m_cid','body_m_atoms','body_m_net','body_m_work','body_m_stamp'):
+            a[key][j,dest] = a[key][i,s]
+        a['body_m_conf'][j,dest] = a['body_m_conf'][i,s] * trust * .9
+        count += 1
+        if count == 3:
+            break
+    return count
+
+
 def belief_accuracy(a, idx_array, chem, tick):
     """Mean clipped relative accuracy, using max(1, abs(truth)) as scale.
 
