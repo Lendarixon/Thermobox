@@ -190,8 +190,8 @@ class Window:
                  'Age %d ticks | generation %d' % (v.get('age', 0), g.generation),
                  '', 'GENES AS TRAITS']
         traits = list(v.get('traits', {}).items())
-        for i in range(0, len(traits), 2):
-            lines.append('  '.join('%s %.2g' % (k, value) for k, value in traits[i:i + 2]))
+        for i in range(0, len(traits), 3):
+            lines.append('  '.join('%s %.2g' % (k, value) for k, value in traits[i:i + 3]))
         lines += ['', 'INVENTORY']
         lines += ['%s: %.2f' % (g.label(c), q) for c, q in v.get('inv', {}).items()]
         if not v.get('inv'):
@@ -238,7 +238,7 @@ class Window:
 
         for n, line in enumerate(lines):
             y_pos = 94 + n * 16
-            if y_pos >= 368:
+            if y_pos >= 312:  # the autopilot/rules block below starts at y=322
                 break
             self.text(line, 662, y_pos, FG, self.small, 250)
         self.text('AUTOPILOT [P]: %s' % ('ON' if g.autopilot else 'OFF'), 662, 322, ACCENT, self.small)
