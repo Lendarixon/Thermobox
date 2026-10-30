@@ -1320,14 +1320,38 @@ class Sim:
                                       tuple(sorted(t[2].produces.items()))))
         _, dH_unit, rxn, n = downhill[0]
         extent_mol = min(qty, have) / n
-        # paid activation from agent free energy
-        need = required_work(dH_unit, float(rxn.barrier)) * extent_mol
+        # Paid activation from agent free energy. Activation is per elementary event: the agent
+        # must fund the first one; each later event is funded by the energy the previous events
+        # released (sequential processing within the tick). If one event's assimilated release
+        # does not cover the next event's activation, the extent is what free energy alone pays.
+        unit_work = required_work(dH_unit, float(rxn.barrier))
         free = float(self.a["energy"][i])
-        if free < need - 1e-9:
+        if free < unit_work - 1e-9:
             return
+        efficiency = min(0.95, 0.8 * self._trait("assim", genetics.trait(self.a["genome"][i], G_ASSIM), i))
+        # Chem.react, exothermic branch: the paid barrier leaves as heat, 0.7*(-dH) is released per event.
+        if unit_work > 0 and efficiency * 0.7 * (-dH_unit) < unit_work:
+            extent_mol = min(extent_mol, free / unit_work)
+        pool = self._pool_layer()
+        co_atoms = {}
+        if pool is None:
+            # No atmosphere layer: co-reactants are assembled from this cell's element stock
+            # (mass conserved); missing atoms limit the extent, none are created.
+            cell = self._cell(i)
+            for c, q in rxn.consumes.items():
+                if int(c) == cid:
+                    continue
+                atoms = np.bincount(self.chem.graph(int(c))[0], minlength=self.cfg.n_elements).astype(np.float64) * float(q)
+                co_atoms[int(c)] = atoms
+                need_e = atoms > 0
+                if need_e.any():
+                    extent_mol = min(extent_mol, float(np.min(self.eco.stock[cell][need_e] / atoms[need_e])))
+            if extent_mol <= 1e-12:
+                return
+        need = unit_work * extent_mol
         before = free
-        self.a["energy"][i] = np.float32(max(0.0, free - need))
-        paid_actual = before - float(self.a["energy"][i])
+        # May dip below zero only inside this transaction: the release added below repays it.
+        self.a["energy"][i] = np.float32(free - need)
         # remove reactants (carried cid; ox from atmosphere)
         removed = inv.remove(self.a, i, cid, n * extent_mol)
         if removed <= 0:
@@ -1353,7 +1377,11 @@ class Sim:
         self.a["energy"][i] = np.float32(float(self.a["energy"][i]) + gain)
         rest = (released - gain) + heat
         # consumed co-reactants from the atmosphere (ox): debit pool balances
-        pool = self._pool_layer()
+        for c, atoms in co_atoms.items():
+            # Element stock is the H=0 reference: assembling the co-reactant from it released
+            # -H(c) beyond what react() accounted for; it leaves as heat.
+            self.eco.stock[self._cell(i)] -= (atoms * extent).astype(self.eco.stock.dtype)
+            self.energy_heat += -float(self.chem.formation_energy(int(c))) * float(rxn.consumes[c]) * extent
         for c, q in rxn.consumes.items():
             if int(c) == cid:
                 continue
