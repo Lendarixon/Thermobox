@@ -25,3 +25,21 @@ Reading (honest):
   (likely differences in private beliefs about food/energy from history and memory).
 - Population: CHNOPS founders do not reproduce within 1500 ticks (bodies must double) and die of the aging hazard
   scaled to "50 days" — inconsistent for human-scale organisms (fixed after this run: lifespan from cited human data).
+
+## Mechanism counter: trades that reduce BOTH partners' body deficits (`body_deficit_reducing_trades`)
+
+| run | ablation | ticks | trades | deficit-reducing for both | share |
+|---|---|---|---|---|---|
+| before energy cap, seeds 1-3 | none | 1500 | 295 / 352 / 265 | 144 / 172 / 114 | 49% / 49% / 43% |
+| before energy cap, seeds 1-3 | uniform | 1500 | 238 / 407 / 253 | 135 / 194 / 129 | 57% / 48% / 51% |
+| before energy cap, seeds 1-3 | single | 1500 | 1428 / 1046 / 1028 | 0 / 0 / 0 | 0% |
+| after energy cap (93a3ebf), seeds 1-2 | none | 600 | 606 / 815 | 83 / 121 | 14% / 15% |
+| after energy cap, seeds 1-2 | uniform | 600 | 484 / 672 | 60 / 95 | 12% / 14% |
+| after energy cap, seeds 1-2 | single | 600 | 911 / 1211 | 0 / 0 | 0% |
+
+Reading: exchanges that serve complementary ELEMENT needs of both sides exist in the multi-element world and are
+exactly zero in every single-element-body ablation run (5 of 5) -> that part of trade is a consequence of the
+CHNOPS body physics, not of a market rule. Spatial uniformity does not remove it (needs differ by body state, not
+only by place). Total trade counts are NOT comparable across ablations (populations differ: single-element bodies
+divide and multiply). After the energy cap, total trade rises ~5x (surplus energy is worthless, goods move) and the
+element-complementary share falls to ~15%; the remaining trades are not yet explained.
