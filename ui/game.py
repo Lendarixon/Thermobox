@@ -10,6 +10,7 @@ from thermobox.contracts import (A_MOVE, A_HARVEST, A_CONSUME, A_REACT,
     A_OFFER, A_SEIZE, A_EXPLORE, A_REST, A_STORE, A_ACCEPT, MEM_SLOTS)
 
 from .text import compound_label, knowledge_line
+from .goals import LifeTracker, life_summary, lineage_score, objectives
 
 
 ACTION_NAMES = {A_MOVE: 'move', A_HARVEST: 'harvest', A_CONSUME: 'consume',
@@ -71,6 +72,10 @@ class Game:
         self._seen_trades = set()
         self.view = {}
         self.refresh()
+        self.tracker = LifeTracker(generation=self.generation)
+        self.tracker.pid = self.view.get('id')
+        self.tracker.observe(dict(self.view), [], [], self.view.get('id'))
+        self.summary_overlay = None
         self.note('Starter rules active: eat / seek plants / rest. X edits; P autopilot; F1 help.')
 
     def welcome(self):
@@ -259,8 +264,20 @@ class Game:
             self.sim.step()
             self._pending_ticks -= 1
             count += 1
+            fresh = list(self.sim.events[self._seen_events:])
+            trades = list(getattr(self.sim, 'trades_window', []))
             self.refresh()
-            self._log_tick(prev)
+            ate = bool(self._log_tick(prev))
+            try:
+                closed = self.tracker.observe(dict(self.view), fresh, trades,
+                                              self.view.get('id'), ate=ate)
+            except (ValueError, TypeError, AttributeError):
+                closed = None
+            if closed is not None:
+                lines = self.summary_lines()
+                for line in lines:
+                    self.note(line)
+                self.summary_overlay = list(lines)
         return count
 
     def _fmt_qty(self, cid, qty):
@@ -271,7 +288,8 @@ class Game:
         pid = prev.get('id')
         if pid is None:
             self._seen_events = len(self.sim.events)
-            return
+            return False
+        ate = False
         acted = prev.get('pending') or {}
         if not acted and self.sim.player is not None:
             try:
@@ -294,6 +312,7 @@ class Game:
                 self.note('Ate %s (energy %.0f -> %.0f).' % (
                     self._fmt_qty(cid, max(0.0, old_inv.get(cid, 0) - new_inv.get(cid, 0))),
                     old_energy, new_energy))
+                ate = True
         elif acted.get('act') == A_HARVEST:
             gained = [(c, new_inv.get(c, 0) - old_inv.get(c, 0)) for c in new_inv]
             gained = [(c, q) for c, q in gained if q > 1e-9]
@@ -385,6 +404,31 @@ class Game:
                 self.note('Traded %s for %s with agent #%d.' % (
                     self._fmt_qty(trade.b_cid, trade.b_qty),
                     self._fmt_qty(trade.a_cid, trade.a_qty), trade.a_id))
+        return ate
+
+    def goal_lines(self):
+        try:
+            obs = objectives(dict(self.tracker.current))
+        except (ValueError, TypeError, AttributeError):
+            obs = []
+        return ['%s %s %s' % ('[x]' if done else '[ ]', name, progress)
+                for name, done, progress in obs]
+
+    def lineage_total(self):
+        try:
+            return lineage_score(self.tracker.past + [self.tracker.current])
+        except (ValueError, TypeError, AttributeError):
+            return 0
+
+    def summary_lines(self):
+        if getattr(self.tracker, 'past', None):
+            try:
+                base = list(life_summary(dict(self.tracker.past[-1])))
+            except (ValueError, TypeError, AttributeError):
+                base = []
+        else:
+            base = []
+        return base + ['Lineage score %d' % self.lineage_total()]
 
     def queue(self, action):
         if action is not None:
@@ -558,7 +602,8 @@ class Game:
             self.save_dir.mkdir(parents=True, exist_ok=True)
             self.sim.save(self.save_dir / 'quicksave.npz')
             state = dict(generation=self.generation, speed=self.speed,
-                         known_cells=list(self.known_cells.values()), paused=self.paused)
+                         known_cells=list(self.known_cells.values()), paused=self.paused,
+                         tracker=self.tracker.to_dict())
             (self.save_dir / 'quicksave.ui.json').write_text(json.dumps(state), encoding='ascii')
             self.note('Saved to saves/quicksave.npz.')
         except (OSError, ValueError) as exc:
@@ -586,12 +631,35 @@ class Game:
             self._seen_trades = set()
             self.menu = None
             self.input_prompt = None
+            self.summary_overlay = None
+            try:
+                self.tracker = LifeTracker.from_dict(state.get('tracker'))
+            except (ValueError, TypeError, AttributeError):
+                self.tracker = LifeTracker(generation=int(state.get('generation', 1)))
             self.refresh()
+            self.tracker.pid = self.view.get('id')
+            try:
+                self.tracker.current['generation'] = int(self.generation)
+            except (TypeError, ValueError):
+                pass
+            self._seen_events = len(self.sim.events)
+            primed = set()
+            for trade in list(getattr(self.sim, 'trades_window', [])):
+                try:
+                    primed.add((int(trade.tick), int(trade.a_id), int(trade.b_id),
+                                int(trade.a_cid), int(trade.b_cid),
+                                round(float(trade.a_qty), 6), round(float(trade.b_qty), 6)))
+                except (TypeError, ValueError, AttributeError):
+                    continue
+            self._seen_trades = primed
+            self.tracker._seen_trades |= set(primed)
             self.note('Loaded saves/quicksave.npz.')
         except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
             self.note('Load failed: %s' % exc)
 
     def key(self, key, text=''):
+        if self.summary_overlay is not None:
+            self.summary_overlay = None
         if key == 'f1':
             self.help_visible = not self.help_visible
             if self.help_visible:

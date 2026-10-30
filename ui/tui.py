@@ -80,6 +80,18 @@ def frame(game):
     lines.append('INVENTORY ' + (', '.join('%s:%.2f' % (game.label(c), q) for c, q in v.get('inv', {}).items()) or '(empty)'))
     lines.append('AUTOPILOT [P] %s | X: %d editable rules' %
                  ('ON' if game.autopilot else 'OFF', len(game.sim.player_rules)))
+    lines.append('GOALS')
+    try:
+        lines.extend(game.goal_lines())
+    except (ValueError, TypeError, AttributeError):
+        pass
+    try:
+        lines.append('Lineage score %d' % int(game.lineage_total()))
+    except (ValueError, TypeError, AttributeError):
+        pass
+    if getattr(game, 'summary_overlay', None):
+        lines.append('LIFE SUMMARY (press any key)')
+        lines.extend(list(game.summary_overlay))
     lines.append(game.hint())
     lines.append('KNOWLEDGE (confidence sorted; [ / ] scroll)')
     for line in game.memory_lines()[game.knowledge_scroll:game.knowledge_scroll + 8]:

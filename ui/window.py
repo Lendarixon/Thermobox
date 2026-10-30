@@ -185,7 +185,7 @@ class Window:
 
     def draw_status(self):
         g, v = self.game, self.game.view
-        self.panel((650, 58, 274, 476), 'YOUR AGENT #%s' % v.get('id', '?'))
+        self.panel((650, 58, 274, 330), 'YOUR AGENT #%s' % v.get('id', '?'))
         lines = ['Energy %.2f' % v.get('energy', 0), 'Health %.1f%%' % (100 * v.get('health', 0)),
                  'Age %d ticks | generation %d' % (v.get('age', 0), g.generation),
                  '', 'GENES AS TRAITS']
@@ -238,14 +238,25 @@ class Window:
 
         for n, line in enumerate(lines):
             y_pos = 94 + n * 16
-            if y_pos >= 466:
+            if y_pos >= 368:
                 break
             self.text(line, 662, y_pos, FG, self.small, 250)
-        self.text('AUTOPILOT [P]: %s' % ('ON' if g.autopilot else 'OFF'), 662, 478, ACCENT, self.small)
+        self.text('AUTOPILOT [P]: %s' % ('ON' if g.autopilot else 'OFF'), 662, 322, ACCENT, self.small)
         self.text('X: %d editable rules (first match wins)' % len(g.sim.player_rules),
-                  662, 494, FG, self.small, 250)
+                  662, 340, FG, self.small, 250)
         self.text('Manual turns override delegation' if len(g.sim.player_rules) else 'No rules: manual control / P autopilot',
-                  662, 510, MUTED, self.small, 250)
+                  662, 358, MUTED, self.small, 250)
+
+    def draw_goals(self):
+        g = self.game
+        self.panel((650, 394, 274, 140), 'GOALS')
+        for n, line in enumerate(g.goal_lines()[:5]):
+            self.text(line, 662, 425 + n * 16, FG, self.small, 250)
+        try:
+            total = int(g.lineage_total())
+        except (TypeError, ValueError):
+            total = 0
+        self.text('Lineage score %d' % total, 662, 505, ACCENT, self.small, 250)
 
     def draw_knowledge(self):
         g = self.game
@@ -299,6 +310,7 @@ class Window:
         pygame.draw.rect(self.screen, ACCENT, (225, 43, max(2, int(1030 * phase)), 3))
         self.draw_map()
         self.draw_status()
+        self.draw_goals()
         self.draw_knowledge()
         self.text(g.hint(), 24, 544, ACCENT, width=1230)
         self.panel((12, 570, 1256, 94), 'EVENT LOG')
@@ -309,9 +321,22 @@ class Window:
         self.text('Z rest | Shift+S store | X rules | P autopilot | Space start/pause | F1 help | M map | 1-5 speed | F5/F9 save/load | Esc quit',
                   18, 696, MUTED, self.small)
         self.draw_menu()
+        if g.summary_overlay:
+            self.draw_summary()
         if g.help_visible:
             self.draw_help()
         pygame.display.flip()
+
+    def draw_summary(self):
+        g = self.game
+        lines = list(g.summary_overlay or [])
+        rect = pygame.Rect(340, 230, 600, 90 + 26 * len(lines))
+        pygame.draw.rect(self.screen, (30, 47, 61), rect, border_radius=10)
+        pygame.draw.rect(self.screen, ACCENT, rect, 2, border_radius=10)
+        self.text('LIFE ENDED', rect.x + 24, rect.y + 14, ACCENT, self.title)
+        for n, line in enumerate(lines):
+            self.text(line, rect.x + 24, rect.y + 52 + n * 26, FG, width=rect.width - 48)
+        self.text('Press any key to continue', rect.x + 24, rect.bottom - 30, MUTED, self.small)
 
     def draw_help(self):
         rect = pygame.Rect(100, 112, 1080, 462)
