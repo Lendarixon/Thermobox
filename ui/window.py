@@ -170,18 +170,17 @@ class Window:
         px, py = int(ox + (v['x'] - x0 + .5) * size), int(oy + (v['y'] - y0 + .5) * size)
         pygame.draw.circle(self.screen, (255, 255, 255), (px, py), max(3, int(size * .48)), 2)
         if has_geo:
-            self.text('Position %d,%d | black: unknown | dim: memory' %
-                      (v['x'], v['y']), 24, 498, MUTED, self.small, 600)
             try:
                 summary = g.planet_summary()
             except (AttributeError, TypeError):
                 summary = ''
-            if summary:
-                self.text(summary, 24, 512, MUTED, self.small, 600)
+            # One line for position + planet; the legend gets the two lines left inside the panel.
+            self.text('Pos %d,%d | black: unknown | dim: memory%s' %
+                      (v['x'], v['y'], (' | ' + summary) if summary else ''), 24, 496, MUTED, self.small, 600)
             legend_items = [
                 (name, BIOME_COLORS[i]) for i, name in enumerate(ZONE_LEGEND)
             ] + [('river', (40, 90, 220))]
-            lx, ly = 24, 526
+            lx, ly = 24, 513
             for name, col in legend_items:
                 if lx + 11 + self.small.size(name)[0] + 7 > 626:
                     lx, ly = 24, ly + 15
