@@ -86,3 +86,31 @@
 | B3 / B3b formation diagnosis | muse, 2 runs | accepted with lead notes; lead found toxin cause | 0.024 + 0.038 USD |
 | B4a/b/c pure modules | Kiro qwen3-coder-next 0/2, then muse | accepted | Kiro 0; muse 0.007 + 0.006 USD |
 muse total ~0.16 USD. Kiro failed both pure-function tasks in 2 rounds each: do not route numeric code to it.
+
+## 2026-10-30 night run p8h (docs/PLAN_PLAYABLE_8H.md), lead Claude Opus 5.5, emode run_id thermobox-playable-8h-20261030
+| task | worker | result | cost |
+|---|---|---|---|
+| A3 decider speed 9.1->20.5 tps | lead | accepted (energy hash identical) | - |
+| real chemistry crash fix | lead | accepted (legacy hash) | - |
+| formation feeding (per-event activation, finite oxidant) | lead; Kiro sonnet-4.5 review (1 of 5 claims valid) | accepted | Kiro ~1.3 credits |
+| A1 world generator | muse | accepted | ~0.04 USD (month delta) |
+| A4 readable UI | muse + crowd Qwen3-4B (formula_name 3/8, knowledge_line 4/8 copies pass) | accepted | ~0.04 USD |
+| B1 body design | Codex gpt-6.1-sol high | docs/BODY_DESIGN.md | 151k tokens |
+| PERF formation ecology 10x | Codex | accepted, bit-identical | 104k tokens |
+| B1 body implementation | Codex (muse/deepseek attempts killed: wrote into main repo concurrently) | accepted (off by default), genesis needed U | 220k tokens; killed OpenCode runs not logged |
+| B2 goals | crowd (objectives 8/8; life_summary 0/8 -> split 12/16; lineage_score 16/16) + muse | accepted | ~0.04 USD |
+| consistency audit | Gemini 3.8 flash high | docs/CONSISTENCY_AUDIT_p8h.md | 171k in / 22k out |
+| W planet generator | muse | accepted (fitted factors listed) | ~0.05 USD |
+| W2 reservoirs, W3 fix | muse x2 | accepted after lead found per-element normalisation | ~0.08 USD |
+| P1 producers / derived food | muse | accepted | ~0.11 USD |
+| U one SI unit system | Codex | accepted | 258k tokens |
+| body_lines (UI) | crowd Qwen3-4B (0/16 from my spec bug round(2.5); fixed -> 16/16) | accepted | 0 |
+| planner numba | crowd Qwen3-4B 0/16, Qwen3.5-4B 0/32, then local Mellum (2 rounds, 110 s) | accepted (equivalence test) | 0 |
+| I integration | Codex (cut by 5h usage limit) + lead (founders, turnover physics fix) | accepted | 204k tokens |
+| PERF2 default world 1.9x | muse (timed out at 80 min, no report) | diff verified bit-identical, accepted | ~0.27 USD |
+| player docs | Gemini 3.8 flash medium + lead edits | accepted | 74k in / 13k out |
+| review of 95ecace | Kiro sonnet-4.5 | 1 valid edge case fixed | ~1.3 credits |
+| final review R | Codex | see reports/p8h_R_review.md | (running at 07:20) |
+Totals (approximate): muse ~0.66 USD by month delta (overlapping, cost_exact=false); Codex 6 calls ~1.1M tokens
+(5h window exhausted 05:33-07:18; week ~70% -> more after R); Gemini 2 calls ~245k in / 36k out (weekly 17% before);
+Kiro 2 reviews (~2.6 of 15.17 credits); xKiro 0; local GPU: 6 crowd batches + 2 Mellum tasks, 0 USD.
