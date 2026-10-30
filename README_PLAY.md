@@ -1,160 +1,72 @@
 # Playing Thermobox
 
-Run `venv\Scripts\python.exe play.py` from this folder. It opens a 1280x720
-pygame window. Default: 1,500 agents, 48x48 cells, seed 1. No network or installs
-are required. Options: `--seed 7 --agents 300 --width 32 --height 24`.
-
-If this machine's venv launcher reports a missing Python installation, use:
-
+Run from PowerShell:
 ```powershell
-$env:PYTHONPATH = 'C:\Users\ninja\Desktop\Thermobox\venv\Lib\site-packages'
-$env:NUMBA_CACHE_DIR = 'C:\Users\ninja\Desktop\Thermobox\.numba_cache'
-$env:NUMBA_NUM_THREADS = '6'
-$env:OMP_NUM_THREADS = '6'
-$env:OPENBLAS_NUM_THREADS = '1'
-& 'C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe' play.py
+venv\Scripts\python.exe play.py
 ```
+Default: generated planet, medium size (48x48 cells, 300 founders), seed 1.
 
-Play opens paused with a first-run help overlay. Press Space to start, or F1 to
-close/reopen help while staying paused. The line below the map suggests the next
-useful action. Default speed is one tick every half-second, with the tick counter
-and a progress strip showing time passage. Space pauses even inside a menu.
+### CLI Flags (`play.py`)
+- `--size small|medium|large`: world size (small 32x32 / 100 founders, medium 48x48 / 300, large 64x64 / 600).
+- `--seed N`: integer seed for deterministic planet generation (default: 1).
+- `--agents N`: override founding agent count (default: founders per size).
+- `--legacy`: restore the old fixed world (1500 agents on 48x48, legacy decider, random chemistry).
+- `--width W --height H`: custom grid dimensions (overrides size preset).
+- `--flags LIST`: enable experimental layers (`geography,modifiers,matter_effects,info_channels,sexes,discovery_metrics,pool,soil,planet,tribes`, or `all`). Default: stable baseline.
+- `--tui`: run in terminal without pygame.
+- `--headless-test N`: run N frames headlessly (for automated testing).
 
-Three starter rules are already active: below 80 energy (scaled by metabolism),
-eat carried biomass food; otherwise seek and harvest plants when hungry without
-food; rest below 90% health. Seeking walks toward a useful visible plant patch
-if this cell is depleted, and explores using personal visit history if no useful
-patch is visible. It does not read hidden resources. These rules also work in
-the headless Sim without the UI. X lets you edit, remove, or add rules. Manual
-commands override delegation for one decision turn.
+### The Default World
+- **Planet**: A generated planet based on stellar flux, axial tilt, albedo, greenhouse warming, and elevation. Continuous zone coordinates govern climate; zone names (e.g. tundra, savanna) merely label reference climates.
+- **Chemistry & Producers**: Solvent (liquid water) and life basis (carbon) are selected from chemical data. Producers run oxygenic synthesis, building plant food from CO2, water, and sunlight while releasing O2.
+- **Bodies & Units**: Human-scale CHNOPS organisms (~68.7 kg) on 1 km square cells; 1 tick = 1 hour. Agents burn food aerobically with O2 for metabolic work or dismantle molecules for body elements.
+- **Trade & Economy**: Local barter in the same cell. Agents value goods by private marginal utility: trade occurs when one holds what another lacks.
 
-P toggles AUTOPILOT, which uses the exact same decision function as NPCs instead
-of your rules. It can explore, trade and take risks too; it is not a survival
-guarantee. Its ON/OFF state is shown above the map and in your agent panel.
-Manual commands still go first. Turn it off with P to return to your rules.
+### Screen Panels
+- **Status Bar** (top): Paused/running, tick, speed, queued manual actions, autopilot status, and batch progress.
+- **MAP** (left): Local view (21x15) or full map (`M`). White ring = you, dot size = agent strength. Black fog is unknown; dim tiles are remembered; green shows plants, blue mineral stocks.
+- **Agent & BODY** (middle top): Health, energy, age, position, and CHNOPS element bars in birth units (2.0 = ready to divide). Inventory listed below.
+- **GOALS** (middle bottom): 5 lineage objectives and cumulative lineage score.
+- **KNOWLEDGE** (right): Observed facts and rumors sorted by lazy-decay confidence (`PgUp`/`PgDn` or mouse wheel).
+- **Hint & EVENT LOG** (bottom): Live contextual advice line and the 3 most recent event notices.
 
-To act manually, harvest plants with H, then use C to choose a carried compound and
-quantity to consume. Energy falls over time. Experimenting can discover recipes;
-R lists only recipes exposed in your memories. Trade and seizure resolve locally:
-another agent must be in your cell. Offers are barter, with no guaranteed buyer.
+### Key Controls
+Exact key bindings from the bottom status bar and input handler:
 
 | Key | Action |
 | --- | --- |
-| Arrows / WASD | Queue one move |
-| H / B | Harvest plants / choose biomass or element |
-| C | Choose inventory compound and quantity to consume |
-| R | Choose a known reaction |
-| T | Choose give compound, quantity, then a known wanted compound |
-| F | Target the nearest currently seen agent for seizure |
-| E / Z | Experiment / rest |
-| Shift+S | Store (lowercase s moves south) |
-| X | Open/close rules; Add or A starts a new rule |
-| P | Toggle NPC decision logic for your turns (AUTOPILOT) |
-| F1 | Open/close help; opening help pauses time |
-| M | Toggle readable local map / fitted whole-world map (window) |
-| Space | Pause/resume, including while a menu is open |
-| 1-5 / +/- | Speed: 1, 2, 4, 8, 16 ticks per simulation batch |
-| PgUp/PgDn / wheel | Scroll every exposed knowledge slot |
-| F5 / F9 | Save/load `saves/quicksave.npz` |
-| Esc / Q | Close menu / quit |
+| Arrows / WASD | Move one cell |
+| H / B | Harvest plants directly (`H`) / open harvest menu for biomass or element (`B`) |
+| C | Consume carried compound (select compound and quantity) |
+| R | React (choose a known chemical reaction) |
+| T | Trade (offer carried compound, quantity, and requested good) |
+| F | Seize cargo from the nearest agent in your cell |
+| E / Z | Experiment to discover reactions (`E`) / Rest to recover health (`Z`) |
+| Shift+S | Store carried goods into current cell (lowercase `s` moves south) |
+| X | Open delegation rules menu (first matching rule executes) |
+| P | Toggle NPC autopilot for player turns |
+| Space | Start / pause simulation time (works during menus) |
+| F1 | Open / close help overlay |
+| M | Toggle local zoom (21x15) vs fitted whole-world map |
+| 1 - 5 / + / - | Simulation speed (1, 2, 4, 8, 16 ticks per batch) |
+| PgUp / PgDn / Wheel | Scroll knowledge slots |
+| F5 / F9 | Quicksave / quickload simulation (`saves/quicksave.npz`) |
+| Esc / Q | Close open menu / quit game |
 
-Menus use Up/Down and Enter. Numeric fields start with an editable default;
-Backspace removes digits, Enter confirms, Esc cancels. Menus keep the world
-running; press Space to plan safely. Manual actions queue until decision turns,
-then rules apply in order. Rules support energy_lt, health_lt, inv_has (compound
-id with more than 0.01 units), inv_missing, and hungry (energy below 30 times base metabolism),
-with every action above. In X, select a rule, then Edit or Remove. Editing replaces
-that rule's condition and action; the remaining ordered rules stay in place.
-The UI evaluates conditions from
-the player's view so inv_has/hungry work with older Sim implementations too.
+In menus: `Up`/`Down`/`W`/`S` navigate, `Enter` confirms, `Esc`/`X` closes, `A` adds rule, `Backspace` edits numbers.
 
-Rendering targets 30 FPS. Simulation batches start every half-second; a frame
-starts no further ticks after its 12 ms simulation budget. Sim.step is atomic
-and cannot be interrupted, so a slow individual tick can exceed that budget.
-There is no unbounded catch-up. Speed 1 leaves time to choose actions.
+### Rules, Autopilot, and Goals
+- **Autopilot (`P`)**: Delegates decisions to standard NPC utility logic. Manual queued actions take priority.
+- **Rules (`X`)**: Custom if-then rules evaluated top-to-bottom. Starter rules eat when hungry, seek plants, and rest when hurt. Editable conditions: `energy_lt`, `health_lt`, `inv_has`, `inv_missing`, `hungry`.
+- **Goals**: 5 life milestones: *Survive 500 ticks*, *Raise a child*, *Discover a reaction*, *Complete a trade*, *Store 200 energy*.
+- **Lineage Score**: `ticks_alive + 100*children + 50*recipes + 50*trades`, accumulated across all generations. On death, control transfers to an eligible nearby child or a newborn.
 
-Use `python play.py --agents N` to choose the initial population, for example
-`python play.py --agents 1000` or `python play.py --agents 1500 --seed 7`.
-The recommended default for this PC remains **1500 agents**. The update loop
-adapts ticks per frame to its 12 ms budget; speeds 1-5 request 1/2/4/8/16
-ticks per batch, not a guaranteed number per frame. Slow ticks reduce the
-number that fit. An individual tick cannot be split across rendered frames.
+### Legacy World (`--legacy`)
+Runs the former fixed setup: 1,500 agents on a 48x48 grid, random chemistry graphs, legacy thermodynamics and the legacy decider (no bodies, no producers).
 
-Measured here with SDL dummy video/audio, seed 1, 48x48, normal metrics,
-20000 allocated slots, speed 5, 8 warmup frames and 120 measured frames:
-
-| Initial agents | Unpaced FPS | Frame p95 (ms) | Worst frame (ms) |
-| ---: | ---: | ---: | ---: |
-| 300 | 37.65 | 30.88 | 52.97 |
-| 1000 | 29.64 | 37.64 | 59.15 |
-| 1500 | 27.25 | 45.44 | 63.48 |
-| 3000 | 22.96 | 48.50 | 80.88 |
-| 5000 | 18.65 | 66.58 | 125.01 |
-| 20000 | 7.87 | 221.71 | 451.61 |
-
-These are unpaced rendering plus simulation costs under concurrent seed-run
-CPU load, not monitor/display measurements. All measured 1500-agent frames
-were below 100 ms (>=10 FPS capacity), with one simulation tick per stressed
-frame. Normal play is paced to 30 FPS and starts batches every 0.5 seconds.
-JIT/cache startup is excluded; allow the initial warmup to finish. Later world
-complexity can change costs. Use 1000 or 300 for more headroom. Use headless.py
-for 20000-agent experiments. Evidence: reports/polish_ui_speed.json; reproduce
-with `python scripts/polish_ui_bench.py` using the fallback environment above.
-An additional tick-5000 checkpoint with 1539 living agents and 311 observed
-chemical classes measured 24.34 unpaced FPS, p95 41.56 ms and maximum 77.59 ms;
-all 120 measured frames remained below 100 ms. This checks a mature world too.
-
-The default map fits a player-centered viewport (up to 21x15 cells) to the panel,
-so tiles and agents are readable. M switches to the fitted whole world. Zooming
-does not reveal anything outside your knowledge. The map uses only
-`player_view()`: black cells are unknown, green shows perceived
-biomass, blue shows mineral richness, dim cells are last observations, dots are
-currently seen agents (larger means stronger), and a white ring marks you. Terrain types are displayed
-only if exposed by the Sim API; the current API exposes stocks and biomass.
-No global ecology/agent arrays or global event log are consulted. On succession,
-old cached map observations and queued actions are cleared. Generation counts
-player successions. Initial players receive the same 55-85 energy range and
-weak property priors as initial NPCs. A nearby child retains its own energy,
-cargo and knowledge on succession. Without a nearby child, a new successor gets
-the same 24-energy endowment as an NPC newborn, accounted as boundary energy.
-It receives no free inventory or metabolic exemption. Edited or empty rulesets
-and the autopilot setting persist across succession.
-Knowledge is sorted by the API's lazy-decayed confidence;
-each exposed slot shows kind, subject, value, confidence, age, source and hops.
-Unused/private slots have placeholders; the UI cannot recover memories withheld
-by `player_view()`. The event log contains local commands, view messages and deaths.
-
-F5 saves Sim state (including rules and autopilot) plus `quicksave.ui.json` for generation,
-speed, pause state and remembered map. F9 replaces the current world. Load only your own local
-checkpoints: Sim uses pickle. Saves are relative to this project, not shell cwd.
-
-Use `python play.py --tui` for the curses-free ASCII fallback, with the same
-menus and controls. Uppercase S stores; `[` / `]` also scroll knowledge. Its map
-is a player-centered viewport. Terminal input is polled without blocking.
-
-For CI: `python play.py --headless-test 200 --agents 30 --width 12 --height 12`.
-It uses SDL dummy video/audio, draws N frames, advances without wall-clock waits,
-prints ASCII results and exits. `--tui --headless-test 2` checks ASCII rendering.
-Run `python -m pytest tests/test_ui.py -q` for a 200-frame synthetic keyboard
-scenario and focused checks for fog, pause, menus, rule evaluation and save/load.
-In a restricted workspace, add `-p no:cacheprovider --basetemp=ui/.test-tmp`
-to keep pytest's temporary save files inside the project.
-
-Player acceptance is in `tests/test_player_experience.py`: five fixed seeds,
-1,500 NPCs on the default 48x48 map, no human actions, 600-tick observation horizon. It checks
-an idle-human median of at least 150 ticks, at least four players reaching 400
-ticks, and a median no lower than the same worlds' initial NPC cohort medians.
-Survivors at 600 are censored, not claimed to have died there. Removing all rules
-means manual play: idle rest still spends normal metabolic energy. The tests
-also check successor endowments/ledgers, NPC autopilot/manual priority,
-save/load, help, editable rules, map fog and dummy-driver layout.
-
-## World layers
-
-Optional simulation layers can be enabled via `WorldConfig` flags:
-- `geography=True`: Known map cells are coloured by procedural planetary terrain biomes (ocean, desert, grassland, forest, tundra, mountain, wetland), elevation shading on land, and river network overlays, alongside an on-screen terrain legend. Unknown cells remain black in fog of war; no unvisited cells leak.
-- `sexes=True`: The agent status panel displays the player's own biological sex (`F` or `M`), social expression style vector (4 values), and competence profile bars across the 6 action contexts (harvest, react, trade, seize, inform, move) evaluated strictly from the player's own agent row.
-- `info_channels=True`: The status panel displays the channel communication success rate (`channel success x%`).
-- `matter_effects=True`: The status panel displays the count of known cells containing deposited matter.
-
-When layer flags are disabled, all new layer drawing is skipped and the default plain fog palette and status layout remain unchanged.
+### Honest Limitations
+- **Founding Population**: Founders (100 small, 300 medium, 600 large) are a declared initial condition far below the physical carrying capacity of the generated map (tens of millions of human-scale organisms on a 48x48 km medium map; reported in the world config as `capacity_info`).
+- **Reproduction Pace**: Human-scale organisms must double their full CHNOPS body mass (reach 2.0 birth units) through intake; binary fission is rare within a typical single play session.
+- **Model Approximations**: Certain numbers remain modeling conventions documented in `docs/CONSISTENCY_AUDIT_p8h.md` (e.g., bulk soil depth, open protein turnover applied across all elements, lumped regolith stock).
+- **Unbounded energy store**: an organism's free energy has no physical storage limit yet (it should be bounded by body tissue such as fat); well-fed organisms hoard far more than a body could hold, so the 'Store 200 energy' goal is easy in the default world.
+- **Simulation Speed**: Physical chemistry and agent updates run at a few to ~10 ticks/second on medium maps.
