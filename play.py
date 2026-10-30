@@ -5,7 +5,7 @@ import argparse
 import os
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--agents', type=int, default=1500)
@@ -16,15 +16,14 @@ def main(argv=None):
                         'geography,modifiers,matter_effects,info_channels,sexes,discovery_metrics,pool,soil,planet,tribes. '
                         'Default: none (stable baseline).')
     parser.add_argument('--headless-test', type=int, metavar='N')
-    args = parser.parse_args(argv)
+    return parser
+
+
+def build_game(args, parser=None):
+    """World + player controller exactly as the player gets it (also used by scripts/play_accept.py)."""
+    parser = parser or build_parser()
     if args.agents < 0 or min(args.width, args.height) < 1:
         parser.error('agents must be nonnegative; dimensions must be positive')
-    if args.headless_test is not None and args.headless_test < 1:
-        parser.error('--headless-test must be positive')
-    if args.headless_test is not None:
-        os.environ['SDL_VIDEODRIVER'] = 'dummy'
-        os.environ['SDL_AUDIODRIVER'] = 'dummy'
-    os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
     from thermobox.contracts import WorldConfig
     from thermobox.sim import Sim
     from ui.game import Game
@@ -37,7 +36,19 @@ def main(argv=None):
         if flag not in names:
             parser.error('unknown flag ' + flag)
         setattr(cfg, flag, True)
-    game = Game(Sim(cfg))
+    return Game(Sim(cfg))
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.headless_test is not None and args.headless_test < 1:
+        parser.error('--headless-test must be positive')
+    if args.headless_test is not None:
+        os.environ['SDL_VIDEODRIVER'] = 'dummy'
+        os.environ['SDL_AUDIODRIVER'] = 'dummy'
+    os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
+    game = build_game(args, parser)
     if args.headless_test is None:
         game.welcome()
     if args.tui:
