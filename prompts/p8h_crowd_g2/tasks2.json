@@ -1,0 +1,16 @@
+{
+ "tasks": [
+  {
+   "name": "life_summary",
+   "prompt": "Write one Python function for a survival game.\n\nA life record is a dict with these keys (all present, all non-negative):\n\"ticks_alive\" (int), \"children\" (int), \"recipes\" (int, distinct reactions discovered), \"trades\" (int, completed\nbarter exchanges), \"meals\" (int), \"peak_energy\" (float), \"energy\" (float, current), \"generation\" (int >= 1),\n\"cause\" (str; \"\" while alive, otherwise a description of what ended the life).\n\n1. `life_summary(record)` returns a list of strings, exactly these lines in this order:\n   - f\"Generation {generation}: lived {ticks_alive} ticks\"\n   - f\"Children {children}, reactions {recipes}, trades {trades}, meals {meals}\"\n   - f\"Peak energy {peak_energy:.0f}\"\n   - if cause is a non-empty string: f\"Ended by {cause}\"; if cause is empty: \"Still alive\"\n   Missing keys are treated as 0 (numbers), 1 for generation, \"\" for cause.\n\nUse only the standard library.\n",
+   "test": "\nfrom cand import life_summary\nR = dict(ticks_alive=321, children=2, recipes=1, trades=3, meals=40, peak_energy=245.6, energy=10.0, generation=3, cause=\"\")\n\ndef test_summary_alive():\n    assert life_summary(R) == [\"Generation 3: lived 321 ticks\", \"Children 2, reactions 1, trades 3, meals 40\",\n                               \"Peak energy 246\", \"Still alive\"]\n\ndef test_summary_dead():\n    out = life_summary(dict(R, cause=\"deficiency of P\"))\n    assert out[-1] == \"Ended by deficiency of P\"\n    assert len(out) == 4\n\ndef test_summary_missing():\n    assert life_summary({}) == [\"Generation 1: lived 0 ticks\", \"Children 0, reactions 0, trades 0, meals 0\",\n                                \"Peak energy 0\", \"Still alive\"]\n\n",
+   "target": "prompts/p8h_crowd_g2/out/life_summary.py"
+  },
+  {
+   "name": "lineage_score",
+   "prompt": "Write a Python function `lineage_score(records)` for a survival game.\n\nA life record is a dict with these keys (all present, all non-negative):\n\"ticks_alive\" (int), \"children\" (int), \"recipes\" (int, distinct reactions discovered), \"trades\" (int, completed\nbarter exchanges), \"meals\" (int), \"peak_energy\" (float), \"energy\" (float, current), \"generation\" (int >= 1),\n\"cause\" (str; \"\" while alive, otherwise a description of what ended the life).\n\n`records` is a list of such dicts (one per generation). Return a Python int: the sum over records of ticks_alive + 100*children + 50*recipes + 50*trades, using 0 for any missing key. An empty list returns 0. Wrap the final total in int(). Use only the standard library.\n",
+   "test": "from cand import lineage_score\nR = dict(ticks_alive=321, children=2, recipes=1, trades=3, meals=40, peak_energy=245.6, energy=10.0, generation=3, cause='')\n\ndef test_score():\n    assert lineage_score([R]) == 321 + 200 + 50 + 150\n    assert lineage_score([R, dict(ticks_alive=10)]) == 321 + 200 + 50 + 150 + 10\n    assert lineage_score([]) == 0\n    assert isinstance(lineage_score([dict(ticks_alive=1.0)]), int)\n",
+   "target": "prompts/p8h_crowd_g2/out/lineage_score.py"
+  }
+ ]
+}
