@@ -1038,6 +1038,8 @@ def choose_body(sim, idx):
                 stock[col] += delta
             return stock
         candidates = [(0., _SIGMA0 * sim.cfg.base_metab, dict(act=A_IDLE))]
+        # Atoms each candidate puts into the body (for the capability term below), keyed by candidate index.
+        delivers = {}
         # Known consume routes: immediate joint outcome + remaining portfolio,
         # against exactly the same delayed no-action portfolio. The deficit
         # cap and co-reactant mask come from the snapshot's procurement
@@ -1066,6 +1068,7 @@ def choose_body(sim, idx):
                        _gcids[route['cid']], -q * _rn),
                 max(0., snap.energy + net),
                 np.maximum(0, _snap_deficit - kept)) - before)
+            delivers[len(candidates)] = (kept, 0)
             candidates.append((mu, _SIGMA0 * sim.cfg.base_metab * (1-_rconf),
                                dict(act=A_CONSUME, cid=route['cid'], qty=q*_rn, **route['action'])))
         # Unknown compounds get uncertainty, not an invented nutritional yield.
@@ -1094,6 +1097,10 @@ def choose_body(sim, idx):
                 _stock(environment, _gcids.get(cid), q * snap.phi)) - _bases[cell]
             if distance == 0:
                 target = ('bio', resource) if resource < 2 else ('elem', resource-2)
+                if resource >= 2:
+                    # A harvested element reaches the body through one later intake (one decision later).
+                    atoms = np.zeros(len(snap.deficit)); atoms[resource-2] = min(q * snap.phi, snap.deficit[resource-2])
+                    delivers[len(candidates)] = (atoms, 1)
                 candidates.append((snap.gamma * gain, _SIGMA0*sim.cfg.base_metab*(1-conf),
                                    dict(act=A_HARVEST, target=target, qty=q)))
             else:
@@ -1126,6 +1133,20 @@ def choose_body(sim, idx):
         direction = ((1,0),(-1,0),(0,1),(0,-1))[int(sim.rng.integers(4))]
         candidates.append((-snap.move_work, _SIGMA0*sim.cfg.base_metab, dict(act=A_MOVE, dir=direction)))
         means = np.array([c[0] for c in candidates]); sigma = np.array([c[1] for c in candidates])
+        # Capability: phi = min(body/birth) scales what the organism can gain (harvest throughput, locomotion),
+        # so restoring its limiting element raises all later gains. Value it with the organism's OWN numbers:
+        # best current action value per unit phi, over its time-preference horizon gamma/(1-gamma).
+        if delivers and snap.phi < 1 and snap.gamma < 1:
+            birth = snap.birth[:len(snap.deficit)]
+            body = np.maximum(0., 2 * birth - snap.deficit)  # exact below the adult target (where ratios matter)
+            req = birth > 0
+            per_phi = max(0., float(means.max())) / max(snap.phi, 1e-9)
+            horizon = snap.gamma / (1 - snap.gamma)
+            for k, (atoms, delay) in delivers.items():
+                new_phi = min(1., float(np.min((body[req] + atoms[req]) / birth[req])))
+                d_phi = new_phi - snap.phi
+                if d_phi > 0:
+                    means[k] += (snap.gamma ** delay) * d_phi * per_phi * horizon
         winner = int(np.argmax(sim.rng.normal(means, sigma)))
         actions[i] = candidates[winner][2]
     seconds = time.perf_counter() - started

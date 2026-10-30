@@ -629,7 +629,12 @@ class Sim:
         fractions = self._body_turn_fractions(demand, ref)
         if np.any(fractions >= 1):
             raise ValueError('body physiological step fraction must be less than one')
-        loss = np.minimum(self.a['body'][alive], ref * fractions[:, None])
+        if getattr(self.eco, 'physical_units', False):
+            # The measured turnover rate is a fraction of the EXISTING pool per hour (first-order kinetics),
+            # so the loss scales with what the body holds, not with its birth composition.
+            loss = self.a['body'][alive] * fractions[:, None]
+        else:
+            loss = np.minimum(self.a['body'][alive], ref * fractions[:, None])
         self.a['body'][alive] -= loss
         cells = self.a['y'][alive].astype(int) * self.cfg.width + self.a['x'][alive]
         # Singleton atoms have H=0. No waste-slot congestion or cap clipping.
