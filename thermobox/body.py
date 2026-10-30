@@ -84,6 +84,13 @@ def retain_atoms(body, target, available, mass, k_syn):
     return retained, supply - retained, float(_scalar(k_syn) * (retained @ m))
 
 
+def retain_atoms_trusted(body, target, available, mass, k_syn):
+    """retain_atoms for callers with validated float64 vectors: no copies or
+    checks; identical arithmetic. Inputs are never mutated."""
+    retained = np.minimum(np.maximum(target - body, 0), available)
+    return retained, available - retained, float(k_syn * (retained @ mass))
+
+
 def reaction_account(work, released, heat, delta_h, assembly):
     """Return signed agent-energy change and heat export, rejecting a chemically inconsistent supplied reaction result."""
     w, r, h, syn = (_scalar(x) for x in (work, released, heat, assembly))
@@ -92,6 +99,12 @@ def reaction_account(work, released, heat, delta_h, assembly):
     if abs(w - dh - r - h) > 32 * np.finfo(np.float64).eps * scale:
         raise ValueError("inconsistent reaction energy balance")
     return r - w - syn, h + syn
+
+
+def reaction_account_trusted(work, released, heat, delta_h, assembly):
+    """reaction_account for validated energy balances (resolution): no checks;
+    identical arithmetic."""
+    return released - work - assembly, heat + assembly
 
 
 def extent_limit(stock, consumes, requested, energy, work_unit):
@@ -113,6 +126,17 @@ def replacement_prices(expense, supply):
     if not len(cost):
         return np.zeros(atoms.shape[1]), known
     ratios = np.divide(cost[:, None], atoms, out=np.full(atoms.shape, np.inf), where=atoms > 0)
+    return np.where(known, ratios.min(axis=0), 0), known.copy()
+
+
+def replacement_prices_trusted(expense, supply):
+    """replacement_prices for float64 non-negative arrays from decide_energy:
+    no validation or copies; identical arithmetic. Handles the empty set."""
+    known = (supply > 0).any(axis=0)
+    if not len(expense):
+        return np.zeros(supply.shape[1]), known
+    ratios = np.divide(expense[:, None], supply,
+                       out=np.full(supply.shape, np.inf), where=supply > 0)
     return np.where(known, ratios.min(axis=0), 0), known.copy()
 
 

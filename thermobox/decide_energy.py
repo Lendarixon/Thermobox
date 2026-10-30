@@ -72,7 +72,14 @@ from .contracts import (
     P_ENERGY_YIELD, P_POWER,
 )
 from . import genetics
+from . import inventory as inv
 from . import knowledge
+from .body import (
+    exchange_surplus as _exchange_surplus,
+    outcome_value as _outcome_value,
+    processing_value_trusted as _processing_value,
+    replacement_prices_trusted as _replacement_prices,
+)
 from .knowledge import DEFAULT_DECAY
 from .opportunities import recipe_options
 
@@ -704,12 +711,37 @@ class BodySnapshot:
     required by the finite-stock formation prerequisite. A recipe's categorical
     structure is consulted only when this organism remembers that recipe id.
     """
+    # Immutable nutrient one-hots / co-reactant zeros, shared read-only by all
+    # snapshots (downstream code only reads route atoms/co; delivered copies).
+    _nutrient_cache = {}
+
+    @classmethod
+    def _nutrient_pair(cls, mlen, E, cid):
+        key = (mlen, E, cid)
+        hit = cls._nutrient_cache.get(key)
+        if hit is None:
+            atoms = np.zeros(mlen, dtype=np.float64)
+            atoms[cid] = 1.0
+            co = np.zeros(E, dtype=np.float64)
+            atoms.flags.writeable = False
+            co.flags.writeable = False
+            hit = cls._nutrient_cache[key] = (atoms, co)
+        return hit
     def __init__(self, a, i, cfg, tick, recipes, mass, k_syn, step_work, move_work, period):
-        from .body import body_status, replacement_prices
         self.i, self.E = int(i), int(cfg.n_elements)
         self.gamma = float(genetics.trait(a['genome'][i], G_TIMEPREF))
         self.mass, self.k_syn = mass.copy(), float(k_syn)
-        self.deficit, self.phi, self.limiting = body_status(a['body'][i], a['body_birth'][i])
+        # Same arithmetic as body.body_status on this agent's own rows, without
+        # per-snapshot validation copies (the sim owns these arrays).
+        _body, _birth = a['body'][i], a['body_birth'][i]
+        _required = _birth > 0
+        _ratios = np.divide(_body, _birth, out=np.full(_body.shape, np.inf),
+                            where=_required)
+        _req_idx = np.flatnonzero(_required)
+        _req_ratios = _ratios[_required]
+        self.limiting = int(_req_idx[np.argmin(_req_ratios)])
+        self.phi = float(min(1, _req_ratios.min()))
+        self.deficit = np.maximum(2 * _birth - _body, 0)
         self.energy = float(a['energy'][i])
         self.demand = float(step_work) if step_work > 0 else (
             cfg.base_metab * (0.7 + 0.6 * float(a['genome'][i, 10]) / 255)
@@ -719,84 +751,147 @@ class BodySnapshot:
         self.cell = int(a['y'][i]) * cfg.width + int(a['x'][i])
         self.x, self.y, self.width = int(a['x'][i]), int(a['y'][i]), cfg.width
         self.birth = a['body_birth'][i].copy()
-        self.places = []
-        for s in np.flatnonzero(a['m_kind'][i] == K_PLACE):
-            subject = int(a['m_subj'][i, s])
-            cell, resource = divmod(subject, self.E + 2)
-            conf = float(a['m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['m_stamp'][i, s])))
-            if not 0 <= cell < cfg.width * cfg.height:
-                continue
-            cid, q = int(a['m_val'][i, s, 0]), max(0., float(a['m_val'][i, s, 1]))
-            distance = abs(cell % cfg.width - self.x) + abs(cell // cfg.width - self.y)
-            self.places.append((cell, resource, cid, q * conf, conf, distance))
+        # Vectorised over the 32 memory slots (slot order kept); identical
+        # per-slot floats to the scalar loop (exact int divmod, same exp).
+        _e2 = self.E + 2
+        _mk = a['m_kind'][i]
+        _slots = np.flatnonzero(_mk == K_PLACE)
+        _subj = a['m_subj'][i][_slots]
+        _cell_all = _subj // _e2
+        _res_all = _subj % _e2
+        _age = np.maximum(tick - a['m_stamp'][i][_slots].astype(np.int64), 0)
+        _conf_all = (a['m_conf'][i][_slots].astype(np.float64)
+                     * np.exp(-DEFAULT_DECAY * _age.astype(np.float64)))
+        _ncell = cfg.width * cfg.height
+        _ok = (_cell_all >= 0) & (_cell_all < _ncell)
+        _cid_all = a['m_val'][i][_slots, 0]
+        _q_all = a['m_val'][i][_slots, 1]
+        _dist_all = (np.abs(_cell_all % cfg.width - self.x)
+                     + np.abs(_cell_all // cfg.width - self.y))
+        self.places = [
+            (int(c), int(r), int(v0), max(0.0, float(v1)) * float(cf),
+             float(cf), int(d))
+            for c, r, v0, v1, cf, d, good
+            in zip(_cell_all.tolist(), _res_all.tolist(), _cid_all.tolist(),
+                   _q_all.tolist(), _conf_all.tolist(), _dist_all.tolist(),
+                   _ok.tolist())
+            if good]
         self.routes = []
         witnessed = set()
-        for s in np.flatnonzero(a['body_m_cid'][i] >= 0):
-            cid = int(a['body_m_cid'][i, s])
-            conf = float(a['body_m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['body_m_stamp'][i, s])))
-            rid = int(a['body_m_recipe'][i,s])
+        _bm_cid, _bm_recipe = a['body_m_cid'][i], a['body_m_recipe'][i]
+        _bm_conf, _bm_stamp = a['body_m_conf'][i], a['body_m_stamp'][i]
+        _bm_net, _bm_work = a['body_m_net'][i], a['body_m_work'][i]
+        _bm_atoms = a['body_m_atoms'][i]
+        _bm_occ = np.flatnonzero(_bm_cid >= 0)
+        _bm_conf_all = (_bm_conf[_bm_occ].astype(np.float64)
+                        * np.exp(-DEFAULT_DECAY * np.maximum(
+                            0, tick - _bm_stamp[_bm_occ].astype(np.int64)).astype(np.float64)))
+        for k, s in enumerate(_bm_occ.tolist()):
+            cid = int(_bm_cid[s])
+            conf = float(_bm_conf_all[k])
+            rid = int(_bm_recipe[s])
             if conf > 0 and 0 <= rid < len(recipes) and recipes[rid]['cid'] == cid:
                 r = recipes[rid]
                 self.routes.append(dict(key=(2, rid), cid=cid, n=float(r['n']), atoms=r['atoms'].copy(),
-                                        co=r['co'][:self.E].copy(), net=float(a['body_m_net'][i,s])*r['n']*conf,
-                                        work=max(0.,float(a['body_m_work'][i,s])*r['n']), conf=conf,
+                                        co=r['co'][:self.E].copy(), net=float(_bm_net[s])*r['n']*conf,
+                                        work=max(0.,float(_bm_work[s])*r['n']), conf=conf,
                                         action=dict(body_recipe=rid)))
                 witnessed.add(rid)
             elif rid >= 0:
                 continue  # absent/expired route evidence is not atomization evidence
             elif cid < self.E:
-                atoms = np.zeros(len(mass)); atoms[cid] = 1
-                self.routes.append(dict(key=(0, cid), cid=cid, n=1., atoms=atoms,
-                                        net=0., work=0., co=np.zeros(self.E), conf=1., action=dict(route='nutrient')))
+                _atoms, _co = BodySnapshot._nutrient_pair(len(mass), self.E, cid)
+                self.routes.append(dict(key=(0, cid), cid=cid, n=1., atoms=_atoms,
+                                        net=0., work=0., co=_co, conf=1., action=dict(route='nutrient')))
             elif conf > 0:
-                self.routes.append(dict(key=(1, cid), cid=cid, n=1., atoms=a['body_m_atoms'][i, s].astype(np.float64),
-                                        net=float(a['body_m_net'][i, s]) * conf,
-                                        work=float(a['body_m_work'][i, s]), co=np.zeros(self.E), conf=conf,
+                # co reuses the shared read-only E-zeros (same object for every
+                # atomization route; never mutated downstream).
+                _co0 = BodySnapshot._nutrient_pair(len(mass), self.E, 0)[1]
+                self.routes.append(dict(key=(1, cid), cid=cid, n=1., atoms=_bm_atoms[s].astype(np.float64),
+                                        net=float(_bm_net[s]) * conf,
+                                        work=float(_bm_work[s]), co=_co0, conf=conf,
                                         action=dict(route='nutrient')))
-        for s in np.flatnonzero(a['m_kind'][i] == K_RECIPE):
-            raw = float(a['m_val'][i, s, 0])
+        _mk_all, _ms_all = a['m_kind'][i], a['m_subj'][i]
+        _mv_all, _mc_all, _mt_all = a['m_val'][i], a['m_conf'][i], a['m_stamp'][i]
+        _rk_occ = np.flatnonzero(_mk_all == K_RECIPE)
+        _rk_conf_all = (_mc_all[_rk_occ].astype(np.float64)
+                        * np.exp(-DEFAULT_DECAY * np.maximum(
+                            0, tick - _mt_all[_rk_occ].astype(np.int64)).astype(np.float64)))
+        for k, s in enumerate(_rk_occ.tolist()):
+            raw = float(_mv_all[s, 0])
             if not np.isfinite(raw) or not raw.is_integer() or not 0 <= raw < len(recipes):
                 continue
             rid = int(raw); r = recipes[rid]
             if rid in witnessed:
                 continue
-            conf = float(a['m_conf'][i, s]) * np.exp(-DEFAULT_DECAY * max(0, tick-int(a['m_stamp'][i, s])))
+            conf = float(_rk_conf_all[k])
             if conf > 0:
                 self.routes.append(dict(key=(2, rid), cid=int(r['cid']), n=float(r['n']), atoms=r['atoms'].copy(),
-                                        co=r['co'][:self.E].copy(), net=float(a['m_val'][i, s, 1]) * conf,
-                                        work=max(0., float(a['m_val'][i, s, 2])), conf=conf,
+                                        co=r['co'][:self.E].copy(), net=float(_mv_all[s, 1]) * conf,
+                                        work=max(0., float(_mv_all[s, 2])), conf=conf,
                                         action=dict(body_recipe=rid)))
         self.routes.sort(key=lambda r: r['key'])
+        # Route lookup by compound and remembered element vectors by cell, both
+        # in slot order (last wins), so the nested procurement below sees the
+        # same values in the same order while skipping non-matching pairs.
+        by_cid = {}
+        for j, r in enumerate(self.routes):
+            by_cid.setdefault(r['cid'], []).append(j)
+        # Per-route invariants hoisted out of the place x route nest: the
+        # deficit cap and masks never vary by place, only the co-reactant cap
+        # does (through the remembered cell vector).
+        rinfo = []
+        for r in self.routes:
+            useful = (r['atoms'] > 0) & (self.deficit > 0)
+            if useful.any():
+                dcap = float(np.max(self.deficit[useful] / r['atoms'][useful]))
+            else:
+                dcap = None
+            co_pos = r['co'] > 0
+            rinfo.append((r['n'], _MEAL_Q / r['n'], r['atoms'], r['co'],
+                          co_pos if co_pos.any() else None,
+                          r['conf'], r['net'], r['work'], dcap))
+        # Shared with the decide-side consume loop: identical deficit cap and
+        # co-reactant mask, so the candidate evaluation skips its own scans.
+        self._rinfo = rinfo
+        cell_elem = {}
+        for cell, resource, cid, amount, conf, distance in self.places:
+            if resource >= 2:
+                vec = cell_elem.get(cell)
+                if vec is None:
+                    vec = cell_elem[cell] = np.zeros(self.E)
+                vec[resource - 2] = amount
+        self._env_by_cell = cell_elem
+        _zeros = np.zeros(self.E)
+        _deficit = self.deficit
+        _mass = self.mass
         # All procurement estimates are remembered/sensed, never cap/stock truth.
         expense, supply = [], []
         for cell, resource, cid, amount, conf, distance in self.places:
-            for route in self.routes:
-                if route['cid'] != cid or amount <= 0:
+            for j in by_cid.get(cid, ()):
+                n, meal_cap, atoms_r, co_r, co_pos, conf_r, net_r, work_r, dcap = rinfo[j]
+                if amount <= 0:
                     continue
-                q = min(amount / route['n'], _MEAL_Q / route['n'])
-                useful = (route['atoms'] > 0) & (self.deficit > 0)
-                if useful.any():
-                    q = min(q, float(np.max(self.deficit[useful] / route['atoms'][useful])))
-                if (route['co'] > 0).any():
-                    remembered = np.zeros(self.E)
-                    for pc, pr, _, pq, _, _ in self.places:
-                        if pc == cell and pr >= 2:
-                            remembered[pr-2] = pq
-                    pos = route['co'] > 0
-                    q = min(q, float(np.min(remembered[pos] / route['co'][pos])))
+                q = amount / n
+                if q > meal_cap:
+                    q = meal_cap
+                if dcap is not None and q > dcap:
+                    q = dcap
+                if co_pos is not None:
+                    remembered = cell_elem.get(cell, _zeros)
+                    cc = float(np.min(remembered[co_pos] / co_r[co_pos]))
+                    if q > cc:
+                        q = cc
                 if q <= 0:
                     continue
-                atoms = np.minimum(self.deficit, q * route['atoms']) * route['conf']
-                assembly = self.k_syn * float(atoms @ self.mass)
+                atoms = np.minimum(_deficit, q * atoms_r) * conf_r
+                assembly = self.k_syn * float(atoms @ _mass)
                 cost = (distance * self.move_work + self.demand * self.period * (distance + 2)
-                        + assembly - q * route['net'])
+                        + assembly - q * net_r)
                 expense.append(max(0., cost)); supply.append(atoms)
         atoms = np.array(supply).reshape((-1, len(mass)))
-        self.prices, self.known = replacement_prices(np.array(expense), atoms)
-        self.environment = np.zeros(self.E)
-        for cell, resource, cid, amount, conf, distance in self.places:
-            if cell == self.cell and resource >= 2:
-                self.environment[resource-2] = amount
+        self.prices, self.known = _replacement_prices(np.array(expense), atoms)
+        self.environment = cell_elem.get(self.cell, _zeros).copy()
         self.cids = sorted({r['cid'] for r in self.routes})
         self.columns = {cid: k for k, cid in enumerate(self.cids)}
         k, g = len(self.routes), len(self.cids)
@@ -809,37 +904,67 @@ class BodySnapshot:
         self.upfront = np.array([r['work'] for r in self.routes])
         self.cache = {}
 
+    def stock_head(self, cargo):
+        """Cargo compound vector shared by every portfolio evaluation of one snapshot."""
+        g = len(self.cids)
+        head = np.empty(g, dtype=np.float64)
+        for k, c in enumerate(self.cids):
+            head[k] = cargo.get(c, 0.)
+        return head
+
+    def value_stock(self, stock, energy=None, deficit=None):
+        """Portfolio value for an already-assembled stock vector (identical arithmetic)."""
+        return _processing_value(stock, self.consumes, self.delivered, self.net, self.upfront,
+                                 self.deficit if deficit is None else deficit, self.prices,
+                                 self.energy if energy is None else energy, self.mass, self.k_syn, self.gamma)
+
     def value(self, cargo, *, energy=None, deficit=None, environment=None):
-        from .body import processing_value_trusted as processing_value
-        stock = np.concatenate((np.array([cargo.get(c, 0.) for c in self.cids], dtype=np.float64),
-                                self.environment if environment is None else np.asarray(environment, dtype=np.float64)))
+        if environment is None:
+            env = self.environment
+        else:
+            env = np.asarray(environment, dtype=np.float64)
+        g = len(self.cids)
+        stock = np.empty(g + self.E, dtype=np.float64)
+        stock[:g] = self.stock_head(cargo)
+        stock[g:] = env
         cached = energy is None and deficit is None and environment is None
         if cached:
             key = tuple(stock)
             if key in self.cache:
                 return self.cache[key]
-        value = processing_value(stock, self.consumes, self.delivered, self.net, self.upfront,
-                                 self.deficit if deficit is None else deficit, self.prices,
-                                 self.energy if energy is None else energy, self.mass, self.k_syn, self.gamma)
+        value = self.value_stock(stock,
+                                 self.energy if energy is None else energy,
+                                 self.deficit if deficit is None else deficit)
         if cached:
             self.cache[key] = value
         return value
 
     def environment_at(self, cell):
-        elements = np.zeros(self.E)
-        for pc, resource, _, q, _, _ in self.places:
-            if pc == cell and resource >= 2:
-                elements[resource-2] = q
-        return elements
+        vec = self._env_by_cell.get(cell)
+        return vec.copy() if vec is not None else np.zeros(self.E)
 
     def exchange(self, cargo, give, q, get, r, before=None):
-        from .body import exchange_surplus
         if cargo.get(give, 0.) < q or q < 0 or r < 0:
             return -np.inf
         after = dict(cargo)
         after[give] = max(0., after.get(give, 0.) - q)
         after[get] = after.get(get, 0.) + r
-        return exchange_surplus(self.value(cargo) if before is None else before, self.value(after))
+        return _exchange_surplus(self.value(cargo) if before is None else before, self.value(after))
+
+    def exchange_head(self, head, gcol, q, hcol, r, before):
+        """exchange() for a prebuilt cargo head and resolved columns.
+
+        Identical arithmetic to exchange() for the plan_trade_body call
+        pattern (quantities bounded by holdings, so the max() guards and the
+        feasibility checks are no-ops); skips the dict rebuilds."""
+        stock = np.empty(len(head) + self.E, dtype=np.float64)
+        stock[:len(head)] = head
+        stock[len(head):] = self.environment
+        if gcol is not None:
+            stock[gcol] -= q
+        if hcol is not None:
+            stock[hcol] += r
+        return _exchange_surplus(before, self.value_stock(stock))
 
 
 def body_snapshot(sim, i):
@@ -852,18 +977,26 @@ def plan_trade_body(snapshot, own, cellmates, ids):
     before, best = snapshot.value(own), None
     useful = {r['cid'] for r in snapshot.routes if r['net'] > 0 or
               np.any((r['atoms'] > 0) & (snapshot.deficit > 0) & (snapshot.prices > 0))}
+    head = snapshot.stock_head(own)
+    columns = snapshot.columns
     for j, hold in sorted(cellmates.items()):
         for g, qh in sorted(own.items()):
+            gcol = columns.get(g)
+            qcap = min(qh, _MEAL_Q)
             for h, sh in sorted(hold.items()):
                 if h == g or h not in useful:
                     continue
+                hcol = columns.get(h)
+                rcap = min(sh, _MEAL_Q)
                 for fq in _TRADE_FRACS:
-                    q = fq * min(qh, _MEAL_Q)
+                    q = fq * qcap
+                    if qh < q:
+                        continue
                     for fr in _TRADE_FRACS:
-                        r = fr * min(sh, _MEAL_Q)
+                        r = fr * rcap
                         if r - q > snapshot.room:
                             continue
-                        surplus = snapshot.exchange(own, g, q, h, r, before)
+                        surplus = snapshot.exchange_head(head, gcol, q, hcol, r, before)
                         if surplus > 0 and (best is None or surplus > best[0]):
                             best = surplus, 1., dict(give_cid=g, give_qty=q, want_cid=h,
                                                     want_qty=r, target_id=int(ids[j]))
@@ -872,8 +1005,6 @@ def plan_trade_body(snapshot, own, cellmates, ids):
 
 def choose_body(sim, idx):
     """Same finite portfolio comparison for meals, acquisition and barter."""
-    from . import inventory as inv
-    from .body import outcome_value, extent_limit
     started, actions = time.perf_counter(), {}
     alive = np.flatnonzero(sim.a['alive'])
     cells = sim.a['y'][alive].astype(int) * sim.cfg.width + sim.a['x'][alive]
@@ -884,50 +1015,79 @@ def choose_body(sim, idx):
     for ii in idx:
         i, a = int(ii), sim.a
         snap = body_snapshot(sim, i)
+        _decide_cache = getattr(sim, '_decide_snaps', None)
+        if _decide_cache is not None:
+            _decide_cache[int(i)] = snap
         cargo = inv.contents(a, i)
         before = snap.value(cargo)
+        # One shared cargo head for every portfolio evaluation below; each
+        # candidate assembles its own stock from this head plus its delta, so
+        # all planner inputs are identical while dict rebuilds are skipped.
+        _gcids, _ge = snap.columns, snap.E
+        _head = snap.stock_head(cargo)
+        _g = len(_head)
+        def _stock(env, col=None, delta=0.0):
+            stock = np.empty(_g + _ge, dtype=np.float64)
+            stock[:_g] = _head
+            stock[_g:] = env
+            if col is not None:
+                stock[col] += delta
+            return stock
         candidates = [(0., _SIGMA0 * sim.cfg.base_metab, dict(act=A_IDLE))]
         # Known consume routes: immediate joint outcome + remaining portfolio,
-        # against exactly the same delayed no-action portfolio.
-        for route in snap.routes:
+        # against exactly the same delayed no-action portfolio. The deficit
+        # cap and co-reactant mask come from the snapshot's procurement
+        # invariants (same deficit, same route arrays).
+        _snap_deficit, _snap_env = snap.deficit, snap.environment
+        for route, (_rn, _rmeal, _ratoms, _rco, _rpos, _rconf, _rnet, _rwork, _rdcap) in zip(snap.routes, snap._rinfo):
             have = cargo.get(route['cid'], 0.)
             if have <= 0:
                 continue
-            q = min(have, _MEAL_Q) / route['n']
-            if (route['co'] > 0).any():
-                pos = route['co'] > 0
-                q = min(q, float(np.min(snap.environment[pos] / route['co'][pos])))
-            positive = (route['atoms'] > 0) & (snap.deficit > 0)
-            if positive.any():
-                q = min(q, float(np.min(snap.deficit[positive] / route['atoms'][positive])))
-            kept = np.minimum(snap.deficit, q * route['atoms'])
-            work = q * route['work'] + snap.k_syn * float(kept @ snap.mass)
+            q = min(have, _MEAL_Q) / _rn
+            if _rpos is not None:
+                q = min(q, float(np.min(_snap_env[_rpos] / _rco[_rpos])))
+            if _rdcap is not None:
+                q = min(q, _rdcap)
+            kept = np.minimum(_snap_deficit, q * _ratoms)
+            work = q * _rwork + snap.k_syn * float(kept @ snap.mass)
             if work > snap.energy and work > 0:
                 q *= snap.energy / work
-                kept = np.minimum(snap.deficit, q * route['atoms'])
+                kept = np.minimum(_snap_deficit, q * _ratoms)
             if q <= 0:
                 continue
-            net = q * route['net'] - snap.k_syn * float(kept @ snap.mass)
-            left = dict(cargo); left[route['cid']] -= q * route['n']
-            immediate = outcome_value(net, kept, snap.deficit, snap.prices, snap.gamma, 0)
-            mu = immediate + snap.gamma * (snap.value(left, energy=max(0., snap.energy + net),
-                                                      deficit=np.maximum(0, snap.deficit - kept),
-                                                      environment=np.maximum(0, snap.environment-q*route['co'])) - before)
-            candidates.append((mu, _SIGMA0 * sim.cfg.base_metab * (1-route['conf']),
-                               dict(act=A_CONSUME, cid=route['cid'], qty=q*route['n'], **route['action'])))
+            net = q * _rnet - snap.k_syn * float(kept @ snap.mass)
+            immediate = _outcome_value(net, kept, _snap_deficit, snap.prices, snap.gamma, 0)
+            mu = immediate + snap.gamma * (snap.value_stock(
+                _stock(np.maximum(0, _snap_env - q * _rco),
+                       _gcids[route['cid']], -q * _rn),
+                max(0., snap.energy + net),
+                np.maximum(0, _snap_deficit - kept)) - before)
+            candidates.append((mu, _SIGMA0 * sim.cfg.base_metab * (1-_rconf),
+                               dict(act=A_CONSUME, cid=route['cid'], qty=q*_rn, **route['action'])))
         # Unknown compounds get uncertainty, not an invented nutritional yield.
         known = {r['cid'] for r in snap.routes}
         for cid, q in sorted(cargo.items()):
             if cid not in known:
                 candidates.append((0., _SIGMA0 * sim.cfg.base_metab,
                                    dict(act=A_CONSUME, cid=cid, qty=min(q, _MEAL_Q))))
+        # One cargo-side portfolio value per remembered cell; the obtained side
+        # still evaluates every place in slot order, so candidates and the
+        # Thompson draw order are unchanged while repeated cells share work.
+        _envs, _bases = {}, {}
+        for cell, resource, cid, amount, conf, distance in snap.places:
+            if cell not in _envs:
+                _envs[cell] = snap.environment_at(cell)
+                _stock_b = np.empty(_g + _ge, dtype=np.float64)
+                _stock_b[:_g] = _head
+                _stock_b[_g:] = _envs[cell]
+                _bases[cell] = snap.value_stock(_stock_b)
         for cell, resource, cid, amount, conf, distance in snap.places:
             q = min(amount, snap.room, _MEAL_Q)
             if q <= 0:
                 continue
-            obtained = dict(cargo); obtained[cid] = obtained.get(cid, 0.) + q * snap.phi
-            environment = snap.environment_at(cell)
-            gain = snap.value(obtained,environment=environment) - snap.value(cargo,environment=environment)
+            environment = _envs[cell]
+            gain = snap.value_stock(
+                _stock(environment, _gcids.get(cid), q * snap.phi)) - _bases[cell]
             if distance == 0:
                 target = ('bio', resource) if resource < 2 else ('elem', resource-2)
                 candidates.append((snap.gamma * gain, _SIGMA0*sim.cfg.base_metab*(1-conf),
@@ -943,9 +1103,10 @@ def choose_body(sim, idx):
             for cid, amount in sensed[1]:
                 q = min(amount, snap.room, _MEAL_Q)
                 if q > 0:
-                    obtained = dict(cargo); obtained[cid] = obtained.get(cid, 0.) + q * snap.phi
-                    candidates.append((snap.gamma * (snap.value(obtained) - before), _SIGMA0*sim.cfg.base_metab,
-                                       dict(act=A_HARVEST, target=('waste', cid), qty=q)))
+                    candidates.append((snap.gamma * (snap.value_stock(
+                        _stock(snap.environment, _gcids.get(cid), q * snap.phi)) - before),
+                                        _SIGMA0*sim.cfg.base_metab,
+                                        dict(act=A_HARVEST, target=('waste', cid), qty=q)))
         mates = _sense_trade_partners(a, i, members=groups.get(snap.cell, [])) if cargo else {}
         if mates:
             sim.body_encounters += len(mates)

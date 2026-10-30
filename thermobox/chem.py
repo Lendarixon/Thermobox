@@ -870,16 +870,19 @@ class Chem(ChemAPI):
         return max(0.0, float(best))
 
     def candidate_reactions(self, cids: list, rng, *, join_trials=8, expand_folded=False, exchange=False) -> list:
-        known = sorted({self._cid(c.cid if isinstance(c, Obj) else c) for c in cids})
+        _cid, _graphs = self._cid, self._graphs
+        known = sorted({_cid(c.cid if isinstance(c, Obj) else c) for c in cids})
         if not known:
             return []
         folded = getattr(self, '_folded', {}) if not expand_folded else {}
-        pool = sorted(set(known).union(e for c in known if c not in folded for e in self._graphs[c][0]))
+        pool = sorted(set(known).union(e for c in known if c not in folded for e in _graphs[c][0]))
         self.last_search = dict(primitive_blocks=sum(c in folded for c in known),
                                pool_size=len(pool), internal_bonds=0)
+        last_search = self.last_search
         selected = [pool[int(k)] for k in rng.permutation(len(pool))[:8]]
         catalysts = (pool[int(rng.integers(len(pool)))],)
-        valence_key = self.elem_valence.tobytes()
+        valence = self.elem_valence
+        valence_key = valence.tobytes()
         if (getattr(self, '_candidate_valence', None) != valence_key
                 or getattr(self, '_addition_version', 0) != 1):
             self._candidate_valence = valence_key
@@ -887,17 +890,22 @@ class Chem(ChemAPI):
             self._free_cache, self._join_cache, self._split_cache, self._rewrite_cache = {}, {}, {}, {}
         # Reuse deterministic graph work only. Every random draw and candidate
         # ordering below remains owned by the caller's Generator.
-        for cache in (self._join_cache, self._split_cache, self._rewrite_cache):
+        _join_cache, _split_cache, _rewrite_cache = self._join_cache, self._split_cache, self._rewrite_cache
+        for cache in (_join_cache, _split_cache, _rewrite_cache):
             if len(cache) >= 65536:
                 cache.clear()
+        _free_cache = self._free_cache
+        _reaction, _intern = self._reaction, self.intern
+        _components = self._components
+        max_atoms = getattr(self, 'max_atoms', MAX_ATOMS)
 
         def free_sites(cid, atoms, bonds):
-            if cid not in self._free_cache:
+            if cid not in _free_cache:
                 used = np.zeros(len(atoms), int)
                 for i, j, order in bonds:
                     used[i] += order
                     used[j] += order
-                free = np.flatnonzero(used < self.elem_valence[list(atoms)])
+                free = np.flatnonzero(used < valence[list(atoms)])
                 if not free.size:
                     # Addition across an unsaturated bond trades one bond
                     # order for an intermolecular bond. Lower only order>1,
@@ -905,12 +913,12 @@ class Chem(ChemAPI):
                     # graph's actual formation energy funds this route.
                     free = np.array(sorted({u for i, j, order in bonds if order > 1
                                             for u in (i, j)}), dtype=np.int64)
-                self._free_cache[cid] = free
-            return self._free_cache[cid]
+                _free_cache[cid] = free
+            return _free_cache[cid]
 
         def opened(atoms, bonds, site):
             used = sum(order for i, j, order in bonds if site in (i, j))
-            if used < self.elem_valence[atoms[site]]:
+            if used < valence[atoms[site]]:
                 return bonds
             for k, (i, j, order) in enumerate(bonds):
                 if order > 1 and site in (i, j):
@@ -922,69 +930,68 @@ class Chem(ChemAPI):
             # Contact involves supplied compounds, not fictitious free atoms
             # extracted from their graphs. Fragmentation supplies free atoms.
             a, b = (known[int(rng.integers(len(known)))] for _ in range(2))
-            aa, ab = self._graphs[a]
-            ba, bb = self._graphs[b]
-            limit = getattr(self, 'max_atoms', MAX_ATOMS)
-            if limit is not None and len(aa) + len(ba) > limit:
+            aa, ab = _graphs[a]
+            ba, bb = _graphs[b]
+            if max_atoms is not None and len(aa) + len(ba) > max_atoms:
                 continue
             free_a, free_b = free_sites(a, aa, ab), free_sites(b, ba, bb)
             if free_a.size and free_b.size:
                 i, j = int(free_a[int(rng.integers(len(free_a)))]), int(free_b[int(rng.integers(len(free_b)))])
                 key = (a, b, i, j)
-                if key not in self._join_cache:
+                if key not in _join_cache:
                     bonds = opened(aa, ab, i) + tuple((u + len(aa), v + len(aa), o)
                                                      for u, v, o in opened(ba, bb, j))
                     try:
-                        self._join_cache[key] = self.intern(aa + ba, bonds + ((i, j + len(aa), 1),))
+                        _join_cache[key] = _intern(aa + ba, bonds + ((i, j + len(aa), 1),))
                     except ValueError:
                         # The new bond does not exist in this chemistry (real-element table): no product.
-                        self._join_cache[key] = -1
-                product = self._join_cache[key]
+                        _join_cache[key] = -1
+                product = _join_cache[key]
                 if product < 0:
                     continue
-                reactions.append(self._reaction(dict(Counter((a, b))), [product], catalysts))
+                reactions.append(_reaction(dict(Counter((a, b))), [product], catalysts))
         for cid in selected:
             # Stable, repeatedly used units are opaque at this search scale.
             # Joining still uses their physical ports/graphs. Explicit expanded
             # search can reopen a primitive for internal chemistry.
             if cid in folded:
                 continue
-            atoms, bonds = self._graphs[cid]
+            atoms, bonds = _graphs[cid]
             if not bonds:
                 continue
-            self.last_search['internal_bonds'] += len(bonds)
+            last_search['internal_bonds'] += len(bonds)
             index = int(rng.integers(len(bonds)))
             i, j, order = bonds[index]
             remaining = bonds[:index] + bonds[index + 1:]
             key = (cid, index)
-            if key not in self._split_cache:
+            if key not in _split_cache:
                 adj = np.zeros((len(atoms), len(atoms)), dtype=np.int8)
                 for u, v, o in remaining:
                     adj[u, v] = adj[v, u] = o
                 products = []
-                for part in self._components(adj):
+                for part in _components(adj):
                     remap = {old: new for new, old in enumerate(part)}
-                    products.append(self.intern(tuple(atoms[u] for u in part),
+                    products.append(_intern(tuple(atoms[u] for u in part),
                                     tuple((remap[u], remap[v], o) for u, v, o in remaining
                                           if u in remap and v in remap)))
-                self._split_cache[key] = products
-            products = self._split_cache[key]
-            reactions.append(self._reaction({cid: 1}, products, catalysts))
+                _split_cache[key] = products
+            products = _split_cache[key]
+            reactions.append(_reaction({cid: 1}, products, catalysts))
             # Bond-order rewrites conserve every element, including on rings.
             for new_order in (order - 1, order + 1):
                 if not 1 <= new_order <= 3:
                     continue
                 key = (cid, index, new_order)
-                if key not in self._rewrite_cache:
+                if key not in _rewrite_cache:
                     try:
-                        product = self.intern(atoms, remaining + ((i, j, new_order),))
+                        product = _intern(atoms, remaining + ((i, j, new_order),))
                     except ValueError:
                         product = -1
-                    self._rewrite_cache[key] = product
-                product = self._rewrite_cache[key]
+                    _rewrite_cache[key] = product
+                product = _rewrite_cache[key]
                 if product < 0:
                     continue
-                reactions.append(self._reaction({cid: 1}, [product], catalysts))
+                reactions.append(_reaction({cid: 1}, [product], catalysts))
         if exchange and known:
             for _ in range(4):
                 ea = known[int(rng.integers(len(known)))]

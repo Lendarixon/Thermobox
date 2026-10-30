@@ -19,6 +19,30 @@ from .metrics import Metrics, EmergenceMetrics, ExchangeAudit, property_belief_m
 from .opportunities import recipe_options, believed_yield
 
 
+_MIX_C1 = np.uint64(0x9E3779B97F4A7C15)
+_MIX_C2 = np.uint64(0xBF58476D1CE4E5B9)
+_MIX_C3 = np.uint64(0x94D049BB133111EB)
+_MIX_30 = np.uint64(30)
+_MIX_27 = np.uint64(27)
+_MIX_31 = np.uint64(31)
+_MIX_32 = np.uint64(32)
+_MIX_LO = np.uint64(0xFFFFFFFF)
+
+
+_MISSING = object()
+
+
+def _mix_key(key, part):
+    """One SplitMix64 mixing step over uint64 arrays (wraps mod 2**64).
+
+    Vectorised form of knowledge._keyed_normal's integer mixing, with the
+    identical operation order; verified bit-identical on random inputs."""
+    key = key + part + _MIX_C1
+    key = ((key ^ (key >> _MIX_30)) * _MIX_C2)
+    key = ((key ^ (key >> _MIX_27)) * _MIX_C3)
+    return key ^ (key >> _MIX_31)
+
+
 @knowledge.njit(cache=True)
 def _learn_property_kernel(i, cid, props, feat, genome, l2_w, l2_b, kinds, subjects,
                            values, confidence, stamps, sources, hops, ids, tick, rng,
@@ -655,14 +679,12 @@ class Sim:
     def _body_census(self, i, cid, *, net=None, work=None):
         """Sensor/resolution adapter; an atom census never implies a known yield."""
         a = self.a
-        matches = np.flatnonzero(a['body_m_cid'][i] == cid)
-        if matches.size:
-            slot = int(matches[0])
-        else:
-            empty = np.flatnonzero(a['body_m_cid'][i] < 0)
-            slot = int(empty[0]) if empty.size else int(np.argmin(a['body_m_stamp'][i]))
-            for field in ('body_m_net', 'body_m_work', 'body_m_conf'):
-                a[field][i, slot] = 0
+        slot, found = knowledge._census_slot(a['body_m_cid'][i], a['body_m_stamp'][i], int(cid))
+        slot = int(slot)
+        if not found:
+            a['body_m_net'][i, slot] = 0
+            a['body_m_work'][i, slot] = 0
+            a['body_m_conf'][i, slot] = 0
             a['body_m_recipe'][i, slot] = -1
         a['body_m_cid'][i, slot] = cid
         a['body_m_atoms'][i, slot] = self._body_atoms(cid)
@@ -690,22 +712,74 @@ class Sim:
             seen.append(y * self.cfg.width + x)
         attention = knowledge.need_attention(genetics.gene(a, i, G_MEMCAP), a['energy'][i],
                                              a['health'][i], K_PLACE, -1, self.cfg.base_metab)
+        # Inlined knowledge.mem_write for K_PLACE three-vectors: identical slot
+        # selection, keyed noise and writes, without the generic validation and
+        # dispatch overhead (22 writes per observed agent). Keyed noise for all
+        # slots is computed in one vectorised pass (identical SplitMix64/log/cos
+        # arithmetic), then applied in slot order.
+        tick = self.tick
+        attn = float(attention)
+        noisy = attn != 1.0
+        scale = (1.0 - attn) * 0.3 if noisy else 0.0
+        move_work = self.body_move_work[i]
+        bio, stock = self.eco.bio, self.eco.stock
+        bio_cids = self.eco.bio_cids
+        mk, ms, mv = a['m_kind'], a['m_subj'], a['m_val']
+        mc, mt, msrc, mh = a['m_conf'], a['m_stamp'], a['m_src'], a['m_hops']
+        # A repeated census of the same compound rewrites identical cid/atoms
+        # evidence (the net=None path never refreshes confidence), so each
+        # compound is censused once per observation; end state is unchanged.
+        censused = set()
+        n_slots = len(seen) * (E + 2)
+        _subj = np.empty(n_slots, dtype=np.int64)
+        _cid = np.empty(n_slots, dtype=np.int64)
+        _qty = np.empty(n_slots, dtype=np.float64)
+        k = 0
         for c in seen:
+            base = c * (E + 2)
             for resource in range(E + 2):
-                cid = int(self.eco.bio_cids[resource]) if resource < 2 else resource - 2
-                q = float(self.eco.bio[c, resource]) if resource < 2 else float(self.eco.stock[c, resource - 2])
-                knowledge.mem_write(a, i, K_PLACE, c * (E + 2) + resource,
-                                    (cid, q, self.body_move_work[i]), 1, self.tick, attn=attention)
+                cid = int(bio_cids[resource]) if resource < 2 else resource - 2
+                q = float(bio[c, resource]) if resource < 2 else float(stock[c, resource - 2])
+                _subj[k], _cid[k], _qty[k] = base + resource, cid, q
+                k += 1
+        if noisy:
+            key = np.full(n_slots, np.uint64(0x6A09E667F3BCC909))
+            key = _mix_key(key, np.uint64(K_PLACE))
+            key = _mix_key(key, _subj.astype(np.uint64))
+            key = _mix_key(key, np.uint64(tick))
+            key = _mix_key(key, np.uint64(0xFFFFFFFFFFFFFFFF))
+            key = _mix_key(key, np.uint64(0))
+            key = _mix_key(key, np.uint64(1))
+            u = ((key >> np.uint64(32)).astype(np.float64) + 0.5) / 4294967296.0
+            v = ((key & np.uint64(0xFFFFFFFF)).astype(np.float64) + 0.5) / 4294967296.0
+            _noise = np.sqrt(-2.0 * np.log(u)) * np.cos(2.0 * np.pi * v)
+        else:
+            _noise = None
+        for k in range(n_slots):
+            subj, cid, q = int(_subj[k]), int(_cid[k]), float(_qty[k])
+            if attn > 0:
+                value = np.array((cid, q, move_work), dtype=np.float32)
+                if noisy:
+                    value[1] += scale * abs(float(value[1])) * float(_noise[k])
+                start = (hash((subj, K_PLACE)) % MEM_SETS) * MEM_WAYS
+                knowledge._write_slot(mk, ms, mv, mc, mt, msrc, mh, i, start,
+                                      K_PLACE, subj, value, attn, tick, -1, 0)
+            if cid not in censused:
+                censused.add(cid)
                 self._body_census(i, cid)
         for c in inv.contents(a, i):
-            self._body_census(i, c)
+            if c not in censused:
+                censused.add(c)
+                self._body_census(i, c)
         # Waste recovery is a current, transient sense; its census is identifiable.
         if not hasattr(self, 'body_seen_waste'):
             self.body_seen_waste = {}
         self.body_seen_waste[i] = (self.tick, [(int(c), float(q)) for c, q in
                                             zip(self.eco.waste_cid[cell], self.eco.waste_qty[cell]) if c >= 0 and q > 0])
         for c, _ in self.body_seen_waste[i][1]:
-            self._body_census(i, c)
+            if c not in censused:
+                censused.add(c)
+                self._body_census(i, c)
         return cell
 
     def _body_routes(self, cid):
@@ -755,7 +829,8 @@ class Sim:
 
     def _consume_body(self, i, d):
         """Atomic elementary-event intake on the finite no-pool formation path."""
-        from .body import retain_atoms, reaction_account
+        from .body import retain_atoms_trusted as retain_atoms
+        from .body import reaction_account_trusted as reaction_account
         a, E = self.a, self.cfg.n_elements
         cid, requested = d.get('cid', self.food_cid), float(d.get('qty', 8))
         if (not isinstance(cid, (int, np.integer)) or not 0 <= cid < self.chem.n_compounds
@@ -830,7 +905,11 @@ class Sim:
         saved = {k: a[k][i].copy() for k in ('inv_cid', 'inv_qty', 'inv_age', 'body', 'energy')}
         old_stock = self.eco.stock[cell].copy()
         old_cids, old_qty = self.eco.waste_cid[cell].copy(), self.eco.waste_qty[cell].copy()
-        old_overflow = self.eco.overflow.copy()
+        # The try block below touches overflow only through _store, i.e. only
+        # the selected route's molecular keys. Logging those entries restores
+        # exactly what a full dict copy would, without copying 10k entries.
+        old_overflow_keys = [(cell, int(c)) for c in route['molecular']]
+        old_overflow_vals = [self.eco.overflow.get(k, _MISSING) for k in old_overflow_keys]
         try:
             removed = inv.remove(a, i, cid, route['n'] * extent)
             if not np.isclose(removed, route['n'] * extent, rtol=2e-7, atol=1e-12):
@@ -851,7 +930,11 @@ class Sim:
                 a[k][i] = value
             self.eco.stock[cell] = old_stock
             self.eco.waste_cid[cell], self.eco.waste_qty[cell] = old_cids, old_qty
-            self.eco.overflow = old_overflow
+            for k, v in zip(old_overflow_keys, old_overflow_vals):
+                if v is _MISSING:
+                    self.eco.overflow.pop(k, None)
+                else:
+                    self.eco.overflow[k] = v
             return
         # Account float32 energy storage rounding explicitly as exported work.
         self.energy_heat += heat_total + energy - float(a['energy'][i])
@@ -976,10 +1059,38 @@ class Sim:
         if i is not None:
             self.metrics.note_adoption(cid, int(self.a["id"][i]), self.tick)
 
+    def _mass_array(self):
+        """Per-compound masses; masses never change, so extend the cache."""
+        n = self.chem.n_compounds
+        cache = self.__dict__.get('_mass_array_cache')
+        if cache is None:
+            cache = self.__dict__['_mass_array_cache'] = np.array(
+                [self.chem.mass(c) for c in range(n)])
+        elif len(cache) < n:
+            cache = np.concatenate((cache, np.array(
+                [self.chem.mass(c) for c in range(len(cache), n)])))
+            self.__dict__['_mass_array_cache'] = cache
+        return cache
+
+    def _formation_array(self):
+        """Per-compound formation energies; immutable, so extend the cache."""
+        n = self.chem.n_compounds
+        cache = self.__dict__.get('_formation_array_cache')
+        if cache is None:
+            cache = self.__dict__['_formation_array_cache'] = np.array(
+                [float(self.chem.formation_energy(c)) for c in range(n)],
+                dtype=np.float64)
+        elif len(cache) < n:
+            cache = np.concatenate((cache, np.array(
+                [float(self.chem.formation_energy(c)) for c in range(len(cache), n)],
+                dtype=np.float64)))
+            self.__dict__['_formation_array_cache'] = cache
+        return cache
+
     def _mass_total(self):
         cids = self.a["inv_cid"]
         valid = cids >= 0
-        masses = np.array([self.chem.mass(c) for c in range(self.chem.n_compounds)])
+        masses = self._mass_array()
         total = self.eco.total_mass() + float(np.sum(
             self.a["inv_qty"][valid].astype(np.float64) * masses[cids[valid]]))
         if 'body' in self.a:
@@ -1011,8 +1122,7 @@ class Sim:
         import numpy as np
         chem = self.chem
         try:
-            H = np.array([float(chem.formation_energy(c)) for c in range(chem.n_compounds)],
-                         dtype=np.float64)
+            H = self._formation_array()
         except Exception:
             return 0.0
         total = 0.0
@@ -1081,8 +1191,9 @@ class Sim:
                         + float(getattr(self, "_initial_U", 0.0)) + self.eco.energy_in_total - exported - stored)
             if 'body' in self.a and hasattr(self, '_body_initial_elements'):
                 expected_atoms = self._body_initial_elements + self.body_boundary
-                error = self._element_total() - expected_atoms
-                result.update(element_total=self._element_total().tolist(),
+                element_total = self._element_total()
+                error = element_total - expected_atoms
+                result.update(element_total=element_total.tolist(),
                               element_boundary=self.body_boundary.tolist(),
                               element_error=error.tolist(),
                               element_relative_error=(error / np.maximum(1, expected_atoms)).tolist())
@@ -2244,6 +2355,22 @@ class Sim:
         tick = int(self.tick)
         trades = []
         used = set()
+        # One frozen snapshot per agent per clearing: beliefs never change
+        # mid-clearing, and committed agents leave `used`, so repeats are exact.
+        # A decider whose inputs did not change since the decision (not in
+        # sim._snap_dirty) reuses its decision-time snapshot object, so every
+        # downstream value is identical.
+        decide_cache = getattr(self, '_decide_snaps', None)
+        snap_dirty = getattr(self, '_snap_dirty', None)
+        snap_cache = {}
+        def _snap(x):
+            if (decide_cache is not None and snap_dirty is not None
+                    and x not in snap_dirty and x in decide_cache):
+                return decide_cache[x]
+            s = snap_cache.get(x)
+            if s is None:
+                s = snap_cache[x] = body_snapshot(self, x)
+            return s
         proposers = [int(i) for i in members
                      if a["alive"][i] and int(i) in self._offers
                      and self._offers[int(i)].get("act") in (A_OFFER, A_ACCEPT)
@@ -2272,7 +2399,7 @@ class Sim:
                 if 'body' in a:
                     # Both agents freeze their own current beliefs and prices.
                     # No proposer reads the partner's body to construct an offer.
-                    ps, js = body_snapshot(self, p), body_snapshot(self, j)
+                    ps, js = _snap(p), _snap(j)
                     sp = ps.exchange(inv.contents(a, p), g, q, h, r)
                     sj = js.exchange(inv.contents(a, j), h, r, g, q)
                     if sp <= 0 or sj <= 0:
@@ -2392,6 +2519,10 @@ class Sim:
                 deciders = np.append(deciders, self.player)
         self._observe_batch(deciders)
         autonomous = deciders[~a["is_player"][deciders]]
+        # Fresh per-tick snapshot store: market reuses a decider's portfolio
+        # only when its inputs cannot have changed since the decision (see
+        # _snap_dirty below). Cleared every tick; never crosses ticks.
+        self._decide_snaps = {}
         if getattr(self.cfg, "decider", "legacy") == "energy":
             from .decide_energy import choose as _choose_energy
             actions = _choose_energy(self, autonomous)
@@ -2501,6 +2632,13 @@ class Sim:
         for i, d in actions.items():
             if d["act"] in (A_REACT, A_EXPLORE):
                 self._reaction(i, d)
+        # Agents whose resolution above mutated snapshot inputs (position,
+        # energy, cargo, body memory) need fresh market portfolios; everyone
+        # else reuses the snapshot built at decision time. Invest/consume/
+        # seize resolve after the market, rest/store/tell/imitate/mate and
+        # offers never mutate these inputs, so they stay clean.
+        self._snap_dirty = {i for i, d in actions.items()
+                            if d.get("act") in (A_MOVE, A_HARVEST, A_REACT, A_EXPLORE)}
         for members in occupants.values():
             if not any(i in self._offers for i in members):
                 continue

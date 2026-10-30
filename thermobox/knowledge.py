@@ -147,6 +147,30 @@ def publication_slot(kinds, confidence, i):
 
 
 @njit(cache=True)
+def _census_slot(mcids, stamps, cid):
+    """First slot holding cid, else first empty slot, else oldest-stamp slot.
+
+    Single pass with the same first-match/first-empty/first-minimum rules as
+    flatnonzero/argmin. found is True on a cid match."""
+    match, empty, oldest = -1, -1, 0
+    best_stamp = stamps[0]
+    for s in range(mcids.shape[0]):
+        if mcids[s] == cid:
+            match = s
+            break
+        if empty < 0 and mcids[s] < 0:
+            empty = s
+        if stamps[s] < best_stamp:
+            best_stamp = stamps[s]
+            oldest = s
+    if match >= 0:
+        return match, True
+    if empty >= 0:
+        return empty, False
+    return oldest, False
+
+
+@njit(cache=True)
 def need_attention(memcap, energy, health, kind, prop, base_metab):
     """Allocate precision to present food/safety needs, retaining gene capacity.
 

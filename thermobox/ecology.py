@@ -330,6 +330,9 @@ class Ecology:
         self.n_elements = chem.n_elements
         self.influx_total = 0.0
         self.energy_in_total = 0.0
+        # Formation energies are immutable per compound (chem never retrains
+        # them), so cache them across ticks; atom counts likewise.
+        self._formation_cache = {}
         self.regrowth_rate = 0.025
         self.seed_rate = 1e-6
         self.diffusion_rate = 0.12
@@ -388,6 +391,14 @@ class Ecology:
         self._formation_export += rem
         return rem
 
+    def formation_heat(self, cid):
+        """Cached formation energy of one compound (immutable chemistry)."""
+        cid = int(cid)
+        hit = self._formation_cache.get(cid)
+        if hit is None:
+            hit = self._formation_cache[cid] = float(self.chem.formation_energy(cid))
+        return hit
+
     def _pay_solar(self, cell, need):
         import numpy as np
         need = float(need)
@@ -427,15 +438,21 @@ class Ecology:
     def _retry_overflow(self):
         import numpy as np
         if not self.overflow:
-            return
+            return None
+        # Keys are unique and compare natively; sorting the keys and carrying
+        # the values in one lookup pass beats sorting item tuples.
         keys = sorted(self.overflow)
+        values = np.array([self.overflow[key] for key in keys], dtype=np.float64)
+        key_array = np.asarray(keys, dtype=np.int64)
         placed = _retry_formation_kernel(
-            self.waste_cid, self.waste_qty, np.asarray(keys, dtype=np.int64),
-            np.array([self.overflow[key] for key in keys], dtype=np.float64),
+            self.waste_cid, self.waste_qty, key_array, values,
             getattr(self, 'physical_units', False))
-        for key, done in zip(keys, placed):
-            if done:
-                del self.overflow[key]
+        if placed.any():
+            for k in np.flatnonzero(placed):
+                del self.overflow[keys[k]]
+        # The kernel never mutates values; the caller may reuse this exact
+        # ordering, compacting out placed keys instead of sorting again.
+        return keys, key_array, values, placed
 
     def overflow_mass(self):
         import numpy as np
@@ -495,6 +512,26 @@ class Ecology:
         stability-dependent barrier changes rates by Arrhenius relative to
         that reference. Without a temperature field this is the original law.
         """
+        if temperature is None and 'properties' not in self.chem.__dict__:
+            # Cache only while properties come from Chem's own (per-compound fixed) table; a replaced
+            # property source (instance attribute) is always recomputed.
+            cid = int(cid)
+            cache = self.__dict__.get('_retention_cache')
+            sig = getattr(self.chem, '_property_signature', None)
+            if cache is None or cache[0] is not sig and cache[0] != sig:
+                cache = (sig, {})
+                self.__dict__['_retention_cache'] = cache
+            hit = cache[1].get(cid)
+            if hit is None:
+                hit = cache[1][cid] = self._weathering_retention_uncached(cid, None)
+            return hit
+        if temperature is None:
+            return self._weathering_retention_uncached(int(cid), None)
+        temperature = np.asarray(temperature, dtype=np.float64)
+        return self._weathering_retention_uncached(cid, temperature)
+
+    def _weathering_retention_uncached(self, cid, temperature):
+        """Uncached retention computation shared by both call paths."""
         if cid < self.n_elements:
             rate, barrier = -np.log(.98), 0.1
         else:
@@ -734,33 +771,51 @@ class Ecology:
     def _react_waste_formation(self, cells=None):
         import numpy as np
         from .energy import required_work
+        chem, rng = self.chem, self.rng
+        waste_cid, waste_qty = self.waste_cid, self.waste_qty
+        stock = self.stock
+        overflow = self.overflow
+        n_elements = self.n_elements
+        formation_heat = self.formation_heat
+        candidate_reactions = chem.candidate_reactions
+        react = chem.react
+        solar_budget = self._solar_budget
+        store = self._store_formation
         seq = range(self.n_cells) if cells is None else cells
         # Snapshot in dict insertion order. A reaction only changes its own
         # cell; refresh that row on a repeated cell in a caller-provided seq.
+        # Only visited cells ever consult the store, so entries elsewhere
+        # skip the grouping work.
+        if cells is None:
+            wanted = None
+        else:
+            wanted = set(seq)
         overflow_rows = {}
-        for (cc, cid), q in self.overflow.items():
+        for (cc, cid), q in overflow.items():
+            if wanted is not None and cc not in wanted:
+                continue
             overflow_rows.setdefault(cc, []).append((cid, q))
         visited = set()
         for cell in seq:
             contents = {int(c): float(q) for c, q in zip(
-                self.waste_cid[cell], self.waste_qty[cell]) if c >= 0 and q >= 0.05}
+                waste_cid[cell], waste_qty[cell]) if c >= 0 and q >= 0.05}
             if cell in visited:
-                overflow_rows[cell] = [(c, q) for (cc, c), q in self.overflow.items()
+                overflow_rows[cell] = [(c, q) for (cc, c), q in overflow.items()
                                        if cc == cell]
             visited.add(cell)
             for c2, q in overflow_rows.get(cell, ()):
                 contents[int(c2)] = contents.get(int(c2), 0.0) + float(q)
             dissolved = -1
             contact = getattr(self, 'mineral_contact', 0.0)
-            if contact > 0 and self.rng.random() < contact:
-                dissolved = int(self.rng.integers(self.n_elements))
-                available = min(2.0, float(self.stock[cell, dissolved]))
+            if contact > 0 and rng.random() < contact:
+                dissolved = int(rng.integers(n_elements))
+                available = min(2.0, float(stock[cell, dissolved]))
                 if available >= .05:
                     contents[dissolved] = contents.get(dissolved, 0.0) + available
             if not contents:
                 continue
-            candidates = self.chem.candidate_reactions(sorted(contents), self.rng, join_trials=4)
-            for idx in self.rng.permutation(len(candidates)):
+            candidates = candidate_reactions(sorted(contents), rng, join_trials=4)
+            for idx in rng.permutation(len(candidates)):
                 rxn = candidates[int(idx)]
                 try:
                     extent = min(1.0, min(contents.get(c, 0) / q for c, q in rxn.consumes.items()))
@@ -768,8 +823,8 @@ class Ecology:
                     continue
                 if extent <= 0:
                     continue
-                dH = (sum(float(self.chem.formation_energy(c)) * q for c, q in rxn.produces.items())
-                      - sum(float(self.chem.formation_energy(c)) * q for c, q in rxn.consumes.items()))
+                dH = (sum(formation_heat(c) * q for c, q in rxn.produces.items())
+                      - sum(formation_heat(c) * q for c, q in rxn.consumes.items()))
                 catalyst = next((c for c in rxn.catalysts if c not in rxn.consumes
                                  and contents.get(c, 0) >= .05), None)
                 barrier = rxn.barrier * (.5 if catalyst is not None else 1.)
@@ -783,38 +838,38 @@ class Ecology:
                     else:
                         paid = need
                     if extent <= 1e-6:
-                        self._solar_budget[cell] += paid
+                        solar_budget[cell] += paid
                         continue
-                result = self.chem.react({c: q / extent for c, q in contents.items()}, rxn,
-                                         energy_in=unit_need,
-                                         catalyst=catalyst)
+                result = react({c: q / extent for c, q in contents.items()}, rxn,
+                               energy_in=unit_need,
+                               catalyst=catalyst)
                 if not result.ok:
                     # fund actual barrier if our estimate was short
-                    self._solar_budget[cell] += paid
+                    solar_budget[cell] += paid
                     continue
                 for cid, qty in result.consumed.items():
                     needed = qty * extent
-                    slots = np.flatnonzero(self.waste_cid[cell] == cid)
+                    slots = np.flatnonzero(waste_cid[cell] == cid)
                     if slots.size:
                         slot = int(slots[0])
-                        taken = min(needed, float(self.waste_qty[cell, slot]))
-                        self.waste_qty[cell, slot] = max(0, float(self.waste_qty[cell, slot]) - taken)
+                        taken = min(needed, float(waste_qty[cell, slot]))
+                        waste_qty[cell, slot] = max(0, float(waste_qty[cell, slot]) - taken)
                         needed -= taken
-                        if self.waste_qty[cell, slot] <= 0:
-                            self.waste_cid[cell, slot] = -1
+                        if waste_qty[cell, slot] <= 0:
+                            waste_cid[cell, slot] = -1
                     if needed > 1e-12:
                         key = (cell, int(cid))
-                        if key in self.overflow:
-                            take = min(needed, float(self.overflow[key]))
-                            self.overflow[key] = float(self.overflow[key]) - take
+                        if key in overflow:
+                            take = min(needed, float(overflow[key]))
+                            overflow[key] = float(overflow[key]) - take
                             needed -= take
-                            if self.overflow[key] <= 1e-12:
-                                del self.overflow[key]
+                            if overflow[key] <= 1e-12:
+                                del overflow[key]
                     if needed > 0:
-                        assert cid == dissolved and needed <= float(self.stock[cell, cid]) + 1e-6
-                        self.stock[cell, cid] = max(0, float(self.stock[cell, cid]) - needed)
+                        assert cid == dissolved and needed <= float(stock[cell, cid]) + 1e-6
+                        stock[cell, cid] = max(0, float(stock[cell, cid]) - needed)
                 for cid, qty in result.produced.items():
-                    self._store(cell, cid, qty * extent)
+                    store(cell, cid, qty * extent)
                 self._formation_export += paid - dH * extent
                 break
 
@@ -861,8 +916,14 @@ class Ecology:
         """Formation step: budget already opened by Sim; never re-registers solar."""
         import numpy as np
         self._regrow()
-        self._retry_overflow()
+        # A placement-free retry leaves the store untouched (and its kernel
+        # never mutates the values), so the weather block below reuses the
+        # exact same ordering instead of sorting the store twice per tick.
+        retry_cache = self._retry_overflow()
         weathering = {}
+        self._ensure_atom_counts()
+        _atom_counts = self._atom_counts
+        _formation_heat = self.formation_heat
         # weathering with signed dH + shared work rule
         for cid in np.unique(self.waste_cid):
             if cid < 0 or cid < self.n_elements:
@@ -872,8 +933,8 @@ class Ecology:
             retention = self.weathering_retention(int(cid))
             retention = np.broadcast_to(np.asarray(retention).reshape(-1, 1), mask.shape)
             target = before_qty * (1.0 - retention)
-            H = float(self.chem.formation_energy(int(cid)))
-            counts = np.bincount(self.chem.graph(int(cid))[0], minlength=self.n_elements)
+            H = _formation_heat(cid)
+            counts = _atom_counts[int(cid)]
             weathering[int(cid)] = (float(retention[0, 0]), H, counts)
             # Keep NumPy's original slot reduction and sorted cid traversal.
             wants = target.sum(axis=1)
@@ -882,29 +943,42 @@ class Ecology:
                 int(cid), np.flatnonzero(wants > 1e-12), wants,
                 before_qty.sum(axis=1), H, counts, self._formation_export,
                 getattr(self, 'physical_units', False))
+        elem_mask = ((self.waste_cid >= 0)
+                     & (self.waste_cid < self.n_elements))
+        recycled_all = np.where(elem_mask, self.waste_qty * .02, 0)
+        self.waste_qty -= recycled_all
         for elem in range(self.n_elements):
-            mask = self.waste_cid == elem
-            fraction = .02
-            recycled = np.where(mask, self.waste_qty * fraction, 0)
-            self.waste_qty -= recycled
-            self.stock[:, elem] += recycled.sum(axis=1)
+            self.stock[:, elem] += (recycled_all
+                                    * (self.waste_cid == elem)).sum(axis=1)
         # Sorted (cell, cid) order also defines solar consumption and float32
         # stock additions. Preserve it in the overflow kernel, without a sum.
         if self.overflow:
-            keys = sorted(self.overflow)
-            key_array = np.asarray(keys, dtype=np.int64)
-            values = np.array([self.overflow[key] for key in keys], dtype=np.float64)
+            if retry_cache is not None and len(retry_cache[0]) - int(retry_cache[3].sum()) == len(self.overflow):
+                keys, key_array, values, placed = retry_cache
+                if placed.any():
+                    # Compacting a sorted subsequence preserves sorted order
+                    # exactly, without sorting the store twice per tick.
+                    keep = ~placed
+                    keys = [k for k, kp in zip(keys, keep) if kp]
+                    key_array = key_array[keep]
+                    values = values[keep]
+            else:
+                # Keys are unique and compare natively; sorting the keys and
+                # carrying the values in one lookup pass beats item tuples.
+                keys = sorted(self.overflow)
+                values = np.array([self.overflow[key] for key in keys], dtype=np.float64)
+                key_array = np.asarray(keys, dtype=np.int64)
             retentions = np.ones(self.chem.n_compounds, dtype=np.float64)
             energies = np.zeros(self.chem.n_compounds, dtype=np.float64)
             self._ensure_atom_counts()
-            for cid in np.unique(key_array[:, 1]):
+            for cid in dict.fromkeys(int(c) for _, c in keys):
                 if cid < self.n_elements:
                     continue
                 if cid in weathering:
                     retentions[cid], energies[cid], _ = weathering[cid]
                 else:
-                    retentions[cid] = float(self.weathering_retention(int(cid)))
-                    energies[cid] = float(self.chem.formation_energy(int(cid)))
+                    retentions[cid] = self.weathering_retention(cid)
+                    energies[cid] = _formation_heat(cid)
             changed = _weather_overflow_kernel(
                 self.stock, self._solar_budget, key_array, values,
                 retentions, energies, self._atom_counts,
