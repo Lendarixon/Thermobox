@@ -9,7 +9,9 @@ energy, generation, cause.
 from __future__ import annotations
 
 
-def objectives(record):
+def objectives(record, energy_goal=200):
+    """energy_goal: 200 in lab worlds; in SI body worlds the game passes 90% of the body's energy-store capacity."""
+    goal = int(energy_goal)
     ticks_alive = record.get("ticks_alive", 0)
     children = record.get("children", 0)
     recipes = record.get("recipes", 0)
@@ -21,7 +23,7 @@ def objectives(record):
         ("Raise a child", children >= 1, f"{min(children, 1)}/1"),
         ("Discover a reaction", recipes >= 1, f"{min(recipes, 1)}/1"),
         ("Complete a trade", trades >= 1, f"{min(trades, 1)}/1"),
-        ("Store 200 energy", peak_energy >= 200, f"{int(min(peak_energy, 200))}/200")
+        ("Store %d energy" % goal, peak_energy >= goal, f"{int(min(peak_energy, goal))}/{goal}")
     ]
 
 

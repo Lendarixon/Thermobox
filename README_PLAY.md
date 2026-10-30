@@ -58,7 +58,7 @@ In menus: `Up`/`Down`/`W`/`S` navigate, `Enter` confirms, `Esc`/`X` closes, `A` 
 ### Rules, Autopilot, and Goals
 - **Autopilot (`P`)**: Delegates decisions to standard NPC utility logic. Manual queued actions take priority.
 - **Rules (`X`)**: Custom if-then rules evaluated top-to-bottom. Starter rules eat when hungry, seek plants, and rest when hurt. Editable conditions: `energy_lt`, `health_lt`, `inv_has`, `inv_missing`, `hungry`.
-- **Goals**: 5 life milestones: *Survive 500 ticks*, *Raise a child*, *Discover a reaction*, *Complete a trade*, *Store 200 energy*.
+- **Goals**: 5 life milestones: *Survive 500 ticks*, *Raise a child*, *Discover a reaction*, *Complete a trade*, *Store energy* (200 in the legacy world; 90% of the body's energy-store capacity in the default world).
 - **Lineage Score**: `ticks_alive + 100*children + 50*recipes + 50*trades`, accumulated across all generations. On death, control transfers to an eligible nearby child or a newborn.
 
 ### Legacy World (`--legacy`)
@@ -68,5 +68,4 @@ Runs the former fixed setup: 1,500 agents on a 48x48 grid, random chemistry grap
 - **Founding Population**: Founders (100 small, 300 medium, 600 large) are a declared initial condition far below the physical carrying capacity of the generated map (tens of millions of human-scale organisms on a 48x48 km medium map; reported in the world config as `capacity_info`).
 - **Reproduction Pace**: Human-scale organisms must double their full CHNOPS body mass (reach 2.0 birth units) through intake; binary fission is rare within a typical single play session.
 - **Model Approximations**: Certain numbers remain modeling conventions documented in `docs/CONSISTENCY_AUDIT_p8h.md` (e.g., bulk soil depth, open protein turnover applied across all elements, lumped regolith stock).
-- **Unbounded energy store**: an organism's free energy has no physical storage limit yet (it should be bounded by body tissue such as fat); well-fed organisms hoard far more than a body could hold, so the 'Store 200 energy' goal is easy in the default world.
 - **Simulation Speed**: Physical chemistry and agent updates run at 14-18 ticks/second on the default small map and ~8 on medium through the game.

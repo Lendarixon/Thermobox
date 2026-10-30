@@ -429,7 +429,8 @@ class Game:
 
     def goal_lines(self):
         try:
-            obs = objectives(dict(self.tracker.current))
+            cap = getattr(self.sim, 'body_energy_cap', None)
+            obs = objectives(dict(self.tracker.current), int(0.9 * cap) if cap else 200)
         except (ValueError, TypeError, AttributeError):
             obs = []
         return ['%s %s %s' % ('[x]' if done else '[ ]', name, progress)
