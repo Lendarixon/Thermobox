@@ -220,12 +220,9 @@ def choose_life_basis(mean_T_K):
         scores[s] = float(score)
         why[s] = ("valence %d, self-bond %.0f kJ/mol (%.1f RT at mean T), "
                   "%d bond pairs" % (v, self_e.get(s, 0.0), catenation, n))
-    winner = max(scores, key=lambda s: (scores[s], s == "C"))
-    # deterministic: ties broken toward C only if C ties for first
+    # Deterministic and neutral: exact ties broken by symbol order, never toward a favoured element.
     top = max(scores.values())
-    tied = sorted(s for s, sc in scores.items() if sc == top)
-    if "C" in tied:
-        winner = "C"
+    winner = sorted(s for s, sc in scores.items() if sc == top)[0]
     return {"element": winner, "scores": scores, "reasons": why,
             "RT_mean_kJ_per_mol": float(rt_mean), "self_bond_kJ_per_mol": dict(self_e)}
 
