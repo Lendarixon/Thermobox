@@ -43,3 +43,14 @@ CHNOPS body physics, not of a market rule. Spatial uniformity does not remove it
 only by place). Total trade counts are NOT comparable across ablations (populations differ: single-element bodies
 divide and multiply). After the energy cap, total trade rises ~5x (surplus energy is worthless, goods move) and the
 element-complementary share falls to ~15%; the remaining trades are not yet explained.
+
+## Final code (9d18fb8: first-order turnover + capability value + energy cap), medium 300-cohort, 600 ticks
+| ablation | seed | trades | per agent-tick | deficit-reducing for both | share | alive end | births |
+|---|---|---|---|---|---|---|---|
+| none | 1 | 633 | 0.00352 | 93 | 15% | 300 | 0 |
+| none | 2 | 904 | 0.00502 | 155 | 17% | 300 | 0 |
+| uniform | 1 | 508 | 0.00282 | 73 | 14% | 300 | 0 |
+| uniform | 2 | 760 | 0.00424 | 131 | 17% | 299 | 0 |
+| single | 1 | 3251 | 0.00900 | 0 | 0% | 926 | 3521 |
+| single | 2 | 4136 | 0.00894 | 0 | 0% | 1544 | 6359 |
+Same reading: element-complementary exchange exists only with multi-element bodies (0 in 7 of 7 single-element runs overall).
