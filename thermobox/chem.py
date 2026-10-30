@@ -874,8 +874,14 @@ class Chem(ChemAPI):
                 if key not in self._join_cache:
                     bonds = opened(aa, ab, i) + tuple((u + len(aa), v + len(aa), o)
                                                      for u, v, o in opened(ba, bb, j))
-                    self._join_cache[key] = self.intern(aa + ba, bonds + ((i, j + len(aa), 1),))
+                    try:
+                        self._join_cache[key] = self.intern(aa + ba, bonds + ((i, j + len(aa), 1),))
+                    except ValueError:
+                        # The new bond does not exist in this chemistry (real-element table): no product.
+                        self._join_cache[key] = -1
                 product = self._join_cache[key]
+                if product < 0:
+                    continue
                 reactions.append(self._reaction(dict(Counter((a, b))), [product], catalysts))
         for cid in selected:
             # Stable, repeatedly used units are opaque at this search scale.
