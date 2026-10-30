@@ -15,11 +15,15 @@
   38f65c5700cee7d2 / d76c74712654af7e), scripts/play_accept.py (default world through ui.game.Game).
 - Trade: present without trade rules (~180-235 per 1000 ticks, 300 founders); ablations: uniform resources no change,
   single-element body ~35% fewer per agent-tick (not zero) -> reports/p8h_trade/SUMMARY.md.
-- Open: speed ~9-13 ticks/s on medium (target 12 borderline); free energy store unbounded (no fat/tissue limit);
-  CHNOPS organisms practically never reproduce in a session (bodies must double; human reproduction not modelled);
-  fitted factors in planet_gen (insolation shape, liquid availability, Ea=E/8, movement) and the Weibull ageing shape;
-  reservoir atoms at H=0 reference (free-atom chemistry releases energy forming molecules); OpenCode workers ignore
-  isolated copies (write into the main repo) - use Codex for isolated work or run one OpenCode worker at a time.
+- Final state (09:05): default size small (32x32 km, 100 founders), 14-18 ticks/s through the game; play_accept
+  5 seeds x 2000 ticks: 101/101 alive throughout (population floor added), trades 523-683 per seed; body free energy
+  capped by fat capacity; first-order body turnover; capability value of the limiting element in choose_body.
+  Default-world gate (small, 60 ticks): 3c387bfa7b567c15 / 33a0b3ecafb367c3.
+- Open: body H/O plateau below birth level (~0.7/0.83, phi < 1); medium ~8 ticks/s; action scales still in parcels
+  (carry ~10-14 parcels = hundreds of kg in SI); CHNOPS organisms practically never reproduce in a session;
+  fitted factors in planet_gen and the Weibull ageing shape; reservoir atoms at H=0 reference; founders' memory
+  chosen from the true best route (declared initial condition); OpenCode workers ignore isolated copies (write into
+  the main repo) - use Codex for isolated work or run one OpenCode worker at a time.
 
 # HANDOFF (updated 13:10)
 State: everything committed locally (no push). 521 tests pass (1 xfail by design). Read MORNING_REPORT.md first.
