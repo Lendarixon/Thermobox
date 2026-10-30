@@ -214,8 +214,14 @@ class Game:
             slot = dict(kind=m.get('kind', '?'), subject=int(sid), value=value,
                         conf_eff=float(m.get('conf_eff', 0)), age_ticks=int(m.get('age_ticks', 0)),
                         src=int(m.get('src', -1)), hops=int(m.get('hops', 0)))
+            resource = m.get('resource')
+            if resource is not None and slot['kind'] == 'place':
+                # Body worlds code one memory per (cell, resource): 0/1 biomass kinds, 2+e free element e.
+                slot['value'][0] = -1.0 - resource if resource < 2 else float(resource - 2)
             try:
                 body = knowledge_line(slot, width, name)
+                if resource is not None and resource >= 2 and body.startswith('Matter'):
+                    body = name(resource - 2) + body[len('Matter'):]
             except (ValueError, TypeError, IndexError, KeyError):
                 body = '%s %s' % (slot['kind'], self.label(sid) if slot['kind'] != 'place' else sid)
             result.append('%02d %s' % (n, body))

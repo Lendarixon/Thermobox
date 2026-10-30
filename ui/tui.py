@@ -77,6 +77,10 @@ def frame(game):
             row += symbol
         lines.append(row)
     lines.append('TRAITS ' + ' '.join('%s=%.2g' % item for item in v.get('traits', {}).items()))
+    if v.get('body') and v.get('symbols'):
+        from ui.text import body_lines
+        n = len(v['symbols'])
+        lines.append('BODY ' + ' | '.join(body_lines(v['body'][:n], v['body_birth'][:n], v['symbols'])))
     lines.append('INVENTORY ' + (', '.join('%s:%.2f' % (game.label(c), q) for c, q in v.get('inv', {}).items()) or '(empty)'))
     lines.append('AUTOPILOT [P] %s | X: %d editable rules' %
                  ('ON' if game.autopilot else 'OFF', len(game.sim.player_rules)))

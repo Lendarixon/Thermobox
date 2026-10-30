@@ -196,10 +196,18 @@ class Window:
         self.panel((650, 58, 274, 330), 'YOUR AGENT #%s' % v.get('id', '?'))
         lines = ['Energy %.2f' % v.get('energy', 0), 'Health %.1f%%' % (100 * v.get('health', 0)),
                  'Age %d ticks | generation %d' % (v.get('age', 0), g.generation),
-                 '', 'GENES AS TRAITS']
-        traits = list(v.get('traits', {}).items())
-        for i in range(0, len(traits), 3):
-            lines.append('  '.join('%s %.2g' % (k, value) for k, value in traits[i:i + 3]))
+                 '']
+        if v.get('body') and v.get('symbols'):
+            # Elemental body: fill per required element in birth units (2.0 = ready to divide).
+            from ui.text import body_lines
+            n = len(v['symbols'])
+            lines.append('BODY (birth units, 2.0 = can divide)')
+            lines += body_lines(v['body'][:n], v['body_birth'][:n], v['symbols'])
+        else:
+            lines.append('GENES AS TRAITS')
+            traits = list(v.get('traits', {}).items())
+            for i in range(0, len(traits), 3):
+                lines.append('  '.join('%s %.2g' % (k, value) for k, value in traits[i:i + 3]))
         lines += ['', 'INVENTORY']
         lines += ['%s: %.2f' % (g.label(c), q) for c, q in v.get('inv', {}).items()]
         if not v.get('inv'):
