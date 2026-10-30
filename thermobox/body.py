@@ -158,29 +158,23 @@ def processing_value(stock, consumes, delivered, net, upfront, deficit, prices, 
     possible = ((inputs == 0) | (s > 0)).all(axis=1)
     inputs, atoms, n, w = inputs[possible], atoms[possible], n[possible], w[possible]
     k = len(n)
-    spent, total = np.zeros(k, dtype=bool), 0.0
     if not k:
         return 0.0
-    for delay in range(1, k + 1):
-        q = np.divide(s, inputs, out=np.full(inputs.shape, np.inf), where=inputs > 0).min(axis=1)
-        filling = (atoms > 0) & (need > 0)
-        breakpoint = np.divide(need, atoms, out=np.full(atoms.shape, np.inf), where=filling).min(axis=1)
-        q = np.minimum(q, breakpoint)
-        unit_work = w + syn * ((atoms * filling) @ m)
-        affordable = np.divide(e, unit_work, out=np.full(k, np.inf), where=unit_work > 0)
-        q = np.minimum(q, affordable)
-        kept = np.minimum(need, q[:, None] * atoms)
-        assembly = syn * (kept @ m)
-        scores = np.where(spent, 0, g ** delay * (q * n - assembly + kept @ p))
-        j = int(np.argmax(scores))
-        if scores[j] <= 0:
-            break
-        s = np.maximum(0, s - q[j] * inputs[j])
-        need = np.maximum(0, need - kept[j])
-        e = max(0, e + q[j] * n[j] - assembly[j])
-        total += scores[j]
-        spent[j] = True
-    return float(total)
+    # Greedy portfolio loop in numba (same rules; reference NumPy version kept in tests/test_body_fast.py).
+    from .body_fast import planner
+    return float(planner(s, np.ascontiguousarray(inputs), np.ascontiguousarray(atoms), np.ascontiguousarray(n),
+                         np.ascontiguousarray(w), need, p, m, float(e), float(syn), float(g)))
+
+
+def processing_value_trusted(stock, consumes, delivered, net, upfront, deficit, prices, energy, assembly_mass,
+                             k_syn, gamma):
+    """processing_value for internal callers whose float64 arrays are built and validated once
+    (decide_energy.BodySnapshot): no per-call copies or checks; identical arithmetic."""
+    from .body_fast import planner
+    if not len(net):
+        return 0.0
+    return float(planner(stock, consumes, delivered, net, upfront, deficit, prices, assembly_mass,
+                         float(energy), float(k_syn), float(gamma)))
 
 
 def exchange_surplus(before, after, charged_work=0.0):

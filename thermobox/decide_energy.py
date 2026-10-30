@@ -797,7 +797,7 @@ class BodySnapshot:
         self.cache = {}
 
     def value(self, cargo, *, energy=None, deficit=None, environment=None):
-        from .body import processing_value
+        from .body import processing_value_trusted as processing_value
         stock = np.r_[[cargo.get(c, 0.) for c in self.cids], self.environment if environment is None else environment]
         cached = energy is None and deficit is None and environment is None
         if cached:
