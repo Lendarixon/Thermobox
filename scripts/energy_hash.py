@@ -15,11 +15,11 @@ from thermobox.contracts import WorldConfig, AGENT_FIELDS
 from thermobox.sim import Sim
 
 
-def run_hash(seed, ticks, extra):
+def run_hash(seed, ticks, extra, thermo="legacy"):
     cfg = WorldConfig(seed=seed, width=24, height=24, n_agents=300, max_agents=2000, decider="energy")
     for k, v in extra.items():
         setattr(cfg, k, v)
-    s = Sim(cfg)
+    s = Sim(cfg, thermodynamics=thermo)
     t0 = time.time()
     for _ in range(ticks):
         s.step()
@@ -54,7 +54,8 @@ if __name__ == "__main__":
     ap.add_argument("--ticks", type=int, default=200)
     ap.add_argument("--seeds", default="1,2,3")
     ap.add_argument("--cfg", default="")
+    ap.add_argument("--thermo", default="legacy", choices=["legacy", "formation"])
     args = ap.parse_args()
     extra = parse_cfg(args.cfg)
-    rows = [run_hash(int(s), args.ticks, extra) for s in args.seeds.split(",")]
+    rows = [run_hash(int(s), args.ticks, extra, args.thermo) for s in args.seeds.split(",")]
     print(json.dumps(rows))
