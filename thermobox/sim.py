@@ -2740,7 +2740,16 @@ class Sim:
             if skip_death:
                 old_death = np.zeros(len(alive), dtype=bool)
             else:
-                lifespans = self.cfg.ticks_per_day * 50 * (0.6 + genome[:, G_LONGEV])
+                ref_days = self.__dict__.get('_ref_life_days')
+                if ref_days is None:
+                    ref_days = 50.0
+                    if getattr(self.eco, 'physical_units', False):
+                        # SI worlds: 1 tick is a physical hour, the organism is human-scale; the reference age
+                        # is cited life expectancy, not the lab worlds' 50 'days'.
+                        from .world_geo import load_world_scale
+                        ref_days = 365.25 * float(load_world_scale()['organism']['life_expectancy_years'])
+                    self._ref_life_days = ref_days
+                lifespans = self.cfg.ticks_per_day * ref_days * (0.6 + genome[:, G_LONGEV])
                 if getattr(self, "layers", None):
                     for layer in self.layers:
                         lm = layer.lifespan_multiplier(alive)

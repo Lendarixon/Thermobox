@@ -2,9 +2,9 @@
   "id": "surface_SI_v1",
   "scope": "chnops_v1 geography worlds; body_model=off retains the historical compatibility simulation",
   "cell_edge_m": 1000.0,
-  "avogadro_per_mol": 6.02214076e23,
+  "avogadro_per_mol": 6.02214076e+23,
   "avogadro_source": "Exact SI definition of the mole since 2019: https://www.bipm.org/en/si-base-units/mole",
-  "aqueous_diffusion_m2_s": 2.299e-9,
+  "aqueous_diffusion_m2_s": 2.299e-09,
   "diffusion_source": "Holz, Heil & Sacco 2000, water self-diffusion at 298.15 K, https://doi.org/10.1039/B005319H; primary-author calibration table reproduced in Bruker diffusion manual Table B.10. This is the reference mobility for the unresolved aqueous waste mixture, not a measured diffusion coefficient for every solute.",
   "cell_note": "A 1 km square surface patch, a spatial discretisation (not an abundance fit). Human-scale walkers can cross this distance within the default one-hour tick. Perception samples landscape cells, not individual distant molecules.",
   "regolith_depth_m": 1.0,
@@ -17,7 +17,14 @@
   "reservoir_note": "Land solvent depth = regolith_depth * (1-bulk_density/particle_density) * planet_gen liquid availability. Ocean solvent depth = mixed_depth * liquid availability. Regolith is a finite accessible inventory, not a per-tick weathering grant; atmospheric column is the full pressure-corrected column. No kinetic or land-mean normalisation is applied to inventories.",
   "organism": {
     "description": "Human-sized CHNOPS omnivore accounting proxy, with reference-man wet elemental composition. Binary fission is an explicit synthetic-organism extrapolation, not human reproduction. Unrepresented Ca/K/Na/Mg/trace mass is excluded, never reassigned to CHNOPS.",
-    "birth_element_kg": {"C": 16.0, "H": 7.0, "O": 43.0, "N": 1.8, "P": 0.78, "S": 0.14},
+    "birth_element_kg": {
+      "C": 16.0,
+      "H": 7.0,
+      "O": 43.0,
+      "N": 1.8,
+      "P": 0.78,
+      "S": 0.14
+    },
     "parcel_definition": "One parcel is the amount of carbon in one reference birth body: birth_element_kg[C]*1000/atomic_mass[C] mol. Every stock, compound, body and flux uses this same amount of substance; no per-element scale.",
     "basal_kJ_day": 6670.0,
     "protein_breakdown_g_kg_day": 2.12,
@@ -25,7 +32,9 @@
     "reference_water_kg": 42.0,
     "protein_nitrogen_mass_fraction": 0.16,
     "walking_net_J_kg_m": 2.4,
-    "physiology_note": "Gross protein breakdown divided by reference protein mass (body N / 0.16) defines fractional turnover. Applying this to all body elements with no salvage remains the explicit B1 open-turnover approximation. Assembly uses the existing ATP-per-dry-gram chemical-work reference; wet-body retained mass is corrected by the reference dry fraction. Neither is a measured human fission rate."
+    "physiology_note": "Gross protein breakdown divided by reference protein mass (body N / 0.16) defines fractional turnover. Applying this to all body elements with no salvage remains the explicit B1 open-turnover approximation. Assembly uses the existing ATP-per-dry-gram chemical-work reference; wet-body retained mass is corrected by the reference dry fraction. Neither is a measured human fission rate.",
+    "life_expectancy_years": 73.3,
+    "life_expectancy_source": "WHO World Health Statistics 2021: global life expectancy at birth 73.3 years (2019). Used as the reference age scale of the existing Weibull ageing hazard in SI worlds (the hazard shape itself remains a listed convention, docs/CONSISTENCY_AUDIT_p8h.md)."
   },
   "sources": {
     "composition": "ICRP 1975 Publication 23, Report of the Task Group on Reference Man, whole-body chemical composition: https://www.icrp.org/publication.asp?id=ICRP+Publication+23&lang=en",
