@@ -120,14 +120,23 @@ class Game:
 
     def planet_summary(self):
         """One-line planet summary (solvent, life basis, mean temperature)."""
+        text = ''
         try:
-            terrain = getattr(self.geo_layer, 'terrain', None) or {}
-            planet = terrain.get('planet') or {}
+            planet = getattr(self.geo_layer, 'planet', None) or {}
+            if not planet:
+                terrain = getattr(self.geo_layer, 'terrain', None) or {}
+                planet = terrain.get('planet') or {}
+            if not planet:
+                planet = getattr(self.sim.cfg, 'planet_info', None) or {}
             if isinstance(planet.get('summary'), str):
-                return planet['summary']
+                text = planet['summary']
         except (AttributeError, TypeError):
             pass
-        return ''
+        cap = (getattr(self.sim.cfg, 'capacity_info', None) or {}).get('predicted')
+        if cap:
+            # Founders are a declared initial condition far below what the land could feed (full capture bound).
+            text = (text + ' | ' if text else '') + 'land could feed ~%.2g' % float(cap)
+        return text
 
     def label(self, cid):
         try:
