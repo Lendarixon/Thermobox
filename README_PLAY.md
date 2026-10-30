@@ -69,4 +69,5 @@ Runs the former fixed setup: 1,500 agents on a 48x48 grid, random chemistry grap
 - **Reproduction Pace**: Human-scale organisms must double their full CHNOPS body mass (reach 2.0 birth units) through intake; binary fission is rare within a typical single play session.
 - **Model Approximations**: Certain numbers remain modeling conventions documented in `docs/CONSISTENCY_AUDIT_p8h.md` (e.g., bulk soil depth, open protein turnover applied across all elements, lumped regolith stock).
 - **Unbounded energy store**: an organism's free energy has no physical storage limit yet (it should be bounded by body tissue such as fat); well-fed organisms hoard far more than a body could hold, so the 'Store 200 energy' goal is easy in the default world.
-- **Simulation Speed**: Physical chemistry and agent updates run at a few to ~10 ticks/second on medium maps.
+- **Population collapse**: the private value of a body element is its procurement cost, without the value of staying alive; abundant essentials (H, O) are neglected and the founders die of element deficiency around tick 1800-2000 (~75-80 game days). Next fix: survival value in element prices.
+- **Simulation Speed**: Physical chemistry and agent updates run at ~8 ticks/second on medium maps through the game (measured 7.7-7.9 over 300 ticks).
