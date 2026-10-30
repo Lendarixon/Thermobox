@@ -18,12 +18,13 @@ ACTION_NAMES = {A_MOVE: 'move', A_HARVEST: 'harvest', A_CONSUME: 'consume',
                 A_EXPLORE: 'experiment', A_REST: 'rest', A_STORE: 'store'}
 
 HELP_LINES = (
-    'A life in a chemical world',
+    'A life in a chemical world: one physics from planet to economy',
     'Space starts / pauses time. Begin paused and choose your pace with 1-5.',
-    'MAP: black fog is unknown. You see only what your agent knows.',
-    'Dim tiles are old observations, not live reports. Dots are seen agents;',
-    'larger dots mean greater strength. The white ring marks you.',
-    'YOUR AGENT: energy pays for life; harvest plants (H), then consume (C).',
+    'MAP: a generated planet; zone names (tundra, savanna...) only label climate.',
+    'Black fog is unknown; dim tiles are old observations. Dots are seen agents.',
+    'BODY: you are made of elements (C H O N P S); bars show each in birth units.',
+    'Food is what plants build from CO2, water and light; eating burns it with O2.',
+    'The lowest bar limits you. Others may hold what you lack: trade (T) or take.',
     'KNOWLEDGE: observations and stories, sorted by confidence. PgUp/PgDn scroll.',
     'Confidence fades with time. Source and hops help you judge a report.',
     'X RULES: starter rules eat when hungry, seek plants, and rest when hurt.',
