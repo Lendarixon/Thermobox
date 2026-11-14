@@ -475,7 +475,8 @@ func _update_agent_overlays(rec: Dictionary, bn: Node3D, aid: int, dist: float =
 		if show_lbl:
 			var ad: Dictionary = rec.get("data", {}) as Dictionary
 			var act: String = String(ad.get("act", "idle"))
-			lbl.text = "#%d · %s" % [aid, act]
+			var nm: String = String(ad.get("label", ""))
+			lbl.text = ("%s · %s" % [nm, act]) if not nm.is_empty() else ("#%d · %s" % [aid, act])
 			lbl.pixel_size = 0.011 * marker_scale
 			var head_top_y: float = float(bn.get_meta("head_top_y", 1.7))
 			var lbl_y: float = head_top_y + 0.45 + 0.35 * marker_scale

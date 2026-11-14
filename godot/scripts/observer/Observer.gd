@@ -8,8 +8,11 @@ signal agent_selected(agent_id: int)
 
 const SPEED_INTERVALS: Array[float] = [0.0, 2.0, 0.5, 0.125, 0.125]
 const SPEED_TICKS: Array[int] = [0, 1, 1, 1, 4]
+const DAWN_STEP_TICKS: int = 2
+const DEFAULT_DAY_TICKS: int = 24
 
 const ObserverExposureScript := preload("res://scripts/observer/ObserverExposure.gd")
+const ObserverDawnOverlayScript := preload("res://scripts/ui/ObserverDawnOverlay.gd")
 
 var bridge: BridgeClient = BridgeClient.new()
 var field: TerrainField = TerrainField.new()
@@ -40,6 +43,12 @@ var _star_radius_m: float = 6.957e8
 var _orbit_m: float = 1.496e11
 var _events_cursor: int = 0
 var _pause_menu: PauseMenu = null
+var _dawn_overlay: ObserverDawnOverlayScript = null
+var _is_new_world: bool = true
+var _seeking_dawn: bool = false
+var _dawn_elapsed_ticks: int = 0
+var _dawn_prev_sun_y: float = -2.0
+var _dawn_max_ticks: int = DEFAULT_DAY_TICKS
 
 # CLI screenshot automation
 var _screenshot_path: String = ""
@@ -88,10 +97,15 @@ func _ready() -> void:
 	if gc != null and gc.pending_world:
 		if not gc.load_path.is_empty():
 			bridge.auto_launch_server = true
+			_is_new_world = false
 		else:
 			bridge.world_seed = gc.seed
 			bridge.world_size = gc.world_size
+			_is_new_world = true
 		gc.pending_world = false
+
+	_dawn_overlay = ObserverDawnOverlayScript.new()
+	add_child(_dawn_overlay)
 	bridge.start_bridge()
 
 
@@ -114,6 +128,10 @@ func reload_world_from_bridge() -> void:
 	# After the `load` RPC the server has replaced its session: re-read the
 	# world exactly as on first connect.
 	_world_ready = false
+	_is_new_world = false
+	_seeking_dawn = false
+	if _dawn_overlay != null:
+		_dawn_overlay.hide_overlay()
 	_events_cursor = 0
 	_on_bridge_connected()
 
@@ -143,10 +161,22 @@ func _on_bridge_connected() -> void:
 		var ov: Dictionary = resp.get("data", {}) as Dictionary
 		_init_world_from_overworld(ov)
 		bridge.request("status", {}, func(st_resp: Dictionary) -> void:
+			var st_data: Dictionary = {}
 			if bool(st_resp.get("ok", false)):
-				var st_data: Dictionary = st_resp.get("data", {}) as Dictionary
+				st_data = st_resp.get("data", {}) as Dictionary
 				_hud.update_status(st_data)
 				_update_sun_and_sky(st_data)
+				_exposure.snap()
+				if _world_env != null and _world_env.environment != null:
+					_world_env.environment.tonemap_exposure = _exposure.exposure()
+			var tick_now: int = int(st_data.get("tick", ov.get("tick", 0)))
+			var sun_y: float = _extract_sun_y(st_data) if not st_data.is_empty() else _extract_sun_y(ov)
+			if _is_new_world and tick_now == 0 and sun_y <= 0.0:
+				_dawn_max_ticks = _extract_dawn_max_ticks(ov, st_data)
+				_begin_dawn_seek(st_data)
+			else:
+				_is_new_world = false
+				_start_screenshot_if_needed()
 		)
 	)
 
@@ -171,28 +201,109 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 	_apply_camera_preset(ov)
 	_world_ready = true
 
-	if _shot_state == "waiting_world":
-		if _step_before_shot > 0:
-			_shot_state = "stepping"
-			_busy_step = true
-			bridge.request("step", {"ticks": _step_before_shot}, func(sresp: Dictionary) -> void:
-				_busy_step = false
-				if bool(sresp.get("ok", false)):
-					var sdata: Dictionary = sresp.get("data", {}) as Dictionary
-					_hud.update_status(sdata)
-					_update_sun_and_sky(sdata)
-					_exposure.snap()
-					if _world_env != null and _world_env.environment != null:
-						_world_env.environment.tonemap_exposure = _exposure.exposure()
-				_refresh_agents_after_step(func() -> void:
-					_apply_camera_preset_after_step()
-					_shot_state = "waiting_lod"
-					_shot_timeout = 0.0
-				, SPEED_INTERVALS[1], true)
-			)
+
+func _start_screenshot_if_needed() -> void:
+	if _shot_state != "waiting_world":
+		return
+	if _step_before_shot > 0:
+		_shot_state = "stepping"
+		_busy_step = true
+		bridge.request("step", {"ticks": _step_before_shot}, func(sresp: Dictionary) -> void:
+			_busy_step = false
+			if bool(sresp.get("ok", false)):
+				var sdata: Dictionary = sresp.get("data", {}) as Dictionary
+				_hud.update_status(sdata)
+				_update_sun_and_sky(sdata)
+				_exposure.snap()
+				if _world_env != null and _world_env.environment != null:
+					_world_env.environment.tonemap_exposure = _exposure.exposure()
+			_refresh_agents_after_step(func() -> void:
+				_apply_camera_preset_after_step()
+				_shot_state = "waiting_lod"
+				_shot_timeout = 0.0
+			, SPEED_INTERVALS[1], true)
+		)
+	else:
+		_apply_camera_preset_after_step()
+		_shot_state = "waiting_lod"
+		_shot_timeout = 0.0
+
+
+func _begin_dawn_seek(st_data: Dictionary) -> void:
+	_seeking_dawn = true
+	_dawn_elapsed_ticks = 0
+	_dawn_prev_sun_y = -2.0
+	if _dawn_overlay != null:
+		_dawn_overlay.show_seeking(st_data, 0, _dawn_max_ticks)
+	_step_toward_dawn()
+
+
+func _step_toward_dawn() -> void:
+	if not _seeking_dawn or not _world_ready or not bridge.is_bridge_ready():
+		return
+	var step_n: int = mini(DAWN_STEP_TICKS, maxi(1, _dawn_max_ticks - _dawn_elapsed_ticks))
+	_busy_step = true
+	bridge.request("step", {"ticks": step_n}, func(sresp: Dictionary) -> void:
+		_busy_step = false
+		if not _seeking_dawn:
+			return
+		if not bool(sresp.get("ok", false)):
+			_finish_dawn_seek(false)
+			return
+		_dawn_elapsed_ticks += step_n
+		var sdata: Dictionary = sresp.get("data", {}) as Dictionary
+		_hud.update_status(sdata)
+		_update_sun_and_sky(sdata)
+		_exposure.snap()
+		if _world_env != null and _world_env.environment != null:
+			_world_env.environment.tonemap_exposure = _exposure.exposure()
+		if _dawn_overlay != null:
+			_dawn_overlay.update_progress(sdata, _dawn_elapsed_ticks, _dawn_max_ticks)
+		var sun_y: float = _extract_sun_y(sdata)
+		# Open at local culmination: keep turning while the star is still rising
+		# over the camera point; stop on the first step where its elevation no
+		# longer increases (the day's highest sun). No threshold is chosen.
+		var past_culmination: bool = sun_y > 0.0 and sun_y <= _dawn_prev_sun_y
+		_dawn_prev_sun_y = sun_y
+		if past_culmination:
+			_refresh_agents_after_step(func() -> void:
+				_finish_dawn_seek(true)
+			, SPEED_INTERVALS[1], true)
+		elif _dawn_elapsed_ticks >= _dawn_max_ticks:
+			_refresh_agents_after_step(func() -> void:
+				_finish_dawn_seek(false)
+			, SPEED_INTERVALS[1], true)
 		else:
-			_shot_state = "waiting_lod"
-			_shot_timeout = 0.0
+			await get_tree().process_frame
+			_step_toward_dawn()
+	)
+
+
+func _finish_dawn_seek(found_sunrise: bool) -> void:
+	_seeking_dawn = false
+	_is_new_world = false
+	_step_accum = 0.0
+	if _dawn_overlay != null:
+		if found_sunrise:
+			_dawn_overlay.hide_overlay()
+		else:
+			_dawn_overlay.show_eternal_night()
+	_apply_camera_preset_after_step()
+	_start_screenshot_if_needed()
+
+
+func _extract_sun_y(st: Dictionary) -> float:
+	var sd_raw: Variant = st.get("sun_dir", null)
+	if sd_raw is Array and (sd_raw as Array).size() >= 2:
+		return float((sd_raw as Array)[1])
+	return 1.0
+
+
+func _extract_dawn_max_ticks(ov: Dictionary, st: Dictionary) -> int:
+	var pl: Dictionary = ov.get("planet", {}) as Dictionary
+	var params: Dictionary = pl.get("params", {}) as Dictionary
+	var day_h: float = float(params.get("day_length_h", st.get("ticks_per_day", DEFAULT_DAY_TICKS)))
+	return maxi(DEFAULT_DAY_TICKS, int(ceil(day_h)))
 
 
 func _apply_camera_preset(ov: Dictionary) -> void:
@@ -305,6 +416,9 @@ func _on_bridge_error(msg: String) -> void:
 
 func _on_bridge_disconnected() -> void:
 	_world_ready = false
+	_seeking_dawn = false
+	if _dawn_overlay != null:
+		_dawn_overlay.hide_overlay()
 
 
 func _on_speed_selected(idx: int) -> void:
@@ -341,6 +455,9 @@ func _process(delta: float) -> void:
 	_terrain.update_lod(cam_pos, PlanetQuadtreeTerrain.MAX_MESH_UPLOADS_PER_FRAME)
 	_agents.update_visuals(delta, cam_pos, _camera.fov, cur_exp)
 	_mechanisms.update_around(cam_pos)
+
+	if _seeking_dawn:
+		return
 
 	# 2. Screenshot automation state machine
 	if _shot_state == "waiting_lod":

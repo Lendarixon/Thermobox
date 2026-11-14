@@ -310,6 +310,11 @@ const STRINGS: Dictionary = {
 		"obs_err_retry": "Retry",
 		"obs_err_quit": "Quit",
 
+		# Dawn Fast-Forward Overlay (W30)
+		"dawn_turning_eta": "Planet is turning toward its star… sunrise in ~%d h",
+		"dawn_turning_elapsed": "Planet is turning toward its star… %d h",
+		"dawn_eternal_night": "This side faces away from the star",
+
 		# Catalog, Science, Lab, Settings, Help, New World
 		"cat_title": "Sim.chem Compound Catalog (assign slot [%d])",
 		"sci_title": "Science: Thermodynamics (SI), TRPG & Life State",
@@ -661,6 +666,11 @@ const STRINGS: Dictionary = {
 		"obs_err_try": "Нажмите «Повторить» для нового запуска или откройте папку логов для диагностики.",
 		"obs_err_retry": "Повторить",
 		"obs_err_quit": "Выйти",
+
+		# Dawn Fast-Forward Overlay (W30)
+		"dawn_turning_eta": "Планета поворачивается к звезде… рассвет через ~%d ч",
+		"dawn_turning_elapsed": "Планета поворачивается к звезде… %d ч",
+		"dawn_eternal_night": "Эта сторона отвёрнута от звезды",
 
 		# Catalog, Science, Lab, Settings, Help, New World
 		"cat_title": "Каталог соединений Sim.chem (слот [%d])",
