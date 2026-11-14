@@ -252,6 +252,40 @@ def _parse_flags(flags: str | tuple[str, ...] | list[str] | None) -> list[str]:
     return [str(tok).strip().lower() for tok in flags if str(tok).strip() and str(tok).strip().lower() != "none"]
 
 
+def _compact_mechanisms_patch(data: dict[str, Any]) -> dict[str, Any]:
+    """Columnar render view of a mechanisms patch (same individuals, same numbers).
+
+    Only what the client draws: position, Greenhill height, stem/crown radius,
+    branching and the producer colour (palette-indexed). Minerals are omitted:
+    the client takes the ground colour from overworld `terrain.mineral_rgb`, the
+    same mass-weighted optical colour of the cell stock. Full records (with
+    `why`, composition, moduli) stay available without `compact`.
+    """
+    prods = data.get("producers", []) or []
+    palette: list[list[float]] = []
+    pal_idx: dict[tuple, int] = {}
+    cols: dict[str, list] = {"x_m": [], "z_m": [], "h": [], "stem_r": [], "crown_r": [], "br": [], "ci": []}
+    for r in prods:
+        key = tuple(round(float(c), 4) for c in r.get("color_rgb", (0.5, 0.5, 0.5)))
+        if key not in pal_idx:
+            pal_idx[key] = len(palette)
+            palette.append(list(key))
+        cols["x_m"].append(round(float(r["x_m"]), 2))
+        cols["z_m"].append(round(float(r["z_m"]), 2))
+        cols["h"].append(round(float(r["height_m"]), 4))
+        cols["stem_r"].append(round(float(r["stem_radius_m"]), 5))
+        cols["crown_r"].append(round(float(r["crown_radius_m"]), 4))
+        cols["br"].append(int(r.get("branching", 0)))
+        cols["ci"].append(pal_idx[key])
+    out = {k: data[k] for k in ("schema", "x0_m", "z0_m", "size_m") if k in data}
+    out["compact"] = True
+    out["producer_cols"] = cols
+    out["palette"] = palette
+    if data.get("ground_cover"):
+        out["ground_cover"] = data["ground_cover"]
+    return out
+
+
 def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
     """Attach requested feature layers cleanly without breaking `Sim.save()` pickling."""
     from .world_matter import MatterLayer
@@ -2951,14 +2985,14 @@ class WorldSession:
         if cmd == "deposits":
             return {"ok": True, "data": self.deposits_snapshot()}
         if cmd == "mechanisms_patch":
-            return {
-                "ok": True,
-                "data": self.mechanisms_patch(
-                    float(req["x0_m"]),
-                    float(req["z0_m"]),
-                    float(req["size_m"]),
-                ),
-            }
+            data = self.mechanisms_patch(
+                float(req["x0_m"]),
+                float(req["z0_m"]),
+                float(req["size_m"]),
+            )
+            if bool(req.get("compact", False)):
+                data = _compact_mechanisms_patch(data)
+            return {"ok": True, "data": data}
         if cmd == "compounds":
             return {"ok": True, "data": self.compounds_catalog()}
         if cmd == "chunk":

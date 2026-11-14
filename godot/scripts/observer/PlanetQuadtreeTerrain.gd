@@ -154,7 +154,9 @@ func set_terrain_field(field: TerrainField, ov_data: Dictionary = {}, relief: Ob
 		_max_level += 1
 	_rebuild_level_configs()
 
-	_field_tex = _relief.build_field_texture(512)
+	# Water depth lookup only (shader reads .g). 250 m texels resolve the 1 km sim cells;
+	# 512² cost 13.8 s of GDScript on every world load.
+	_field_tex = _relief.build_field_texture(128)
 	_build_soil_texture(field, ov_data)
 	var min_tex: ImageTexture = _relief.flush_mineral_texture()
 	if min_tex != null:

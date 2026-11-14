@@ -44,6 +44,16 @@ var _last_ov: Dictionary = {}
 var _stellar_flux_W_m2: float = 1361.0
 var _star_T_eff_K: float = 5772.0
 var _last_sun_dir: Vector3 = Vector3.ZERO
+## --perf-log=<s>: frame-time profile of a live session (diagnostics, then quit).
+var _perf_secs: float = 0.0
+var _perf_t: float = 0.0
+var _perf: Dictionary = {}
+var _perf_frames: int = 0
+var _perf_hitch: int = 0
+var _perf_worst: float = 0.0
+var _perf_t_launch: int = Time.get_ticks_msec()
+var _perf_ready_ms: int = -1
+var _perf_steps: int = 0
 var _star_radius_m: float = 6.957e8
 var _orbit_m: float = 1.496e11
 var _events_cursor: int = 0
@@ -157,9 +167,14 @@ func _parse_cmdline_args() -> void:
 			_step_before_shot = int(arg.substr(19))
 		elif arg.begins_with("--cam="):
 			_cam_preset = arg.substr(6).strip_edges().to_lower()
+		elif arg.begins_with("--perf-log="):
+			_perf_secs = float(arg.substr(11))
+			bridge.perf_log = true
 
 
 func _on_bridge_connected() -> void:
+	if _perf_secs > 0.0:
+		print("PERF bridge_connected_ms=%d" % (Time.get_ticks_msec() - _perf_t_launch))
 	# Chronicle backfill: the bridge keeps a ring of every birth/death/trade/
 	# record, so the feed and the [L] history are populated from tick 0 even
 	# when the client attaches to an already-running world.
@@ -191,16 +206,24 @@ func _on_bridge_connected() -> void:
 
 
 func _init_world_from_overworld(ov: Dictionary) -> void:
+	var pq: Array = [Time.get_ticks_msec()]
 	_last_ov = ov
 	_cache_star_params(ov)
 	_hud.set_overworld(ov)
+	pq.append(Time.get_ticks_msec())
 	field.set_from_overworld(ov)
+	pq.append(Time.get_ticks_msec())
 	relief.configure(field, ov)
+	pq.append(Time.get_ticks_msec())
 	_terrain.set_terrain_field(field, ov, relief)
+	pq.append(Time.get_ticks_msec())
 	_camera.configure_planet(field, relief)
 	_agents.configure(field, ov.get("element_symbols", []) as Array, relief)
 	_agents.sync_agents(ov.get("agents", []) as Array, SPEED_INTERVALS[1], true)
+	pq.append(Time.get_ticks_msec())
 	_mechanisms.configure(field, bridge, relief, _terrain)
+	if _perf_secs > 0.0:
+		print("PERF init hud=%d field=%d relief=%d terrain=%d agents=%d (ms); ov_arrived_at=%d" % [pq[1]-pq[0], pq[2]-pq[1], pq[3]-pq[2], pq[4]-pq[3], pq[5]-pq[4], pq[0] - _perf_t_launch])
 	if _weather != null:
 		_weather.configure(field, bridge, relief, ov)
 	if _deposits != null:
@@ -213,6 +236,8 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 
 	_apply_camera_preset(ov)
 	_world_ready = true
+	if _perf_secs > 0.0:
+		print("PERF world_ready_ms=%d" % (Time.get_ticks_msec() - _perf_t_launch))
 
 
 func _start_screenshot_if_needed() -> void:
@@ -243,6 +268,8 @@ func _start_screenshot_if_needed() -> void:
 
 
 func _begin_dawn_seek(st_data: Dictionary) -> void:
+	if _perf_secs > 0.0:
+		print("PERF dawn_start_ms=%d" % (Time.get_ticks_msec() - _perf_t_launch))
 	_seeking_dawn = true
 	_dawn_elapsed_ticks = 0
 	_dawn_prev_sun_y = -2.0
@@ -256,8 +283,11 @@ func _step_toward_dawn() -> void:
 		return
 	var step_n: int = mini(DAWN_STEP_TICKS, maxi(1, _dawn_max_ticks - _dawn_elapsed_ticks))
 	_busy_step = true
+	var t_req: int = Time.get_ticks_msec()
 	bridge.request("step", {"ticks": step_n}, func(sresp: Dictionary) -> void:
 		_busy_step = false
+		if _perf_secs > 0.0:
+			print("PERF dawn_step rtt_ms=%d" % (Time.get_ticks_msec() - t_req))
 		if not _seeking_dawn:
 			return
 		if not bool(sresp.get("ok", false)):
@@ -293,6 +323,8 @@ func _step_toward_dawn() -> void:
 
 
 func _finish_dawn_seek(found_sunrise: bool) -> void:
+	if _perf_secs > 0.0:
+		print("PERF dawn_done_ms=%d ticks=%d" % [Time.get_ticks_msec() - _perf_t_launch, _dawn_elapsed_ticks])
 	_seeking_dawn = false
 	_is_new_world = false
 	_step_accum = 0.0
@@ -560,11 +592,20 @@ func _process(delta: float) -> void:
 	if _world_env != null and _world_env.environment != null:
 		_world_env.environment.tonemap_exposure = cur_exp
 	_update_atmosphere_for_altitude(cam_pos)
+	var pt0: int = Time.get_ticks_usec()
 	_terrain.update_lod(cam_pos, PlanetQuadtreeTerrain.MAX_MESH_UPLOADS_PER_FRAME)
+	var pt1: int = Time.get_ticks_usec()
 	_agents.update_visuals(delta, cam_pos, _camera.fov, cur_exp)
-	_mechanisms.update_around(cam_pos)
+	var pt2: int = Time.get_ticks_usec()
+	if not _seeking_dawn:
+		# The dawn overlay covers the view; streaming plants behind it only slows the turn.
+		_mechanisms.update_around(cam_pos)
+	var pt3: int = Time.get_ticks_usec()
 	if _weather != null:
 		_weather.update(delta, cam_pos)
+	var pt4: int = Time.get_ticks_usec()
+	if _perf_secs > 0.0 and not _seeking_dawn:
+		_perf_sample(delta, {"terrain": pt1 - pt0, "agents": pt2 - pt1, "mechanisms": pt3 - pt2, "weather": pt4 - pt3})
 
 	if _seeking_dawn:
 		return
@@ -593,8 +634,38 @@ func _process(delta: float) -> void:
 			_do_sim_step(SPEED_TICKS[_speed_idx], interval)
 
 
+func _perf_sample(delta: float, parts: Dictionary) -> void:
+	if _perf_ready_ms < 0:
+		_perf_ready_ms = Time.get_ticks_msec() - _perf_t_launch
+	_perf_t += delta
+	_perf_frames += 1
+	if delta > 0.05:
+		_perf_hitch += 1
+		print("PERF hitch t=%.1fs %dms parts=%s" % [_perf_t, int(delta * 1000.0), str(parts)])
+	_perf_worst = maxf(_perf_worst, delta)
+	for k: String in parts.keys():
+		var e: Array = _perf.get(k, [0.0, 0.0]) as Array
+		e[0] = float(e[0]) + float(parts[k]) / 1000.0
+		e[1] = maxf(float(e[1]), float(parts[k]) / 1000.0)
+		_perf[k] = e
+	if _perf_t >= _perf_secs:
+		var line := "PERF ready_ms=%d secs=%.1f frames=%d fps=%.1f hitches>50ms=%d worst_ms=%.0f" % [_perf_ready_ms, _perf_t, _perf_frames, _perf_frames / _perf_t, _perf_hitch, _perf_worst * 1000.0]
+		for k: String in _perf.keys():
+			var e: Array = _perf[k] as Array
+			line += " %s(avg=%.2fms max=%.0fms)" % [k, float(e[0]) / _perf_frames, float(e[1])]
+		print(line)
+		print("PERF nodes=%d ticks_stepped=%d agents=%d" % [get_tree().get_node_count(), _perf_steps, _agents.count()])
+		bridge.close_bridge()
+		get_tree().quit(0)
+
+
+func _last_tick_seen() -> int:
+	return int((_last_ov as Dictionary).get("tick", -1)) if _last_ov is Dictionary else -1
+
+
 func _do_sim_step(ticks: int, interval_s: float) -> void:
 	_busy_step = true
+	_perf_steps += ticks
 	bridge.request("step", {"ticks": ticks}, func(resp: Dictionary) -> void:
 		if bool(resp.get("ok", false)):
 			var sdata: Dictionary = resp.get("data", {}) as Dictionary

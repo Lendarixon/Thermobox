@@ -41,14 +41,13 @@ func _ready() -> void:
 	_refresh_language()
 	# A language change is applied by rebuilding the menu (see _on_settings_closed).
 	GameConfig.language_changed.connect(_on_language_changed)
-	if not _shot_path.is_empty():
-		# `--world`: no menu screenshot — switch to the Observer right away and let
-		# it take the shot (build_release.py --verify). Deferred, so the scene tree
-		# is ready for change_scene_to_file().
-		if _has_world_arg():
-			_start_world_from_args.call_deferred()
-		else:
-			_take_shot.call_deferred()
+	# `--world`: switch to the Observer right away (with or without a shot;
+	# build_release.py --verify and --perf-log use it). Deferred, so the scene
+	# tree is ready for change_scene_to_file().
+	if _has_world_arg():
+		_start_world_from_args.call_deferred()
+	elif not _shot_path.is_empty():
+		_take_shot.call_deferred()
 
 
 ## True when the command line asks for a running world rather than a menu shot.

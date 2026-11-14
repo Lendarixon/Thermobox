@@ -15,6 +15,10 @@ const MAX_ALTITUDE_M: float = 420.0
 const MAX_CACHED_PATCHES: int = 96
 const MAX_INFLIGHT_RPCS: int = 24
 const REFRESH_TICK_INTERVAL: int = 8
+## observer: patch meshes built per frame (each first build ~40 ms of GDScript);
+## spreading them keeps frames under ~16 ms instead of 120-150 ms hitches.
+const MAX_SPAWNS_PER_FRAME: int = 1
+var _spawn_budget: int = 0
 
 var _field: TerrainField = null
 var _relief: ObserverRelief = null
@@ -171,12 +175,16 @@ func update_around(cam_pos: Vector3) -> void:
 		return float(a["dist"]) < float(b["dist"])
 	)
 
+	_spawn_budget = MAX_SPAWNS_PER_FRAME
 	for item: Dictionary in desired:
 		var pk: Vector2i = item["key"]
 		_lru_tick[pk] = _frame
 		if _patch_nodes.has(pk) and not _stale_patches.has(pk):
 			continue
 		if _patch_cache.has(pk):
+			if _spawn_budget <= 0:
+				continue
+			_spawn_budget -= 1
 			_stale_patches.erase(pk)
 			_spawn_patch_node(pk, _patch_cache[pk] as Array)
 			if _ground_cover != null and _patch_gc_cache.has(pk):
@@ -191,6 +199,7 @@ func _request_patch(pk: Vector2i) -> void:
 		"x0_m": float(pk.x) * PATCH_SIZE_M,
 		"z0_m": float(pk.y) * PATCH_SIZE_M,
 		"size_m": PATCH_SIZE_M,
+		"compact": true,
 	}
 	_bridge.request("mechanisms_patch", params, func(resp: Dictionary) -> void:
 		_inflight.erase(pk)
@@ -206,7 +215,9 @@ func _request_patch(pk: Vector2i) -> void:
 		if data.has("minerals") and data["minerals"] is Array and _relief != null:
 			_apply_mineral_ground_tint(data["minerals"] as Array)
 		var recs: Array = []
-		if data.has("producers") and data["producers"] is Array:
+		if data.has("producer_cols") and data["producer_cols"] is Dictionary:
+			recs = _expand_producer_cols(data["producer_cols"] as Dictionary, data.get("palette", []) as Array, pk)
+		elif data.has("producers") and data["producers"] is Array:
 			recs.append_array(data["producers"] as Array)
 		# The cell mineral stock is the soil/substrate pool (hundreds of kg per m^2 of
 		# column), not loose rock lying on the surface: it is drawn as the ground's
@@ -218,9 +229,8 @@ func _request_patch(pk: Vector2i) -> void:
 		_patch_gc_cache[pk] = gc_data
 		_lru_tick[pk] = _frame
 		_trim_cache()
-		_spawn_patch_node(pk, recs)
-		if _ground_cover != null:
-			_ground_cover.set_patch(pk, gc_data, float(pk.x) * PATCH_SIZE_M, float(pk.y) * PATCH_SIZE_M, PATCH_SIZE_M)
+		# Built in update_around under the per-frame budget.
+		_stale_patches[pk] = true
 	)
 
 
@@ -317,3 +327,26 @@ func _trim_cache() -> void:
 
 func is_rpc_supported() -> bool:
 	return _rpc_supported
+
+
+## Compact columnar patch (server `compact: true`) -> the record dicts MechanismRenderer draws.
+func _expand_producer_cols(cols: Dictionary, palette: Array, pk: Vector2i) -> Array:
+	var out: Array = []
+	var xs: Array = cols.get("x_m", []) as Array
+	var zs: Array = cols.get("z_m", []) as Array
+	var hs: Array = cols.get("h", []) as Array
+	var srs: Array = cols.get("stem_r", []) as Array
+	var crs: Array = cols.get("crown_r", []) as Array
+	var brs: Array = cols.get("br", []) as Array
+	var cis: Array = cols.get("ci", []) as Array
+	for i: int in range(xs.size()):
+		var ci: int = int(cis[i]) if i < cis.size() else 0
+		out.append({
+			"kind": "producer",
+			"id": "p%d_%d_%d" % [pk.x, pk.y, i],
+			"x_m": float(xs[i]), "z_m": float(zs[i]),
+			"height_m": float(hs[i]), "stem_radius_m": float(srs[i]),
+			"crown_radius_m": float(crs[i]), "branching": int(brs[i]),
+			"color_rgb": palette[ci] if ci < palette.size() else [0.5, 0.5, 0.5],
+		})
+	return out

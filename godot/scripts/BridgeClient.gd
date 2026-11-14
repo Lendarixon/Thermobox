@@ -84,6 +84,10 @@ func is_bridge_ready() -> bool:
 	return _is_ready
 
 
+## Diagnostics: print RPC replies whose parse+callback block the frame > 15 ms.
+var perf_log: bool = false
+
+
 func request(cmd: String, params: Dictionary = {}, callback: Callable = Callable()) -> int:
 	if not _is_ready:
 		rpc_error.emit("Bridge not connected for command: " + cmd)
@@ -152,7 +156,9 @@ func _drain_lines() -> void:
 		_rx_buf = _rx_buf.substr(nl + 1)
 		if line.is_empty():
 			continue
+		var t_parse: int = Time.get_ticks_usec()
 		var parsed: Variant = JSON.parse_string(line)
+		t_parse = Time.get_ticks_usec() - t_parse
 		if typeof(parsed) != TYPE_DICTIONARY:
 			rpc_error.emit("Invalid JSON line from server")
 			continue
@@ -168,8 +174,12 @@ func _drain_lines() -> void:
 		if not bool(resp.get("ok", false)):
 			var err_msg := String(resp.get("error", "Unknown RPC error"))
 			rpc_error.emit("%s failed: %s" % [cmd, err_msg])
+		var t_cb: int = Time.get_ticks_usec()
 		if cb.is_valid():
 			cb.call(resp)
+		t_cb = Time.get_ticks_usec() - t_cb
+		if perf_log and (t_cb + t_parse) > 15000:
+			print("PERF slow_rpc %s parse=%dms cb=%dms bytes=%d" % [cmd, t_parse / 1000, t_cb / 1000, line.length()])
 		rpc_reply.emit(req_id, cmd, resp)
 
 

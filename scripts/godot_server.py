@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import time
 import socketserver
 import sys
 from pathlib import Path
@@ -39,13 +41,19 @@ def handle_stream(session: WorldSession, instream: TextIO, outstream: TextIO) ->
                 outstream.write(json.dumps(resp, allow_nan=False) + "\n")
                 outstream.flush()
                 return 0
+            _t0 = time.perf_counter()
             resp = session.rpc(req)
         except Exception as exc:
             resp = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         if req_id is not None:
             resp["id"] = req_id
-        outstream.write(json.dumps(resp, allow_nan=False) + "\n")
+        wire = json.dumps(resp, allow_nan=False) + "\n"
+        outstream.write(wire)
         outstream.flush()
+        if os.environ.get("THERMOBOX_PERF"):
+            _dt = time.perf_counter() - _t0 if "_t0" in locals() else 0.0
+            _cmd = req.get("cmd") if isinstance(req, dict) else "?"
+            print(f"PERF rpc {_cmd} {_dt * 1000:.0f}ms {len(wire)}B", file=sys.stderr, flush=True)
     return 0
 
 
