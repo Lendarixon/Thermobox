@@ -14,7 +14,7 @@ extends PanelContainer
 signal focus_world(x_m: float, z_m: float)
 signal close_requested
 
-const FILTERS: Array[String] = ["all", "birth", "death", "trade", "gen_record"]
+const FILTERS: Array[String] = ["all", "birth", "death", "trade", "gen_record", "weather"]
 
 var _lbl_title: Label = Label.new()
 var _btn_close: Button = Button.new()
@@ -129,7 +129,7 @@ func _rebuild() -> void:
 	for i: int in range(_events.size() - 1, -1, -1):
 		var ev: Dictionary = _events[i]
 		var typ: String = String(ev.get("type", ""))
-		if _active != "all" and typ != _active:
+		if not _matches_filter(typ):
 			continue
 		shown += 1
 		_list.add_child(_make_row(ev))
@@ -141,6 +141,14 @@ func _rebuild() -> void:
 		empty_l.add_theme_font_size_override("font_size", 11)
 		empty_l.add_theme_color_override("font_color", Color("#64748b"))
 		_list.add_child(empty_l)
+
+
+func _matches_filter(typ: String) -> bool:
+	if _active == "all":
+		return true
+	if _active == "weather":
+		return typ == "lightning" or typ == "fire_start" or typ == "fire_out"
+	return typ == _active
 
 
 func _make_row(ev: Dictionary) -> Control:

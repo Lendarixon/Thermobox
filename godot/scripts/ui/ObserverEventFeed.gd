@@ -111,7 +111,9 @@ func _push_event(ev: Dictionary) -> bool:
 	var typ: String = String(ev.get("type", ""))
 	var tick: int = int(ev.get("tick", 0))
 	var agent: int = int(ev.get("agent", -1))
-	var key: String = "%d|%s|%d|%s" % [tick, typ, agent, str(ev.get("who", ""))]
+	var key: String = "%d|%s|%d|%s|%s,%s" % [
+		tick, typ, agent, str(ev.get("who", "")), str(ev.get("cx", "")), str(ev.get("cy", ""))
+	]
 	if _seen.has(key):
 		return false
 	_seen[key] = true

@@ -38,6 +38,22 @@ static func num_unit(v: float, unit: String) -> String:
 	return "%s %s" % [num(v), unit]
 
 
+## SI-prefixed energy string from Joules (pure metric prefixes 10^3..10^12).
+static func energy_unit(j: float) -> String:
+	if not is_finite(j):
+		return "—"
+	var aj: float = absf(j)
+	if aj >= 1.0e12:
+		return "%.1f %s" % [j / 1.0e12, Loc.t("obs_unit_TJ")]
+	if aj >= 1.0e9:
+		return "%.1f %s" % [j / 1.0e9, Loc.t("obs_unit_GJ")]
+	if aj >= 1.0e6:
+		return "%.1f %s" % [j / 1.0e6, Loc.t("obs_unit_MJ")]
+	if aj >= 1.0e3:
+		return "%.1f %s" % [j / 1.0e3, Loc.t("obs_unit_kJ")]
+	return "%s %s" % [num(j), Loc.t("obs_unit_J")]
+
+
 ## "D3 07:00" from a tick and the simulator's ticks-per-day.
 static func clock(tick: int, ticks_per_day: int) -> String:
 	var tpd: int = maxi(1, ticks_per_day)
@@ -235,6 +251,22 @@ static func format_event(ev: Dictionary) -> String:
 			return Loc.t("obs_feed_trade", [partners, body])
 		"gen_record":
 			return Loc.t("obs_feed_gen_record", [int(ev.get("gen", 0)), who_ref])
+		"lightning":
+			var cx: int = int(ev.get("cx", 0))
+			var cy: int = int(ev.get("cy", 0))
+			if ev.has("energy_J") and ev["energy_J"] != null:
+				return Loc.t("obs_feed_lightning", [cx, cy, energy_unit(float(ev["energy_J"]))])
+			return Loc.t("obs_feed_lightning_noenergy", [cx, cy])
+		"fire_start":
+			var cx: int = int(ev.get("cx", 0))
+			var cy: int = int(ev.get("cy", 0))
+			if ev.has("fuel_mol") and ev["fuel_mol"] != null:
+				return Loc.t("obs_feed_fire_start", [cx, cy, num(float(ev["fuel_mol"]))])
+			return Loc.t("obs_feed_fire_start_nofuel", [cx, cy])
+		"fire_out":
+			var cx: int = int(ev.get("cx", 0))
+			var cy: int = int(ev.get("cy", 0))
+			return Loc.t("obs_feed_fire_out", [cx, cy])
 		_:
 			if typ.is_empty():
 				return ""

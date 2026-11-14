@@ -13,11 +13,13 @@ const DEFAULT_DAY_TICKS: int = 24
 
 const ObserverExposureScript := preload("res://scripts/observer/ObserverExposure.gd")
 const ObserverDawnOverlayScript := preload("res://scripts/ui/ObserverDawnOverlay.gd")
+const ObserverWeatherScript := preload("res://scripts/observer/ObserverWeather.gd")
 
 var bridge: BridgeClient = BridgeClient.new()
 var field: TerrainField = TerrainField.new()
 var relief: ObserverRelief = ObserverRelief.new()
 var _exposure: ObserverExposureScript = ObserverExposureScript.new()
+var _weather: ObserverWeatherScript = null
 
 @onready var _subviewport: SubViewport = $ViewportContainer/SubViewport
 @onready var _world_env: WorldEnvironment = $ViewportContainer/SubViewport/World3D/WorldEnvironment
@@ -65,6 +67,8 @@ func _ready() -> void:
 	add_to_group("observer")
 	_parse_cmdline_args()
 	_exposure.configure_camera(_camera)
+	_weather = ObserverWeatherScript.new()
+	$ViewportContainer/SubViewport/World3D.add_child(_weather)
 
 	bridge.port = 18800 + (Time.get_ticks_msec() % 300)
 	add_child(bridge)
@@ -192,6 +196,8 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 	_agents.configure(field, ov.get("element_symbols", []) as Array, relief)
 	_agents.sync_agents(ov.get("agents", []) as Array, SPEED_INTERVALS[1], true)
 	_mechanisms.configure(field, bridge, relief, _terrain)
+	if _weather != null:
+		_weather.configure(field, bridge, relief, ov)
 	_exposure.reset()
 	_update_sun_and_sky(ov)
 	_exposure.snap()
@@ -409,7 +415,7 @@ func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
 
 func _on_bridge_error(msg: String) -> void:
 	# Silently degrade when optional W2 RPCs are not yet present on the server
-	if msg.begins_with("agents_all failed:") or msg.begins_with("mechanisms_patch failed:"):
+	if msg.begins_with("agents_all failed:") or msg.begins_with("mechanisms_patch failed:") or msg.begins_with("climate_overlay failed:"):
 		return
 	push_warning("Observer Bridge Error: " + msg)
 
@@ -455,6 +461,8 @@ func _process(delta: float) -> void:
 	_terrain.update_lod(cam_pos, PlanetQuadtreeTerrain.MAX_MESH_UPLOADS_PER_FRAME)
 	_agents.update_visuals(delta, cam_pos, _camera.fov, cur_exp)
 	_mechanisms.update_around(cam_pos)
+	if _weather != null:
+		_weather.update(delta, cam_pos)
 
 	if _seeking_dawn:
 		return
@@ -514,6 +522,8 @@ func _on_events_since(resp: Dictionary) -> void:
 	var data: Dictionary = resp.get("data", {}) as Dictionary
 	var evs: Array = data.get("events", []) as Array
 	_hud.ingest_events(evs)
+	if _weather != null:
+		_weather.ingest_events(evs)
 	_events_cursor = int(data.get("tick", _events_cursor))
 	_hud.set_children(_collect_children())
 
