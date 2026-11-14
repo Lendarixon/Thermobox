@@ -8,7 +8,7 @@ extends Node3D
 const BODY_LOD_DIST_M: float = 220.0
 const BADGE_MIN_DIST_M: float = 12.0
 const MAX_3D_BODIES: int = 64
-const NEUTRAL_BODY_COLOR := Color(0.62, 0.62, 0.64, 1.0)
+const NEUTRAL_BODY_COLOR := Color(0.5, 0.5, 0.5, 1.0) # нет данных (нейтральный серый)
 const REF_MASS_KG: float = 60.0
 const MASS_SCALE_MIN: float = 0.72
 const MASS_SCALE_MAX: float = 1.38
@@ -342,15 +342,15 @@ func _create_agent_body_node(rec: Dictionary) -> Node3D:
 	elif ad.has("body_shape") and ad["body_shape"] is Dictionary:
 		shape = (ad["body_shape"] as Dictionary).duplicate()
 	else:
-		# Neutral fallback body geometry when `agents_all` / `body_shape` is not yet provided by server
+		# нет данных (`agents_all` / `body_shape` не переданы мостом) — нейтральный серый и базовая капсула
 		var col: Color = rec["color"] as Color
 		shape = {
 			"kind": "body",
-			"torso_radius_m": 0.24,
-			"torso_height_m": 0.72,
-			"limb_radius_m": 0.08,
-			"limb_length_m": 0.65,
-			"n_supports": 2,
+			"torso_radius_m": 0.24, # нет данных
+			"torso_height_m": 0.72, # нет данных
+			"limb_radius_m": 0.08, # нет данных
+			"limb_length_m": 0.65, # нет данных
+			"n_supports": 2, # нет данных
 			"color_rgb": [col.r, col.g, col.b],
 		}
 	if not shape.has("color_rgb"):

@@ -66,6 +66,7 @@ from pathlib import Path
 import numpy as np
 
 from . import planet_gen
+from .fire import cp_from_atoms, parcel_ignition
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
@@ -247,6 +248,7 @@ class ClimateState:
     water_available : (n_cells,) liquid water that can evaporate (kg/m^2)
     T_ground_K : (n_cells,) ground skin temperature (energy reservoir)
     fire : (n_cells,)       burning fuel (mol of food compound) this tick
+    fire_T_K : (n_cells,)   parcel ignition temperature for sustained burning (K)
     fire_heat_J : (n_cells,) heat released by fire this tick
     burned_total : (n_cells,) cumulative fuel consumed by fire (mol)
     flash_energy_J : (n_cells,) energy deposited by lightning this tick
@@ -272,6 +274,7 @@ class ClimateState:
                                 else np.asarray(water_available, dtype=np.float64).reshape(n).copy())
         self.T_ground_K = self.T_air_K.copy()
         self.fire = np.zeros(n, dtype=np.float64)
+        self.fire_T_K = np.zeros(n, dtype=np.float64)
         self.fire_heat_J = np.zeros(n, dtype=np.float64)
         self.burned_total = np.zeros(n, dtype=np.float64)
         self.flash_energy_J = np.zeros(n, dtype=np.float64)
@@ -327,6 +330,7 @@ class ClimateState:
             "v_wind": self.v_wind.copy(),
             "gas_mol": self.gas_mol.copy(),
             "fire": self.fire.copy(),
+            "fire_T_K": self.fire_T_K.copy(),
             "fire_heat_J": self.fire_heat_J.copy(),
             "flash_energy_J": self.flash_energy_J.copy(),
         }
@@ -859,25 +863,64 @@ def ignite_and_burn(state, fuel_mol, chem, planet, ox_name, fuel_cid, dt_s,
         return np.zeros(state.n_cells), np.zeros(state.n_cells)
     ox_i = state.index(ox_name)
     fuel = np.maximum(np.asarray(fuel_mol, dtype=np.float64), 0.0)
-    k = arrhenius_rate(state.T_air_K, route["Ea_J_mol"])
+    ea = route["Ea_J_mol"]
+    dh = route["dH_J_mol"]
     stoich = route["stoich"]
     ox_need = stoich["ox"]
     ox_avail = state.gas_mol[:, ox_i]
+    # Cells already burning from a self-sustaining lightning parcel use T_p_K.
+    T_eff = np.where(
+        (state.fire > 0.0) & (state.fire_T_K > 0.0),
+        np.maximum(state.T_air_K, state.fire_T_K),
+        state.T_air_K,
+    )
+    k = arrhenius_rate(T_eff, ea)
     # Limiting reactant: fuel and O2.
     burn = fuel * k * dt_s
     burn = np.minimum(burn, np.where(ox_need > 0, ox_avail / max(ox_need, 1e-30), burn))
     # Kinetics floor: a fire whose expected consumption is below one molecule
     # per tick cannot sustain itself (Arrhenius freeze-out).
     burn = np.where(burn >= 1.0, burn, 0.0)
-    # Trigger: activation temperature reached, or a lightning flash landed.
-    # Both are physical: the Arrhenius factor is e^-1 or larger above Ea/R, and
-    # a discharge deposits enough energy to reach it locally.
-    ea = route["Ea_J_mol"]
+    # Trigger: activation temperature reached or already burning (non-struck cells).
     t_act = ea / R_GAS if ea > 0 else 0.0
     struck = state.flash_energy_J > 0.0
-    burning = (burn > 0.0) & ((state.T_air_K >= t_act) | struck | (state.fire > 0.0))
+    burning = (~struck) & (burn > 0.0) & ((state.T_air_K >= t_act) | (state.fire > 0.0))
     burn = np.where(burning, burn, 0.0)
-    heat = -route["dH_J_mol"] * burn          # dH < 0 -> heat > 0
+    heat = -dh * burn          # dH < 0 -> heat > 0
+    next_fire = burn.copy()
+    next_fire_T = np.where(
+        burning & (state.fire > 0.0) & (state.fire_T_K > 0.0),
+        state.fire_T_K,
+        0.0,
+    )
+    # Lightning-struck cells: hot-parcel ignition via thermobox.fire.parcel_ignition.
+    has_ox = (ox_avail > 0.0) if ox_need > 0 else np.ones(state.n_cells, dtype=bool)
+    struck_idx = np.flatnonzero(struck & (fuel > 0.0) & has_ox)
+    if struck_idx.size > 0:
+        fuel_atoms, _ = chem.graph(int(fuel_cid))
+        cp_fuel = cp_from_atoms(len(fuel_atoms))
+        for i in struck_idx.tolist():
+            res = parcel_ignition(
+                float(state.flash_energy_J[i]),
+                float(fuel[i]),
+                float(state.T_air_K[i]),
+                float(ea),
+                float(dh),
+                cp_fuel,
+                float(dt_s),
+            )
+            b = float(res["burned_mol"])
+            if ox_need > 0:
+                b = min(b, float(ox_avail[i]) / max(ox_need, 1e-30))
+            if b > 0.0:
+                burn[i] = b
+                heat[i] = -dh * b
+                if res["self_sustaining"]:
+                    next_fire[i] = b
+                    next_fire_T[i] = float(res["T_p_K"])
+                else:
+                    next_fire[i] = 0.0
+                    next_fire_T[i] = 0.0
     # Commit: O2 out, products in, fuel removed by the caller.
     state.gas_mol[:, ox_i] = np.maximum(ox_avail - ox_need * burn, 0.0)
     for cid, coef in stoich["products"].items():
@@ -885,7 +928,8 @@ def ignite_and_burn(state, fuel_mol, chem, planet, ox_name, fuel_cid, dt_s,
         if name is None or name not in state.species:
             continue
         state.gas_mol[:, state.index(name)] += coef * burn
-    state.fire = burn
+    state.fire = next_fire
+    state.fire_T_K = next_fire_T
     state.fire_heat_J = heat
     state.burned_total += burn
     for i in np.flatnonzero(burn > 0.0).tolist():

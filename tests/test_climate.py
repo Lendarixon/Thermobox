@@ -267,6 +267,45 @@ def test_fire_is_deterministic(world, chem):
     assert np.array_equal(out[0], out[1])
 
 
+def test_lightning_ignites_fuel_at_ambient_temperature(world, chem):
+    t, p = world
+    fuel = _fuel(chem)
+    st = _state(world)
+    st.T_air_K[:] = 285.0
+    flash_cell = 7
+    st.flash_energy_J[flash_cell] = 1.0e9
+    fuel_arr = np.full(st.n_cells, 1.0e6)
+    burn, heat = C.ignite_and_burn(st, fuel_arr, chem, p, "O2",
+                                   fuel, 3600.0, st.cell_area_m2, [], 0, 1)
+    assert burn[flash_cell] > 0.0
+    assert heat[flash_cell] > 0.0
+    other = np.ones(st.n_cells, dtype=bool)
+    other[flash_cell] = False
+    assert np.all(burn[other] == 0.0)
+    assert np.all(heat[other] == 0.0)
+    # Self-sustaining parcel continues burning on the next tick without another flash.
+    if st.fire[flash_cell] > 0.0:
+        assert st.fire_T_K[flash_cell] > 285.0
+        st.flash_energy_J[:] = 0.0
+        fuel_arr[flash_cell] -= burn[flash_cell]
+        burn2, heat2 = C.ignite_and_burn(st, fuel_arr, chem, p, "O2",
+                                         fuel, 3600.0, st.cell_area_m2, [], 1, 1)
+        assert burn2[flash_cell] > 0.0
+        assert heat2[flash_cell] > 0.0
+
+    # Without O2, lightning does not burn fuel.
+    st_no_ox = _state(world)
+    st_no_ox.T_air_K[:] = 285.0
+    st_no_ox.gas_mol[:, st_no_ox.index("O2")] = 0.0
+    st_no_ox.flash_energy_J[flash_cell] = 1.0e9
+    burn_no_ox, heat_no_ox = C.ignite_and_burn(
+        st_no_ox, np.full(st_no_ox.n_cells, 1.0e6), chem, p, "O2",
+        fuel, 3600.0, st_no_ox.cell_area_m2, [], 0, 1
+    )
+    assert burn_no_ox.sum() == 0.0
+    assert heat_no_ox.sum() == 0.0
+
+
 # ---------------------------------------------------------------------------
 # Equilibrium and determinism of the whole step
 # ---------------------------------------------------------------------------

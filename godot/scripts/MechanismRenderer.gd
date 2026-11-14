@@ -11,6 +11,7 @@ static var _shared_material: StandardMaterial3D = null
 static var _shadow_mat: StandardMaterial3D = null
 static var _shadow_mesh: QuadMesh = null
 static var _mesh_cache: Dictionary = {}
+const NEUTRAL_NO_DATA_COLOR := Color(0.5, 0.5, 0.5, 1.0) # нет данных (нейтральный серый)
 var _multimesh_nodes: Array[MultiMeshInstance3D] = []
 var _body_nodes: Array[Node3D] = []
 
@@ -105,10 +106,10 @@ func _emit_multimesh_bucket(
 		var yaw: float = float(absi(hash(String(rec.get("id", str(i))))) % 628) * 0.01
 		var basis := Basis(Vector3.UP, yaw)
 		if is_producer:
-			var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
+			var h: float = maxf(0.02, float(rec["height_m"])) if rec.has("height_m") else 1.0 # нет данных
 			basis = basis.scaled(Vector3(h, h, h))
 		else:
-			var sz: float = maxf(0.02, float(rec.get("size_m", 0.4)))
+			var sz: float = maxf(0.02, float(rec["size_m"])) if rec.has("size_m") else 0.4 # нет данных
 			basis = basis.scaled(Vector3(sz, sz, sz))
 		mm.set_instance_transform(i, Transform3D(basis, pos))
 		mm.set_instance_color(i, _record_color(rec))
@@ -134,21 +135,33 @@ func _resolve_world_pos(rec: Dictionary, cell_size_m: float, terrain_height_fn: 
 
 
 func _record_color(rec: Dictionary) -> Color:
-	var rgb: Array = rec.get("color_rgb", [0.5, 0.6, 0.5])
-	if rgb.size() >= 3:
-		return Color(float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
-	return Color(0.55, 0.6, 0.55, 1.0)
+	var rgb_v: Variant = rec.get("color_rgb", null)
+	if rgb_v is Array:
+		var rgb: Array = rgb_v as Array
+		if rgb.size() >= 3:
+			return Color(float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
+	# нет данных о цвете в записи механизма — нейтральный серый
+	return NEUTRAL_NO_DATA_COLOR
 
 
 # ---------------------------------------------------------------------------
 # Quantized Bucket Keys
 # ---------------------------------------------------------------------------
 
+func _producer_metrics(rec: Dictionary, unit_height: bool) -> Dictionary:
+	var h: float = maxf(0.02, float(rec["height_m"])) if rec.has("height_m") else 1.0 # нет данных
+	var inv_h: float = (1.0 / h) if unit_height else 1.0
+	var stem_r: float = maxf(1e-4, float(rec["stem_radius_m"]) * inv_h) if rec.has("stem_radius_m") else (0.05 if unit_height else 0.05 * h) # нет данных
+	var crown_r: float = maxf(1e-4, float(rec["crown_radius_m"]) * inv_h) if rec.has("crown_radius_m") else (0.25 if unit_height else 0.25 * h) # нет данных
+	var br: int = maxi(0, int(rec["branching"])) if rec.has("branching") else 0 # нет данных
+	return {"h": h, "stem_r": stem_r, "crown_r": crown_r, "br": br}
+
+
 func _producer_bucket_key(rec: Dictionary) -> String:
-	var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
-	var br: int = clampi(int(rec.get("branching", 0)), 0, 10)
-	var stem_ratio: float = clampf(float(rec.get("stem_radius_m", 0.05)) / h, 0.012, 0.35)
-	var crown_ratio: float = clampf(float(rec.get("crown_radius_m", 0.25)) / h, 0.08, 1.2)
+	var pm := _producer_metrics(rec, true)
+	var br: int = int(pm["br"])
+	var stem_ratio: float = float(pm["stem_r"])
+	var crown_ratio: float = float(pm["crown_r"])
 	var q_stem: int = int(round(stem_ratio * 25.0))
 	var q_crown: int = int(round(crown_ratio * 10.0))
 	return "p_%d_%d_%d" % [br, q_stem, q_crown]
@@ -185,41 +198,43 @@ func _get_or_build_mineral_unit_mesh(mkey: String, sample: Dictionary) -> ArrayM
 
 func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMesh:
 	"""Build flat-shaded low-poly trunk + branches + layered foliage petal/leaf clusters."""
-	var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
-	var inv_h: float = (1.0 / h) if unit_height else 1.0
-	var stem_r: float = clampf(float(rec.get("stem_radius_m", 0.05)) * inv_h, 0.012, 0.35)
-	var crown_r: float = clampf(float(rec.get("crown_radius_m", 0.25)) * inv_h, 0.08, 1.2)
+	var pm := _producer_metrics(rec, unit_height)
+	var h: float = float(pm["h"])
+	var stem_r: float = float(pm["stem_r"])
+	var crown_r: float = float(pm["crown_r"])
 	var trunk_h: float = 1.0 if unit_height else h
-	var br: int = clampi(int(rec.get("branching", 0)), 0, 10)
+	var br: int = int(pm["br"])
 
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
 
-	# Trunk color is slightly darker/warmer than photosynthetic crown (multiplied by INSTANCE_COLOR)
-	var trunk_col := Color(0.80, 0.76, 0.70, 1.0)
+	# Stem color from record if provided; otherwise neutral grey (нет данных, multiplied by INSTANCE_COLOR)
+	var trunk_col: Color = NEUTRAL_NO_DATA_COLOR # нет данных
+	var stem_rgb_v: Variant = rec.get("stem_color_rgb", null)
+	if stem_rgb_v is Array and (stem_rgb_v as Array).size() >= 3:
+		var srgb: Array = stem_rgb_v as Array
+		trunk_col = Color(float(srgb[0]), float(srgb[1]), float(srgb[2]), 1.0)
 	var crown_col := Color(1.0, 1.0, 1.0, 1.0)
 
 	if br == 0:
 		# Low herb / rosette: central stem + layered leaf-petal fronds
-		var base_stem_r: float = maxf(stem_r, 0.03)
 		_append_tapered_cylinder(
 			verts, norms, cols,
 			Vector3.ZERO,
 			Vector3(0.0, trunk_h * 0.72, 0.0),
-			base_stem_r * 1.25,
-			base_stem_r * 0.72,
+			stem_r * 1.25,
+			stem_r * 0.72,
 			6,
 			trunk_col
 		)
-		var frond_r: float = maxf(crown_r, 0.22)
 		for fi in range(4):
 			var fang: float = float(fi) * (TAU / 4.0) + 0.35
 			var fdir := Vector3(cos(fang), 0.42, sin(fang)).normalized()
-			var f_pos := Vector3(0.0, trunk_h * 0.46, 0.0) + fdir * (frond_r * 0.42)
-			_append_foliage_cluster(verts, norms, cols, f_pos, frond_r * 0.56, fi * 13 + 3, crown_col)
-		var apex_pos := Vector3(0.0, trunk_h * 0.78 + frond_r * 0.14, 0.0)
-		_append_foliage_cluster(verts, norms, cols, apex_pos, frond_r * 0.78, 71, crown_col)
+			var f_pos := Vector3(0.0, trunk_h * 0.46, 0.0) + fdir * (crown_r * 0.42)
+			_append_foliage_cluster(verts, norms, cols, f_pos, crown_r * 0.56, fi * 13 + 3, crown_col)
+		var apex_pos := Vector3(0.0, trunk_h * 0.78 + crown_r * 0.14, 0.0)
+		_append_foliage_cluster(verts, norms, cols, apex_pos, crown_r * 0.78, 71, crown_col)
 		return _finalize_array_mesh(verts, norms, cols)
 
 	# Main tapered trunk cylinder (6 sides for crisp low-poly look)
@@ -307,14 +322,14 @@ func build_body_node(rec: Dictionary) -> Node3D:
 	limb_mat.albedo_color = col.darkened(0.18)
 	limb_mat.roughness = 0.78
 	var eye_mat := StandardMaterial3D.new()
-	eye_mat.albedo_color = Color(0.06, 0.08, 0.10, 1.0)
+	eye_mat.albedo_color = Color(0.08, 0.08, 0.08, 1.0)
 	eye_mat.roughness = 0.3
 
-	var torso_r: float = maxf(0.04, float(rec.get("torso_radius_m", 0.18)))
-	var torso_h: float = maxf(0.10, float(rec.get("torso_height_m", 0.65)))
-	var limb_r: float = maxf(0.02, float(rec.get("limb_radius_m", 0.06)))
-	var limb_l: float = maxf(0.08, float(rec.get("limb_length_m", 0.65)))
-	var n_sup: int = clampi(int(rec.get("n_supports", 2)), 2, 6)
+	var torso_r: float = maxf(0.04, float(rec["torso_radius_m"])) if rec.has("torso_radius_m") else 0.18 # нет данных
+	var torso_h: float = maxf(0.10, float(rec["torso_height_m"])) if rec.has("torso_height_m") else 0.65 # нет данных
+	var limb_r: float = maxf(0.02, float(rec["limb_radius_m"])) if rec.has("limb_radius_m") else 0.06 # нет данных
+	var limb_l: float = maxf(0.08, float(rec["limb_length_m"])) if rec.has("limb_length_m") else 0.65 # нет данных
+	var n_sup: int = clampi(int(rec["n_supports"]), 2, 6) if rec.has("n_supports") else 2 # нет данных
 
 	var limb_pivots: Array[Node3D] = []
 	var head_r: float = maxf(0.05, torso_r * 0.66)
@@ -483,7 +498,7 @@ func _ensure_shadow_resources() -> void:
 				var dy: float = (float(y) - half) / half
 				var r: float = sqrt(dx * dx + dy * dy)
 				var a: float = clampf(1.0 - smoothstep(0.15, 0.98, r), 0.0, 1.0)
-				img.set_pixel(x, y, Color(0.03, 0.04, 0.06, a * 0.45))
+				img.set_pixel(x, y, Color(0.04, 0.04, 0.04, a * 0.45))
 		var tex := ImageTexture.create_from_image(img)
 		_shadow_mat = StandardMaterial3D.new()
 		_shadow_mat.albedo_texture = tex
