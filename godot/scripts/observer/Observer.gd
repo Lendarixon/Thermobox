@@ -347,70 +347,137 @@ func _apply_camera_preset_after_step() -> void:
 		_camera.set_close_preset(_pick_interesting_close_pos(_last_ov))
 
 
-func _pick_best_land_agent_id(ov: Dictionary) -> int:
+func _ov_grid_value(grid: Variant, x: int, y: int) -> Variant:
+	if grid is Array:
+		var rows: Array = grid as Array
+		if y >= 0 and y < rows.size() and rows[y] is Array:
+			var row: Array = rows[y] as Array
+			if x >= 0 and x < row.size():
+				return row[x]
+	return null
+
+
+func _ov_cell_is_water(ov: Dictionary, cx: int, cy: int) -> bool:
+	var terrain: Dictionary = ov.get("terrain", {}) as Dictionary
+	var val: Variant = _ov_grid_value(terrain.get("water", null), cx, cy)
+	if val != null:
+		return bool(val)
+	return field._cell_water(cx, cy) > 0.5
+
+
+func _ov_cell_bio_kg(ov: Dictionary, cx: int, cy: int) -> float:
+	var val: Variant = _ov_grid_value(ov.get("bio_kg", null), cx, cy)
+	if val != null:
+		return float(val)
+	var tot: Variant = _ov_grid_value(ov.get("bio_total", null), cx, cy)
+	if tot != null:
+		return float(tot)
+	return field._cell_bio(cx, cy)
+
+
+func _pick_best_land_cell(ov: Dictionary) -> Dictionary:
 	var recs: Array[Dictionary] = _agents.get_all_agent_records()
-	if recs.is_empty():
-		return -1
-
-	var cell_counts: Dictionary = {}
-	var cell_first_id: Dictionary = {}
-	var fallback_land_id: int = -1
-
+	var cell_agents: Dictionary = {}
 	for rec: Dictionary in recs:
-		var aid: int = int(rec.get("id", -1))
 		var ad: Dictionary = rec.get("data", {}) as Dictionary
+		if ad.has("alive") and not bool(ad["alive"]):
+			continue
 		var cx: int = int(ad.get("cx", ad.get("x", 0)))
 		var cy: int = int(ad.get("cy", ad.get("y", 0)))
-		if field._cell_water(cx, cy) > 0.5:
+		if _ov_cell_is_water(ov, cx, cy):
 			continue
-		if fallback_land_id < 0:
-			fallback_land_id = aid
 		var ckey := Vector2i(cx, cy)
-		cell_counts[ckey] = int(cell_counts.get(ckey, 0)) + 1
-		if not cell_first_id.has(ckey):
-			cell_first_id[ckey] = aid
+		if not cell_agents.has(ckey):
+			cell_agents[ckey] = []
+		(cell_agents[ckey] as Array).append(rec)
 
-	var best_score: float = -1.0
-	var best_id: int = fallback_land_id
-	for ckey: Variant in cell_counts.keys():
+	if cell_agents.is_empty():
+		return {}
+
+	var best_ck := Vector2i(-1, -1)
+	var best_cnt: int = -1
+	var best_bio: float = -1.0
+	for ckey: Variant in cell_agents.keys():
 		var ck: Vector2i = ckey as Vector2i
-		var cnt: int = int(cell_counts[ck])
-		var bio_bonus: float = minf(field._cell_bio(ck.x, ck.y), 500.0) * 0.01
-		var score: float = float(cnt) + bio_bonus
-		if score > best_score:
-			best_score = score
-			best_id = int(cell_first_id[ck])
+		var cnt: int = (cell_agents[ck] as Array).size()
+		var bio: float = _ov_cell_bio_kg(ov, ck.x, ck.y)
+		if cnt > best_cnt or (cnt == best_cnt and bio > best_bio):
+			best_cnt = cnt
+			best_bio = bio
+			best_ck = ck
 
-	if best_id >= 0:
-		return best_id
+	return {"cell": best_ck, "agents": cell_agents[best_ck] as Array}
+
+
+func _pick_best_land_agent_id(ov: Dictionary) -> int:
+	var picked: Dictionary = _pick_best_land_cell(ov)
+	if not picked.is_empty():
+		var arr: Array = picked["agents"] as Array
+		if not arr.is_empty():
+			return int((arr[0] as Dictionary).get("id", -1))
 	return _agents.get_first_agent_id()
 
 
 func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
-	var aid: int = _pick_best_land_agent_id(ov)
+	var picked: Dictionary = _pick_best_land_cell(ov)
+	if not picked.is_empty():
+		var arr: Array = picked["agents"] as Array
+		var sum_pos := Vector3.ZERO
+		var sum_mass: float = 0.0
+		for rec_v: Variant in arr:
+			var rec: Dictionary = rec_v as Dictionary
+			var ad: Dictionary = rec.get("data", {}) as Dictionary
+			# Bridge coordinates: cur_pos is not set until the first visual update.
+			if not (ad.has("x_m") and ad.has("z_m")):
+				continue
+			var pos := Vector3(float(ad["x_m"]), 0.0, float(ad["z_m"]))
+			var m: float = float(ad.get("mass_kg", 1.0))
+			if m <= 0.0 or not is_finite(m):
+				m = 1.0
+			sum_pos += pos * m
+			sum_mass += m
+		if sum_mass > 0.0:
+			var com: Vector3 = sum_pos / sum_mass
+			com.y = relief.height_m(com.x, com.z, 4)
+			if com.y > TerrainField.WATER_SURFACE_M:
+				return com
+
+	# Otherwise pick land cell with highest agent_density, tie-broken by bio_kg
+	var best_x: int = -1
+	var best_y: int = -1
+	var best_dens: int = -1
+	var best_bio: float = -1.0
+	for y: int in range(field.world_h):
+		for x: int in range(field.world_w):
+			if _ov_cell_is_water(ov, x, y):
+				continue
+			# The rendered shoreline follows the relief, which can put a coastal
+			# land cell under the water plane; only frame visibly dry ground.
+			var cwx: float = (float(x) + 0.5) * TerrainField.CELL_SIZE_M
+			var cwz: float = (float(y) + 0.5) * TerrainField.CELL_SIZE_M
+			if relief.height_m(cwx, cwz, 1) <= TerrainField.WATER_SURFACE_M:
+				continue
+			var d_val: Variant = _ov_grid_value(ov.get("agent_density", null), x, y)
+			var dens: int = int(d_val) if d_val != null else 0
+			var bio: float = _ov_cell_bio_kg(ov, x, y)
+			if dens > best_dens or (dens == best_dens and bio > best_bio):
+				best_dens = dens
+				best_bio = bio
+				best_x = x
+				best_y = y
+
+	if best_x >= 0 and best_y >= 0:
+		var wx: float = (float(best_x) + 0.5) * TerrainField.CELL_SIZE_M
+		var wz: float = (float(best_y) + 0.5) * TerrainField.CELL_SIZE_M
+		return Vector3(wx, relief.height_m(wx, wz, 4), wz)
+
+	# No land at all: fall back to previous behavior
+	var aid: int = _agents.get_first_agent_id()
 	if aid >= 0:
 		return _agents.get_agent_world_pos(aid)
-	# Otherwise pick highest-biomass land cell
-	var bio_grid: Variant = ov.get("bio_total", [])
-	var best_x: int = field.world_w / 2
-	var best_y: int = field.world_h / 2
-	var best_bio: float = -1.0
-	if bio_grid is Array:
-		var rows: Array = bio_grid as Array
-		for y: int in range(rows.size()):
-			if rows[y] is Array:
-				var row: Array = rows[y] as Array
-				for x: int in range(row.size()):
-					if field._cell_water(x, y) > 0.5:
-						continue
-					var b: float = float(row[x])
-					if b > best_bio:
-						best_bio = b
-						best_x = x
-						best_y = y
-	var wx: float = (float(best_x) + 0.5) * TerrainField.CELL_SIZE_M
-	var wz: float = (float(best_y) + 0.5) * TerrainField.CELL_SIZE_M
-	return Vector3(wx, relief.height_m(wx, wz, 4), wz)
+	var fx: float = (float(field.world_w / 2) + 0.5) * TerrainField.CELL_SIZE_M
+	var fz: float = (float(field.world_h / 2) + 0.5) * TerrainField.CELL_SIZE_M
+	return Vector3(fx, relief.height_m(fx, fz, 4), fz)
 
 
 func _on_bridge_error(msg: String) -> void:
