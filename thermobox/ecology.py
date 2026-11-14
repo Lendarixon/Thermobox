@@ -325,8 +325,6 @@ class Ecology:
         if cfg.n_elements != chem.n_elements:
             raise ValueError("configuration and chemistry element counts differ")
         self.cfg, self.chem, self.rng = cfg, chem, rng
-        if getattr(chem, "max_compounds", None) is None and hasattr(chem, "MAX_COMPOUNDS"):
-            chem.max_compounds = chem.MAX_COMPOUNDS
         self.width, self.height = int(cfg.width), int(cfg.height)
         self.n_cells = self.width * self.height
         self.n_elements = chem.n_elements

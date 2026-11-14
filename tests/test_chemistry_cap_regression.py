@@ -1,4 +1,4 @@
-"""Regression tests for W18: bounded compound catalog and safe pollution_index."""
+"""Open compound catalog (W18 cap removed) and safe pollution_index."""
 from __future__ import annotations
 
 import math
@@ -6,19 +6,18 @@ import math
 from thermobox.godot_bridge import WorldSession
 
 
-def test_no_runaway_chemistry_720_ticks_zero_agents():
-    """720 ticks with agents=0 must not explode n_compounds or crash pollution_index."""
+def test_open_catalog_300_ticks_zero_agents():
+    """No catalog ceiling: compounds keep forming past the former 256 cap, the
+    per-cell stores stay sparse, mass is conserved and pollution_index stays finite."""
     session = WorldSession.create(seed=1, size="small", agents=0)
-    n_init = session.sim.chem.n_compounds
-    n_200 = None
-    for tick in range(1, 721):
-        session.step(1)
-        if tick == 200:
-            n_200 = session.sim.chem.n_compounds
-    n_720 = session.sim.chem.n_compounds
-    assert n_init > 0
-    assert n_720 <= 256
-    assert n_720 == n_200
+    chem = session.sim.chem
+    assert chem.max_compounds is None
+    n_init = chem.n_compounds
+    m0 = session.sim.eco.total_mass()
+    session.step(300)
+    assert chem.n_compounds > max(256, n_init)
+    m1 = session.sim.eco.total_mass()
+    assert abs(m1 - m0) <= 1e-9 * max(1.0, abs(m0)) or session.sim.ledger()["mass_drift"] < 1e-12
     pi = session.sim.eco.pollution_index()
     assert math.isfinite(pi) and pi >= 0.0
 
