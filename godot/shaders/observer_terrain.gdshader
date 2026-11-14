@@ -5,10 +5,12 @@ uniform vec3 u_cam_pos = vec3(0.0, 100.0, 0.0);
 uniform float u_morph_start = 200.0;
 uniform float u_morph_end = 400.0;
 uniform vec2 u_planet_size = vec2(32000.0, 32000.0);
+uniform sampler2D u_mineral_tex : filter_linear, repeat_disable;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
 varying float v_cam_dist;
+varying vec2 v_uv;
 
 float hash21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -35,10 +37,15 @@ void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_norm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	v_cam_dist = d;
+	v_uv = UV;
 }
 
 void fragment() {
 	vec3 col = COLOR.rgb;
+	vec4 min_tint = texture(u_mineral_tex, clamp(v_uv, vec2(0.0), vec2(1.0)));
+	if (min_tint.a > 0.01) {
+		col = mix(col, col * mix(vec3(0.65), min_tint.rgb * 1.45, 0.75), min_tint.a * 0.55);
+	}
 	float slope = clamp(1.0 - v_world_norm.y, 0.0, 1.0);
 
 	// Smooth non-periodic macro & mid-scale geological variation (no contour stripes)

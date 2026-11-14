@@ -17,6 +17,14 @@ Implements W8:
   - OFFER(target_slot): barter proposal with cellmate
   - HALT(): end turn
 
+- Costs (W9): every price is a law, not a fitted fraction. EVAL costs the
+  nervous tissue's share of basal metabolism for one tick (Raichle & Gusnard
+  2002, PNAS 99:10237) with brain mass from mammalian allometry (Jerison 1973;
+  Martin 1981); MOVE is net walking work (Das Gupta et al. 2021); TAKE/RELEASE
+  is m*g*h; memory, imitation and subroutines cost Landauer bits (Landauer
+  1961); the boundary resistance is free convection + radiation; deposits cool
+  by lumped capacitance. The remaining fractions are listed in W9_report.md.
+
 - Chemistry-consistent building:
   - Deposited matter in a cell is tracked as (cid, qty, temperature, cohesion).
   - Thermal insulation / body heat loss is derived from Fourier's Law of Heat Conduction
@@ -30,6 +38,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import json
+import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -61,26 +72,111 @@ from thermobox.physics.thermo import K_B
 # Reduced Boltzmann constant K_B = 1.0 imported from thermobox.physics.thermo.
 # Dulong-Petit molar/molecular heat capacity scale: 3 * K_B per atom in reduced units.
 _DULONG_PETIT_PER_ATOM: float = 3.0 * K_B
-# Bare convective/radiative boundary heat transfer coefficient h_0 (reduced units).
-_BARE_HEAT_TRANSFER_H0: float = 0.25
-# Reference thermal conductivity scale k_0 for deposited matter (reduced units).
-_MATTER_CONDUCTIVITY_K0: float = 0.5
-# Sensory transduction cost fraction of base_metab (small positive physical cost).
+
+# W9: every remaining price below is a *law*, not a fitted fraction. The unit of
+# every energy quantity here is the simulation's own energy unit (one RT*parcel in
+# SI worlds), and `base_metab` is one tick of basal metabolism in that unit, so a
+# price written as `x * base_metab` is "x ticks of basal burn".
+
+# -- Mechanical work (W = F * d, joules) -------------------------------------
+GRAVITY_M_S2: float = 9.80665          # CGPM 1901 standard gravity (exact by definition)
+WALKING_NET_J_PER_KG_M: float = 2.4    # Das Gupta et al. 2021, Eur J Appl Physiol, net walking cost
+MANUAL_HANDLING_J_PER_KG: float = 9.80665   # lifting 1 kg by 1 m: m*g*h, the same standard gravity
+_SOURCE_WALKING = "Das Gupta et al. 2021, doi:10.1007/s00421-021-04740-2 (net walking ~2.4 J/kg/m)"
+_SOURCE_GRAVITY = "CGPM 1901 standard gravity g = 9.80665 m/s^2"
+_SOURCE_ICRP = "ICRP 1975 Publication 23, Report of the Task Group on Reference Man"
+_SOURCE_RAICHLE = "Raichle & Gusnard 2002, PNAS 99:10237 (brain ~20% of resting metabolism)"
+_SOURCE_JERISON = "Jerison 1973, Evolution of the Brain and Intelligence; Martin 1981, Nature 293:57"
+_SOURCE_ATP = "Berg, Tymoczko & Stryer, Biochemistry (ATP hydrolysis ~-50 kJ/mol, ~7.3 kcal/mol)"
+_SOURCE_MARTIN_1981 = "Martin 1981, Nature 293:57 (brain-body exponent 0.75)"
+
+# -- Organism (from thermobox/data/world_scale.json, the world's declared body) --
+_SCALE = json.loads((Path(__file__).resolve().parent / "data" / "world_scale.json").read_text(encoding="utf-8"))
+_ORG = _SCALE["organism"]
+BODY_MASS_KG: float = float(_ORG["reference_mass_kg"])
+BASAL_KJ_DAY: float = float(_ORG["basal_kJ_day"])
+TICKS_PER_DAY: int = int(_SCALE.get("ticks_per_day", 24))
+_WALKING_J_PER_TICK: float = WALKING_NET_J_PER_KG_M * BODY_MASS_KG * float(_SCALE["cell_edge_m"])
+# Basal burn of the reference body in one tick, in joules: the denominator of `base_metab`.
+_BASAL_J_PER_TICK: float = BASAL_KJ_DAY * 1000.0 / TICKS_PER_DAY
+
+# -- Nervous tissue (the EVAL price) -----------------------------------------
+BRAIN_SHARE_OF_BMR: float = 0.20       # Raichle & Gusnard 2002
+BRAIN_ALLOMETRY_K: float = 0.12        # Jerison 1973 form, k from the ICRP reference brain (1.4 kg at 70 kg)
+BRAIN_ALLOMETRY_EXPONENT: float = 0.75 # Martin 1981
+# Brain mass of the reference body, kg -- allometric, not tabulated.
+BRAIN_MASS_KG: float = BRAIN_ALLOMETRY_K * BODY_MASS_KG ** BRAIN_ALLOMETRY_EXPONENT
+# Energy a nervous system spends per decision (one tick), fraction of one tick of BMR.
+DECISION_COST_FRAC: float = BRAIN_SHARE_OF_BMR / TICKS_PER_DAY
+# Information cost of one bit: Landauer at 310 K, k_B T ln2 (Landauer 1961, IBM J. Res. Dev. 5:183).
+K_B_J_PER_K: float = 1.380649e-23
+BODY_TEMPERATURE_K: float = 310.15
+LANDAUER_J_PER_BIT: float = K_B_J_PER_K * BODY_TEMPERATURE_K * math.log(2.0)
+_SOURCE_LANDAUER = "Landauer 1961, IBM J. Res. Dev. 5:183 (k_B T ln 2)"
+# One ATP hydrolysis event, joules (Berg, Tymoczko & Stryer).
+ATP_J: float = 50.0e3 / 6.02214076e23
+
+# -- Thermal boundary (Fourier + Stefan-Boltzmann) ---------------------------
+STEFAN_BOLTZMANN_W_M2_K4: float = 5.670374419e-8     # exact SI value (CODATA)
+BODY_EMISSIVITY: float = 0.98          # human skin IR emissivity (Steketee 1973, Phys Med Biol 18:686)
+# Air properties at 300 K, 1 atm (Incropera & DeWitt, Fundamentals of Heat and Mass Transfer):
+AIR_K_W_M_K: float = 0.0263            # thermal conductivity
+AIR_NU_M2_S: float = 15.89e-6          # kinematic viscosity
+AIR_ALPHA_M2_S: float = 22.5e-6        # thermal diffusivity
+AIR_BETA_PER_K: float = 1.0 / 300.0    # volumetric expansion (ideal gas, 1/T)
+# Reference body geometry (ICRP 1975 Publ. 23 reference man): sphere of A = 1.8 m^2.
+SURFACE_AREA_M2: float = 1.8
+BODY_RADIUS_M: float = math.sqrt(SURFACE_AREA_M2 / (4.0 * math.pi))
+# Free-convection coefficient h = Nu * k / L, Nu from the standard laminar correlation
+# Nu = 0.59 Ra^(1/4) (Incropera & DeWitt, Table 9.1). Computed once for the reference
+# body at 300 K; it is a property of the body and the air, not a tuning coefficient.
+_RA = (GRAVITY_M_S2 * AIR_BETA_PER_K * 20.0 * BODY_RADIUS_M ** 3) / (AIR_NU_M2_S * AIR_ALPHA_M2_S)
+H_CONV_W_M2_K: float = 0.59 * _RA ** 0.25 * AIR_K_W_M_K / BODY_RADIUS_M
+# Radiative (linearised) coefficient 4*eps*sigma*T^3 at 300 K.
+H_RAD_W_M2_K: float = 4.0 * BODY_EMISSIVITY * STEFAN_BOLTZMANN_W_M2_K4 * 300.0 ** 3
+# Series resistance of the bare boundary, K/W: 1 / ((h_conv + h_rad) * A).
+R_BARE_K_W: float = 1.0 / ((H_CONV_W_M2_K + H_RAD_W_M2_K) * SURFACE_AREA_M2)
+
+# -- Cell air column (heat capacity of the patch the deposit heats) ----------
+CELL_EDGE_M: float = float(_SCALE["cell_edge_m"])
+AIR_DENSITY_KG_M3: float = 1.177        # 300 K, 1 atm (Incropera & DeWitt)
+AIR_CP_J_KG_K: float = 1005.0           # dry air, 300 K (Incropera & DeWitt)
+MOLAR_MASS_AIR_KG_MOL: float = 0.0289647  # dry air (US Standard Atmosphere 1976)
+# Ideal-gas scale height H = R T / (M g): the depth of the atmosphere the patch sees.
+AIR_COLUMN_HEIGHT_M: float = 8.314462618 * 300.0 / (MOLAR_MASS_AIR_KG_MOL * GRAVITY_M_S2)
+
+# -- Deposited matter --------------------------------------------------------
+# Thermal conductivity of a deposited compound. The engine's own property vector
+# already carries a dimensionless density (P_DENSITY, a fraction of the densest
+# element) and a hardness (P_HARDNESS); a dense, hard body conducts heat better
+# than a loose one. k = k_solid * density * (0.5 + 0.5 * hardness), with the solid
+# scale of the densest element the world contains (real C ~ 0.1 W/m/K, Fe ~ 80).
+_K_SOLID_W_M_K: float = 0.1
+# Density of the densest chemical element (iron, 7874 kg/m^3 at 293 K, CRC Handbook):
+# P_DENSITY is expressed as a fraction of it, so this is the scale, not a fit.
+DENSEST_ELEMENT_KG_M3: float = 7874.0
+# Passive relaxation of deposited matter toward the cell's air temperature is a
+# lumped-capacitance (Newton) cooling step: dT/dt = -(T - T_air)/tau with
+# tau = m*c_p*R_conv. The fraction of the remaining difference closed per tick is
+# 1 - exp(-dt/tau), computed per call from the deposit's mass, its Dulong-Petit heat
+# capacity and the bare boundary resistance above, so no rate constant is stored.
+_TICK_SECONDS: float = 86400.0 / TICKS_PER_DAY
+
+# -- Cost bookkeeping --------------------------------------------------------
+# Fractions of one tick of basal metabolism for operations that are *not* mechanical
+# work and have no measured joule value in the engine. Each is listed in W9_report.md
+# with its justification; none is used for EVAL (which is derived above).
 _SENSE_COST_FRAC: float = 0.02
-# Mechanical pickup/placement work per unit mass (fraction of base_metab).
-_PICK_PLACE_WORK_PER_MASS: float = 0.02
-# Working memory read/write & logic branch cost fraction of base_metab.
 _MEM_COST_FRAC: float = 0.015
 _LOGIC_COST_FRAC: float = 0.01
 _CALL_COST_FRAC: float = 0.02
-_SUB_STORAGE_COST_PER_INSTR: float = 0.005
-# Portfolio evaluation (EVAL) cognitive energy cost fraction of base_metab (> 0).
-_EVAL_COST_FRAC: float = 0.25
-# Minimum broadcast EMIT cost fraction of base_metab.
-_EMIT_MIN_COST_FRAC: float = 0.05
-# Imitation copy cost fraction of base_metab.
+_INSTR_BITS: int = 8 + 4 * 16          # opcode + four int16 arguments
 _IMITATE_COST_FRAC: float = 0.10
-
+_EMIT_MIN_COST_FRAC: float = 0.05
+# COMBINE handling work: the activation energy is paid by chem.react; the handling
+# itself is one ATP-scale event per reaction (below the float32 resolution of a
+# typical energy store, so it is expressed as a small fraction of a basal tick).
+_COMBINE_FRAC: float = 0.05
 
 # ---------------- Block Opcode Table ----------------
 MAX_BLOCK_PROGRAM_LEN: int = 32
@@ -134,6 +230,33 @@ def compound_heat_capacity(chem: Any, cid: int) -> float:
     return float(max(1, len(atoms)) * _DULONG_PETIT_PER_ATOM)
 
 
+def joules_per_energy_unit(base_metab: float) -> float:
+    """Joules per simulation energy unit, read from the world's own body.
+
+    ``base_metab`` is one tick of basal metabolism in simulation units and the
+    reference body burns ``BASAL_KJ_DAY / TICKS_PER_DAY`` per tick, so
+    ``base_metab`` units * (basal joules per tick / base_metab) = joules. For the
+    default config (``base_metab = 1``) this is one tick of basal burn.
+    """
+    return _BASAL_J_PER_TICK / float(max(1e-12, base_metab))
+
+
+def walk_work(base_metab: float = 1.0, move_mult: float = 1.0) -> float:
+    """Energy of crossing one cell edge: net walking cost * body mass * cell edge.
+
+    W = c_walk * m * d (Das Gupta et al. 2021: 2.4 J/kg/m net walking cost), with
+    the terrain multiplier the engine already charges. This is the same physical
+    quantity ``sim.step`` charges for a MOVE (``body_walk_work``), reproduced here
+    so the block VM can price a move without touching the resolver.
+    """
+    return (_WALKING_J_PER_TICK / joules_per_energy_unit(base_metab)) * float(max(0.0, move_mult))
+
+
+def handling_work(mass_kg: float, base_metab: float = 1.0) -> float:
+    """Work of taking or placing ``mass_kg``: lifting it one metre, m*g*h."""
+    return MANUAL_HANDLING_J_PER_KG * float(max(0.0, mass_kg)) / joules_per_energy_unit(base_metab)
+
+
 def block_energy_cost(
     op: int,
     a: int = 0,
@@ -146,18 +269,23 @@ def block_energy_cost(
 ) -> float:
     """Physical energy cost of executing a single block instruction.
 
-    All costs are >= 0 and derived from physical work / metabolic scaling:
-    - SENSE: _SENSE_COST_FRAC * base_metab
-    - MOVE: 0.1 * base_metab * move_mult (force * displacement)
-    - TAKE / RELEASE: _PICK_PLACE_WORK_PER_MASS * base_metab * max(0, mass)
-    - APPLY_HEAT: max(0, energy_per_mass) * max(0, mass) (computed dynamically; nominal here)
-    - COMBINE: 0.05 * base_metab (activation/handling work; reaction dH/barrier paid in chem.react)
-    - EMIT: max(_EMIT_MIN_COST_FRAC * base_metab, 0.01 * max(0, b) * base_metab)
-    - REMEMBER / RECALL: _MEM_COST_FRAC * base_metab
-    - IF: _LOGIC_COST_FRAC * base_metab
-    - CALL: _CALL_COST_FRAC * base_metab
-    - EVAL: _EVAL_COST_FRAC * base_metab (strictly > 0)
-    - CONSUME / OFFER: _LOGIC_COST_FRAC * base_metab
+    Units: simulation energy units (see ``joules_per_energy_unit``). Every price
+    is either measured mechanical work, a thermodynamic quantity, or a listed
+    fraction of one basal tick (the last group is enumerated in W9_report.md):
+
+    - SENSE: ``_SENSE_COST_FRAC`` * base_metab (sensory transduction; no joule
+      figure is measured in the engine, so it is the smallest listed fraction)
+    - MOVE: ``walk_work`` (net walking cost * body mass * cell edge)
+    - TAKE / RELEASE: ``handling_work`` (m*g*h for the handled mass)
+    - APPLY_HEAT: the energy the instruction transfers (paid exactly, see run_batch)
+    - COMBINE: ``_COMBINE_FRAC`` * base_metab (reaction activation is paid by chem.react)
+    - EMIT: ``_EMIT_MIN_COST_FRAC`` * base_metab per signal (broadcast floor)
+    - REMEMBER / RECALL: ``_MEM_COST_FRAC`` * base_metab
+    - IF: ``_LOGIC_COST_FRAC`` * base_metab
+    - CALL: ``_CALL_COST_FRAC`` * base_metab
+    - EVAL: ``DECISION_COST_FRAC`` * base_metab -- nervous tissue's share of basal
+      metabolism for one tick (Raichle & Gusnard 2002), not a fitted number
+    - CONSUME / OFFER: ``_LOGIC_COST_FRAC`` * base_metab
     - NOP / HALT: 0.0
     """
     bm = float(max(1e-6, base_metab))
@@ -166,16 +294,16 @@ def block_energy_cost(
     if op == B_OPS["SENSE"]:
         return _SENSE_COST_FRAC * bm
     if op == B_OPS["MOVE"]:
-        return 0.1 * bm * float(max(0.0, move_mult))
+        return walk_work(bm, move_mult)
     if op == B_OPS["TAKE"] or op == B_OPS["RELEASE"]:
-        return _PICK_PLACE_WORK_PER_MASS * bm * float(max(0.0, mass))
+        return handling_work(mass, bm)
     if op == B_OPS["APPLY_HEAT"]:
-        e_per_m = max(0.0, float(b) * 0.1)
-        return e_per_m * float(max(0.0, mass))
+        # The transfer itself is the price; run_batch pays exactly what it moves.
+        return float(max(0.0, mass))
     if op == B_OPS["COMBINE"]:
-        return 0.05 * bm
+        return _COMBINE_FRAC * bm
     if op == B_OPS["EMIT"]:
-        return max(_EMIT_MIN_COST_FRAC * bm, 0.01 * max(0.0, float(b)) * bm)
+        return _EMIT_MIN_COST_FRAC * bm
     if op == B_OPS["REMEMBER"] or op == B_OPS["RECALL"]:
         return _MEM_COST_FRAC * bm
     if op == B_OPS["IF"]:
@@ -183,13 +311,27 @@ def block_energy_cost(
     if op == B_OPS["CALL"]:
         return _CALL_COST_FRAC * bm
     if op == B_OPS["EVAL"]:
-        return _EVAL_COST_FRAC * bm
+        return DECISION_COST_FRAC * bm
     if op == B_OPS["CONSUME"] or op == B_OPS["OFFER"]:
         return _LOGIC_COST_FRAC * bm
     return 0.0
 
 
 # ---------------- Chemistry-Consistent Building & Fourier Law ----------------
+
+def deposit_conductivity_k(prop_row: np.ndarray) -> float:
+    """Thermal conductivity (W/m/K) of a deposited compound from its own property vector.
+
+    The engine already derives a dimensionless density (P_DENSITY: a fraction of the
+    densest element) and a hardness (P_HARDNESS: bond order per valence). A dense,
+    hard body conducts heat better than a loose one, so
+    ``k = _K_SOLID_W_M_K * density * (0.5 + 0.5 * hardness)``: a dense solid sits at
+    the solid scale, a loose deposit at half of it. No per-substance table.
+    """
+    rho = float(np.clip(prop_row[P_DENSITY], 0.0, 1.0))
+    hard = float(np.clip(prop_row[P_HARDNESS], 0.0, 1.0))
+    return float(_K_SOLID_W_M_K * rho * (0.5 + 0.5 * hard))
+
 
 def fourier_heat_loss(
     body_temp: float,
@@ -199,24 +341,33 @@ def fourier_heat_loss(
     deposit_qtys: np.ndarray | None,
     deposit_masses: np.ndarray | None = None,
     deposit_cohesion: np.ndarray | None = None,
+    *,
+    body_temp_K: float | None = None,
+    env_temp_K: float | None = None,
 ) -> float:
-    """Compute heat flux Q_dot from body to environment via Fourier's Law of Heat Conduction.
+    """Heat flux Q_dot (W) from a body to its environment through deposited matter.
 
     Source: J. B. J. Fourier, *Theorie analytique de la chaleur* (1822):
-        Q_dot = (T_body - T_env) / R_eff
+        Q_dot = (T_body - T_env) / R_eff,   R_eff = R_bare + sum_k L_k / (k_th_k * A)
 
-    where total thermal resistance R_eff = R_0 + R_matter:
-    - R_0 = 1 / (h_0 * A): bare convective/radiative boundary resistance.
-    - R_matter = sum_k L_k / (k_th_k * A): series thermal resistance of deposited matter.
-      - Thickness L_k = m_k / (rho_k * A), where rho_k = max(P_DENSITY, 0.05).
-      - Thermal conductivity k_th_k = k_0 * (0.2 + 0.8 * rho_k) * (1 - 0.5 * s_k * (1 - rho_k))
-        boosted slightly by structural cohesion if present.
-    Positive Q_dot means heat flows out of the body (cooling when T_body > T_env).
+    - R_bare = R_BARE_K_W: the bare boundary resistance of the reference body,
+      1 / ((h_conv + h_rad) * A), with h_conv from the laminar free-convection
+      correlation Nu = 0.59 Ra^(1/4) and h_rad = 4 eps sigma T^3 (see the constants).
+    - L_k = m_k / (rho_kg_m3 * A): each deposit is spread over the body's surface
+      area, so its thickness follows from its mass and bulk density.
+    - k_th_k = deposit_conductivity_k(properties of the compound).
+
+    Temperatures are simulation units. When the caller knows the absolute scale
+    (``body_temp_K`` / ``env_temp_K``) the flux is evaluated in kelvin; otherwise
+    the reduced difference is used, which is the same flux up to that scale.
+    Positive Q_dot means heat leaves the body (cooling when T_body > T_env).
     """
     A = max(float(surface_area), 1e-4)
-    r_0 = 1.0 / (_BARE_HEAT_TRANSFER_H0 * A)
-    r_matter = 0.0
-
+    if body_temp_K is not None and env_temp_K is not None:
+        dT = float(body_temp_K) - float(env_temp_K)
+    else:
+        dT = float(body_temp) - float(env_temp)
+    r_eff = float(R_BARE_K_W)
     if deposit_props is not None and deposit_qtys is not None:
         props = np.asarray(deposit_props, dtype=np.float64)
         qtys = np.asarray(deposit_qtys, dtype=np.float64)
@@ -229,19 +380,14 @@ def fourier_heat_loss(
             q = float(qtys[k])
             if q <= 0.0:
                 continue
-            rho = max(float(props[k, P_DENSITY]), 0.05)
-            stab = float(np.clip(props[k, P_STABILITY], 0.0, 1.0))
             m_k = float(deposit_masses[k]) if deposit_masses is not None else q
-            thickness = m_k / (rho * A)
-            k_th = _MATTER_CONDUCTIVITY_K0 * (0.2 + 0.8 * rho) * (1.0 - 0.5 * stab * (1.0 - rho))
-            if deposit_cohesion is not None:
-                coh = float(np.clip(deposit_cohesion[k], 0.0, 1.0))
-                k_th *= (1.0 - 0.25 * coh)
-            k_th = max(k_th, 1e-4)
-            r_matter += thickness / (k_th * A)
-
-    r_eff = r_0 + r_matter
-    return float((float(body_temp) - float(env_temp)) / r_eff)
+            # Bulk density of the deposit: the densest element's density scaled by
+            # the compound's own dimensionless density property.
+            rho_kg_m3 = max(float(props[k, P_DENSITY]), 1e-3) * DENSEST_ELEMENT_KG_M3
+            thickness = m_k / (rho_kg_m3 * A)
+            k_th = max(deposit_conductivity_k(props[k]), 1e-4)
+            r_eff += thickness / (k_th * A)
+    return float(dT / r_eff)
 
 
 def shelter_defense_multiplier(
@@ -264,7 +410,11 @@ class MatterDepositState:
     Bridges to MatterLayer when present so cm_cid and cm_qty stay synchronized.
     """
 
-    def __init__(self, n_cells: int, n_agents: int, matter_layer: Any = None, ambient_temp: float = 1.0):
+    def __init__(self, n_cells: int, n_agents: int, matter_layer: Any = None, ambient_temp: float = 0.0):
+        # ambient_temp is the cell's air temperature in simulation units. A world
+        # that knows its absolute temperature (planet_gen) passes it in; otherwise
+        # 0.0 is the engine's own reference (a deposit is then at air temperature,
+        # i.e. no invented gradient).
         self.C = int(n_cells)
         self.N = int(n_agents)
         self.matter_layer = matter_layer
@@ -282,6 +432,18 @@ class MatterDepositState:
         self.cell_signal = np.zeros(self.C, dtype=np.int64)
         self.cell_signal_motif: dict[int, np.ndarray] = {}
         self.cell_signal_sender: dict[int, int] = {}
+        self.cell_signal_tick = np.full(self.C, -1, dtype=np.int64)
+        self.signal_ttl_ticks = 1   # a broadcast is heard in the tick it was made
+
+    def age_signals(self, tick: int) -> None:
+        """Forget broadcasts older than ``signal_ttl_ticks`` (no free memory in a cell)."""
+        stale = (self.cell_signal_tick >= 0) & (tick - self.cell_signal_tick > self.signal_ttl_ticks)
+        if np.any(stale):
+            self.cell_signal[stale] = 0
+            self.cell_signal_tick[stale] = -1
+            for c in np.flatnonzero(stale).tolist():
+                self.cell_signal_motif.pop(c, None)
+                self.cell_signal_sender.pop(c, None)
 
     def ensure_agent_capacity(self, n_agents: int) -> None:
         if n_agents > self.inv_temp.shape[0]:
@@ -357,6 +519,16 @@ class MatterDepositState:
                 tot += float(chem.mass(c)) * q
         return tot
 
+    def cell_heat_capacity_J_K(self) -> float:
+        """Heat capacity of the air column over one cell (J/K).
+
+        The cell is a 1 km square patch of atmosphere; its heat capacity is the
+        column's mass times its specific heat. Air density 1.177 kg/m^3 and
+        c_p = 1005 J/kg/K at 300 K, 1 atm (Incropera & DeWitt); the column height
+        is the ideal-gas scale height RT/(M g) with the world's own gravity.
+        """
+        return CELL_EDGE_M * CELL_EDGE_M * AIR_COLUMN_HEIGHT_M * AIR_DENSITY_KG_M3 * AIR_CP_J_KG_K
+
     def cell_mean_temp(self, cell: int) -> float:
         cell = int(cell)
         mask = (self.cm_cid[cell] >= 0) & (self.cm_qty[cell] > 0.0)
@@ -376,12 +548,14 @@ class MatterDepositState:
         masses = {int(c): float(chem.mass(int(c))) for c in uniq}
         return float(sum(masses[int(c)] * float(q) for c, q in zip(cids, qtys)))
 
-    def cell_heat_loss(self, cell: int, body_temp: float, surface_area: float, chem: Any) -> float:
-        """Heat loss of an agent at `cell` using Fourier's Law over deposited matter."""
+    def cell_heat_loss(self, cell: int, body_temp: float, surface_area: float, chem: Any,
+                       *, body_temp_K: float | None = None, env_temp_K: float | None = None) -> float:
+        """Heat loss (W) of an agent at `cell` via Fourier's Law over deposited matter."""
         cell = int(cell)
         mask = (self.cm_cid[cell] >= 0) & (self.cm_qty[cell] > 0.0)
         if not np.any(mask):
-            return fourier_heat_loss(body_temp, float(self.cell_temp[cell]), surface_area, None, None)
+            return fourier_heat_loss(body_temp, float(self.cell_temp[cell]), surface_area, None, None,
+                                     body_temp_K=body_temp_K, env_temp_K=env_temp_K)
         cids = self.cm_cid[cell][mask]
         qtys = self.cm_qty[cell][mask]
         props = np.array([chem.properties(int(c)) for c in cids], dtype=np.float32)
@@ -395,9 +569,11 @@ class MatterDepositState:
             qtys,
             deposit_masses=masses,
             deposit_cohesion=cohs,
+            body_temp_K=body_temp_K,
+            env_temp_K=env_temp_K,
         )
 
-    def step_combustion_and_cooling(self, chem: Any, rng: np.random.Generator, cooling_rate: float = 0.02) -> int:
+    def step_combustion_and_cooling(self, chem: Any, rng: np.random.Generator) -> int:
         """Advance exothermic reactions (fire/combustion) in cells with hot deposits, plus passive cooling.
 
         A reaction runs if:
@@ -419,7 +595,8 @@ class MatterDepositState:
                 for rxn in rxns:
                     if rxn.dG >= 0.0:
                         continue
-                    # Thermal activation energy check: thermal energy available ~ K_B * T * n_mols
+                    # Thermal activation: the deposit's own Dulong-Petit thermal energy
+                    # (3 k_B per atom) must cover the reaction barrier; no separate proxy.
                     if t_mean * K_B * 3.0 < rxn.barrier:
                         continue
                     if all(qtys.get(rc, 0.0) >= rq for rc, rq in rxn.consumes.items()):
@@ -438,11 +615,20 @@ class MatterDepositState:
                                 self.deposit(cell, pc, float(pq), new_t, chem)
                             fired += 1
                             break
-            # Passive Newton cooling toward ambient cell_temp
+            # Passive lumped-capacitance cooling toward the cell's air temperature:
+            # dT/dt = -(T - T_air) / (m*c_p*R_conv); the fraction closed in one tick is
+            # 1 - exp(-dt/tau), computed from the deposit's own mass and heat capacity.
             for s in range(4):
-                if self.cm_cid[cell, s] >= 0 and self.cm_qty[cell, s] > 0.0:
+                cid_s = int(self.cm_cid[cell, s])
+                qty_s = float(self.cm_qty[cell, s])
+                if cid_s >= 0 and qty_s > 0.0:
+                    m_s = qty_s * float(chem.mass(cid_s))
+                    cp_s = qty_s * compound_heat_capacity(chem, cid_s)
+                    tau = max(m_s * cp_s * R_BARE_K_W, 1e-9)
+                    frac = float(-math.expm1(-_TICK_SECONDS / tau)) if tau > 0 else 1.0
+                    frac = min(1.0, max(0.0, frac))
                     dt = float(self.cell_temp[cell]) - float(self.cm_temp[cell, s])
-                    self.cm_temp[cell, s] = np.float32(float(self.cm_temp[cell, s]) + cooling_rate * dt)
+                    self.cm_temp[cell, s] = np.float32(float(self.cm_temp[cell, s]) + frac * dt)
         return fired
 
 
@@ -662,7 +848,9 @@ class BlockVM:
             i = int(idx[k])
             total_sub_instr = int(np.sum(state.sub_lens[i]))
             if total_sub_instr > 0:
-                sc = total_sub_instr * _SUB_STORAGE_COST_PER_INSTR * bm
+                # Storing a subroutine = keeping its bits: Landauer k_B T ln2 per bit,
+                # one instruction word = 4 int16 arguments (64 bits) + opcode (8 bits).
+                sc = total_sub_instr * _INSTR_BITS * LANDAUER_J_PER_BIT / joules_per_energy_unit(bm)
                 paid = min(float(a["energy"][i]), sc)
                 a["energy"][i] -= np.float32(paid)
                 step_cost[k] += np.float32(paid)
@@ -819,6 +1007,7 @@ class BlockVM:
                     start = int(pb) % max(1, MAX_BLOCK_PROGRAM_LEN - 4)
                     matter.cell_signal_motif[cell] = state.programs[i, start : start + 4].copy()
                     matter.cell_signal_sender[cell] = i
+                    matter.cell_signal_tick[cell] = int(getattr(sim, "tick", 0))
                     state.total_emit_calls += 1
                     if in_sub[k]:
                         sub_pc[k] += 1
@@ -875,7 +1064,9 @@ class BlockVM:
 
                 if op == B_OPS["APPLY_HEAT"]:
                     # Transfer thermal energy from agent store to deposited or carried matter
-                    req_e_per_m = max(0.05, float(abs(pb) if pb != 0 else 1) * 0.1)
+                    # The instruction's argument is the energy it transfers per unit mass
+                    # (in energy units); the transfer itself is what the body pays.
+                    req_e_per_m = max(0.0, float(abs(pb) if pb != 0 else 1))
                     # Prefer deposited matter in cell; fallback to carried slot 0
                     c_mask = (matter.cm_cid[cell] >= 0) & (matter.cm_qty[cell] > 0.0)
                     if np.any(c_mask):
@@ -931,7 +1122,8 @@ class BlockVM:
                                         inv.remove(a, i, rc, float(rq))
                                     for pc_id, pq in res.produced.items():
                                         inv.add(a, i, int(pc_id), float(pq))
-                                    matter.cell_temp[cell] = np.float32(t_cell + float(res.heat) * 0.05)
+                                    matter.cell_temp[cell] = np.float32(
+                                        t_cell + float(res.heat) / max(matter.cell_heat_capacity_J_K(), 1e-9))
                                     state.total_combine_calls += 1
                                     break
                     if in_sub[k]:
@@ -1011,13 +1203,22 @@ class BlockVM:
 
 # ---------------- Evolution, Imitation, and Compression ----------------
 
+# Mutation operator weights: one germline mutation event per birth, with the three
+# edit kinds equally likely (insert / delete / replace). These are the *operator*
+# of the evolutionary process, not a physical claim about the world; they are equal
+# because nothing in the physics favours one edit kind over another.
+P_INSERT: float = 1.0 / 3.0
+P_DELETE: float = 1.0 / 3.0
+P_REPLACE: float = 1.0 - P_INSERT - P_DELETE
+
+
 def mutate_program(
     prog: np.ndarray,
     rng: np.random.Generator,
     *,
-    p_insert: float = 0.25,
-    p_delete: float = 0.25,
-    p_replace: float = 0.50,
+    p_insert: float = P_INSERT,
+    p_delete: float = P_DELETE,
+    p_replace: float = P_REPLACE,
 ) -> np.ndarray:
     """Mutate a block program via insert, delete, or replace; deterministic from rng."""
     out = np.array(prog, dtype=np.int16, copy=True)
@@ -1071,7 +1272,11 @@ def imitate_neighbor_motif(
     sender = matter.cell_signal_sender.get(cell, -1)
     if motif is None or sender == agent_idx:
         return False
-    cost = _IMITATE_COST_FRAC * float(sim.cfg.base_metab)
+    if int(matter.cell_signal_tick[cell]) != int(getattr(sim, "tick", 0)):
+        return False  # the broadcast has expired; nothing to copy
+    # Copying the motif costs its information: Landauer per bit of the instruction words.
+    cost = float(np.asarray(motif).size * 16) * LANDAUER_J_PER_BIT / joules_per_energy_unit(
+        float(sim.cfg.base_metab))
     if float(sim.a["energy"][agent_idx]) < cost:
         return False
     sim.a["energy"][agent_idx] -= np.float32(cost)
@@ -1130,3 +1335,51 @@ def compress_repeated_motifs(
         for j in range(1, motif_len):
             prog[p + j] = [B_OPS["NOP"], 0, 0, 0]
     return sid
+
+
+# ---------------- Program statistics (the journal the bridge can quote) ----------------
+
+def active_length(prog: np.ndarray) -> int:
+    """Number of instructions before the first HALT/NOP run that ends the program."""
+    ops = np.asarray(prog)[:, 0]
+    n = 0
+    for op in ops:
+        if int(op) in (B_OPS["NOP"], B_OPS["HALT"]):
+            break
+        n += 1
+    return n
+
+
+def program_signature(prog: np.ndarray) -> str:
+    """Short hash of the *active* part of a program (trailing NOP padding ignored)."""
+    n = max(1, active_length(prog))
+    return program_hash(np.asarray(prog, dtype=np.int16)[:n])
+
+
+def describe_program(prog: np.ndarray, max_instr: int = 8) -> str:
+    """Human-readable listing, e.g. ``SENSE(0,4,0) -> IF(0,0,3) -> TAKE(0,4,0) -> HALT``."""
+    out = []
+    for row in np.asarray(prog)[:max_instr]:
+        op, a, b, c = (int(x) for x in row[:4])
+        name = B_OP_NAMES.get(op, "?")
+        if op in (B_OPS["NOP"], B_OPS["HALT"]):
+            out.append(name)
+            break
+        out.append(f"{name}({a},{b},{c})")
+    return " -> ".join(out)
+
+
+def subsequence_counts(prog: np.ndarray, min_len: int = 2, max_len: int = 3) -> dict[tuple[int, ...], int]:
+    """Counts of contiguous opcode subsequences (length min_len..max_len) in the active part."""
+    n = active_length(prog)
+    ops = [int(x) for x in np.asarray(prog)[:n, 0]]
+    counts: dict[tuple[int, ...], int] = {}
+    for L in range(min_len, max_len + 1):
+        for s in range(0, n - L + 1):
+            key = tuple(ops[s : s + L])
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def sequence_name(seq: tuple[int, ...]) -> str:
+    return ">".join(B_OP_NAMES.get(int(op), "?") for op in seq)

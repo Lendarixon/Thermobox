@@ -43,6 +43,12 @@ import numpy as np
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SIGMA = 5.670374419e-8  # W/m^2/K^4, CODATA 2018
+G_GRAV = 6.67430e-11    # m^3/kg/s^2, CODATA 2018
+R_EARTH_M = 6.371e6     # m, IAU 2015 nominal Earth radius
+M_SUN_KG = 1.98847e30   # kg, IAU 2015
+L_SUN_W = 3.828e26      # W, IAU 2015 nominal solar luminosity
+R_SUN_M = 6.957e8       # m, IAU 2015 nominal solar radius
+P_ATM_PA = 101325.0     # Pa, ISO 2533 standard atmosphere
 T_REF_K = 298.15
 
 PARAM_DOCS = {
@@ -54,6 +60,13 @@ PARAM_DOCS = {
     "relief_m": "max land height above sea level (Earth 8848 m); U(5000,7500)",
     "day_length_h": "solar rotation day length in hours (Earth 24.0 h, IERS); U(18.0,32.0)",
     "year_length_days": "orbital period in local solar days (Earth 365.2422 d, IAU); U(180.0,500.0)",
+    "radius_m": "planet radius (Earth 6.371e6 m, IAU 2015); U(0.75,1.35)*R_earth",
+    "mass_kg": "planet mass = (4/3)*pi*R^3*rho, rho ~ U(4200,6200) kg/m^3 (Valencia+ 2006)",
+    "gravity_m_s2": "surface gravity g = G*M/R^2 (CODATA 2018)",
+    "star_T_eff_K": "host star effective temperature from L_*/(4*pi*R_*^2*sigma) (Stefan-Boltzmann)",
+    "star_luminosity_W": "main-sequence luminosity L_sun*(M_*/M_sun)^3.5 (Kippenhahn & Weigert)",
+    "star_radius_m": "main-sequence radius R_sun*(M_*/M_sun)^0.8",
+    "orbit_m": "orbital semi-major axis sqrt(L_*/(4*pi*S)) consistent with stellar_flux_W_m2",
 }
 
 # Earth reference points in zone space (T_sim, liquid, insol, elevation).
@@ -105,7 +118,7 @@ def real_symbols():
 def draw_params(seed: int) -> dict:
     """Draw planet parameters from physically plausible ranges (seeded)."""
     rng = np.random.default_rng(int(seed) * 7919 + 11)
-    return {
+    params = {
         "stellar_flux_W_m2": float(rng.uniform(1450.0, 1650.0)),
         "albedo": float(rng.uniform(0.22, 0.30)),
         "greenhouse_K": float(rng.uniform(38.0, 50.0)),
@@ -115,6 +128,31 @@ def draw_params(seed: int) -> dict:
         "day_length_h": float(rng.uniform(18.0, 32.0)),
         "year_length_days": float(rng.uniform(180.0, 500.0)),
     }
+    # Separate RNG stream so existing parameter hashes stay bit-for-bit identical.
+    rng2 = np.random.default_rng(int(seed) * 104729 + 37)
+    radius_m = float(R_EARTH_M * rng2.uniform(0.75, 1.35))
+    bulk_rho = float(rng2.uniform(4200.0, 6200.0))
+    mass_kg = float((4.0 / 3.0) * np.pi * (radius_m ** 3) * bulk_rho)
+    gravity_m_s2 = float(G_GRAV * mass_kg / (radius_m ** 2))
+
+    star_mass_ratio = float(rng2.uniform(0.65, 1.25))
+    star_mass_kg = float(M_SUN_KG * star_mass_ratio)
+    star_lum_W = float(L_SUN_W * (star_mass_ratio ** 3.5))
+    star_rad_m = float(R_SUN_M * (star_mass_ratio ** 0.8))
+    star_T_eff_K = float((star_lum_W / (4.0 * np.pi * (star_rad_m ** 2) * SIGMA)) ** 0.25)
+    orbit_m = float(np.sqrt(star_lum_W / (4.0 * np.pi * params["stellar_flux_W_m2"])))
+
+    params.update({
+        "radius_m": radius_m,
+        "mass_kg": mass_kg,
+        "gravity_m_s2": gravity_m_s2,
+        "star_mass_kg": star_mass_kg,
+        "star_radius_m": star_rad_m,
+        "star_luminosity_W": star_lum_W,
+        "star_T_eff_K": star_T_eff_K,
+        "orbit_m": orbit_m,
+    })
+    return params
 
 
 def sun_direction(hour_frac: float, season_phase: float, tilt_deg: float) -> tuple[float, float, float]:
@@ -322,6 +360,55 @@ def label_zones(zone, water=None):
     return lab
 
 
+def derive_atmosphere(params: dict, mean_T_K: float, solvent_info: dict, allowed_symbols=None) -> dict:
+    """Derive atmospheric pressure, Rayleigh optical depth, and species partial pressures
+    consistent with greenhouse_K, gravity_m_s2, solvent, and available elements.
+
+    Source: Gray-atmosphere radiative-convective relation T_surf = T_eq * (1 + 3/4 tau_IR)^(1/4),
+    Hartmann (1994) Global Physical Climatology; Rayleigh column optical depth scales with P/g.
+    """
+    syms = set(allowed_symbols) if allowed_symbols is not None else set(real_symbols())
+    s_flux = float(params["stellar_flux_W_m2"])
+    alb = float(params["albedo"])
+    g_warm = float(params["greenhouse_K"])
+    grav = float(params.get("gravity_m_s2", 9.80665))
+    t_eq = ((s_flux * (1.0 - alb)) / (4.0 * SIGMA)) ** 0.25
+    tau_ir = max(0.05, (4.0 / 3.0) * (((t_eq + g_warm) / max(1.0, t_eq)) ** 4 - 1.0))
+    # Earth tau_IR ~ 0.95 at 101325 Pa, g = 9.80665 m/s^2
+    pressure_pa = P_ATM_PA * max(0.2, tau_ir / 0.95) * ((grav / 9.80665) ** 0.5)
+    # Rayleigh optical depth at 550 nm scales with atmospheric column mass (P / g)
+    tau_550 = 0.097 * (pressure_pa / P_ATM_PA) * (9.80665 / max(0.1, grav))
+
+    solv_name = solvent_info.get("solvent", {}).get("name", "H2O")
+    liq_area = float(solvent_info.get("liquid_area", 0.5))
+    species: dict[str, float] = {}
+    # Greenhouse & oxidant fractions consistent with tau_IR and element set
+    co2_frac = min(0.25, 0.005 * (tau_ir / 0.95) ** 2) if {"C", "O"} <= syms else 0.0
+    solv_frac = min(0.05, 0.025 * max(0.1, liq_area))
+    ox_frac = 0.20 if "O" in syms else (0.08 if {"C", "H"} <= syms else 0.0)
+    rem_frac = max(0.0, 1.0 - co2_frac - solv_frac - ox_frac)
+
+    if "N" in syms:
+        species["N2"] = pressure_pa * rem_frac
+    elif "C" in syms and "H" in syms:
+        species["CH4"] = pressure_pa * rem_frac
+    if co2_frac > 0.0:
+        species["CO2"] = pressure_pa * co2_frac
+    if ox_frac > 0.0:
+        ox_name = "O2" if "O" in syms else "CH4"
+        species[ox_name] = species.get(ox_name, 0.0) + pressure_pa * ox_frac
+    if solv_frac > 0.0:
+        species[solv_name] = species.get(solv_name, 0.0) + pressure_pa * solv_frac
+
+    return {
+        "pressure_Pa": float(pressure_pa),
+        "tau_IR": float(tau_ir),
+        "tau_550": float(tau_550),
+        "species_Pa": {k: float(v) for k, v in species.items()},
+        "mean_T_K": float(mean_T_K),
+    }
+
+
 def planet_summary(info):
     """One-line planet summary for the UI."""
     return ("Planet: %d K mean, solvent %s, life on %s"
@@ -360,17 +447,30 @@ def generate(seed, width, height, elevation, water, river, coast=None, *, solven
     liquid = np.where(water, liquid_mask.astype(np.float64),
                       np.where(liquid_mask, avail_land, 0.0))
     mean_T = float(np.mean(T_K))
+    t_min_k = float(np.min(T_K))
+    t_max_k = float(np.max(T_K))
     life = choose_life_basis(mean_T)
     ea = kinetics_ea_kJ_per_mol(life["element"])
     zone = np.stack([T_sim, liquid, q, np.clip(elevation, 0.0, 1.0)], axis=-1)
     label = label_zones(zone, water)
+    star = {
+        "T_eff_K": float(params["star_T_eff_K"]),
+        "mass_kg": float(params["star_mass_kg"]),
+        "radius_m": float(params["star_radius_m"]),
+        "luminosity_W": float(params["star_luminosity_W"]),
+        "orbit_m": float(params["orbit_m"]),
+    }
+    atmosphere = derive_atmosphere(params, mean_T, solv)
     info = {"params": params, "param_docs": dict(PARAM_DOCS),
             "T_K": T_K.astype(np.float32), "T_sim": T_sim.astype(np.float32),
             "insol": q.astype(np.float32), "liquid": liquid.astype(np.float32),
             "zone": zone.astype(np.float32), "label": label,
             "label_names": list(ZONE_LABELS),
             "solvent": solv, "life": life,
-            "Ea_kJ_per_mol": float(ea), "mean_T_K": mean_T,
+            "star": star, "atmosphere": atmosphere,
+            "Ea_kJ_per_mol": float(ea),
+            "T_min_K": t_min_k, "mean_T_K": mean_T, "T_max_K": t_max_k,
+            "T_range": [t_min_k, t_max_k],
             "RT_ref_kJ_per_mol": float(load_real_elements()["RT_kJ_per_mol"]),
             "T_ref_K": T_REF_K}
     info["summary"] = planet_summary(info)

@@ -195,16 +195,40 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 	var cols := PackedColorArray()
 
 	# Trunk color is slightly darker/warmer than photosynthetic crown
-	var trunk_col := Color(0.68, 0.62, 0.58, 1.0)
+	var trunk_col := Color(0.58, 0.52, 0.46, 1.0)
 	var crown_col := Color(1.0, 1.0, 1.0, 1.0)
+
+	if br == 0:
+		# Low herb / mat: central stem + 3 angled leaf/frond tufts + apex cushion
+		var base_stem_r: float = maxf(stem_r, 0.04)
+		_append_tapered_cylinder(
+			verts, norms, cols,
+			Vector3.ZERO,
+			Vector3(0.0, trunk_h * 0.72, 0.0),
+			base_stem_r * 1.25,
+			base_stem_r * 0.75,
+			6,
+			trunk_col
+		)
+		var frond_r: float = maxf(crown_r, 0.22)
+		for fi in range(3):
+			var fang: float = float(fi) * (TAU / 3.0) + 0.35
+			var fdir := Vector3(cos(fang), 0.55, sin(fang)).normalized()
+			var f_pos := Vector3(0.0, trunk_h * 0.45, 0.0) + fdir * (frond_r * 0.48)
+			var f_scale := Vector3(frond_r * 0.65, frond_r * 0.42, frond_r * 0.65)
+			_append_icosahedron(verts, norms, cols, f_pos, f_scale, crown_col)
+		var apex_pos := Vector3(0.0, trunk_h * 0.78 + frond_r * 0.18, 0.0)
+		var apex_scale := Vector3(frond_r * 0.92, frond_r * 0.58, frond_r * 0.92)
+		_append_icosahedron(verts, norms, cols, apex_pos, apex_scale, crown_col)
+		return _finalize_array_mesh(verts, norms, cols)
 
 	# Main tapered trunk cylinder (6 sides for crisp low-poly look)
 	_append_tapered_cylinder(
 		verts, norms, cols,
 		Vector3.ZERO,
 		Vector3(0.0, trunk_h * 0.85, 0.0),
-		stem_r * 1.15,
-		stem_r * 0.65,
+		stem_r * 1.25,
+		stem_r * 0.70,
 		6,
 		trunk_col
 	)
@@ -214,24 +238,24 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 		var frac: float = 0.42 + 0.42 * (float(bi) / maxf(1.0, float(br)))
 		var ang: float = float(bi) * 2.399963  # golden angle
 		var b_start := Vector3(0.0, trunk_h * frac, 0.0)
-		var b_len: float = trunk_h * (0.28 + 0.14 * (1.0 - frac)) + crown_r * 0.45
+		var b_len: float = trunk_h * (0.28 + 0.14 * (1.0 - frac)) + crown_r * 0.48
 		var b_end := b_start + Vector3(cos(ang) * b_len, b_len * 0.65, sin(ang) * b_len)
 		_append_tapered_cylinder(
 			verts, norms, cols,
 			b_start, b_end,
-			stem_r * 0.55, stem_r * 0.28,
+			stem_r * 0.60, stem_r * 0.30,
 			5, trunk_col
 		)
 		_append_icosahedron(
 			verts, norms, cols,
 			b_end,
-			Vector3.ONE * (crown_r * 0.62),
+			Vector3.ONE * (crown_r * 0.72),
 			crown_col
 		)
 
-	# Primary apex crown icosahedron (or low cushion for mat/herb)
-	var apex_pos := Vector3(0.0, trunk_h * 0.88 + crown_r * 0.25, 0.0)
-	var apex_scale := Vector3(crown_r, crown_r * (0.55 if br == 0 else 0.82), crown_r)
+	# Primary apex crown icosahedron
+	var apex_pos := Vector3(0.0, trunk_h * 0.88 + crown_r * 0.28, 0.0)
+	var apex_scale := Vector3(crown_r * 1.05, crown_r * 0.86, crown_r * 1.05)
 	_append_icosahedron(verts, norms, cols, apex_pos, apex_scale, crown_col)
 
 	return _finalize_array_mesh(verts, norms, cols)
@@ -273,9 +297,18 @@ func build_body_node(rec: Dictionary) -> Node3D:
 	"""Build an articulated low-poly capsule organism from `body_shape` (no spacesuit)."""
 	var root := Node3D.new()
 	var col := _record_color(rec)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = col
-	mat.roughness = 0.78
+	var torso_mat := StandardMaterial3D.new()
+	torso_mat.albedo_color = col
+	torso_mat.roughness = 0.72
+	var head_mat := StandardMaterial3D.new()
+	head_mat.albedo_color = col.lightened(0.16)
+	head_mat.roughness = 0.65
+	var limb_mat := StandardMaterial3D.new()
+	limb_mat.albedo_color = col.darkened(0.18)
+	limb_mat.roughness = 0.78
+	var eye_mat := StandardMaterial3D.new()
+	eye_mat.albedo_color = Color(0.06, 0.08, 0.10, 1.0)
+	eye_mat.roughness = 0.3
 
 	var torso_r: float = maxf(0.04, float(rec.get("torso_radius_m", 0.18)))
 	var torso_h: float = maxf(0.10, float(rec.get("torso_height_m", 0.65)))
@@ -283,45 +316,141 @@ func build_body_node(rec: Dictionary) -> Node3D:
 	var limb_l: float = maxf(0.08, float(rec.get("limb_length_m", 0.65)))
 	var n_sup: int = clampi(int(rec.get("n_supports", 2)), 2, 6)
 
-	# Torso capsule
+	var limb_pivots: Array[Node3D] = []
+	var head_r: float = maxf(0.05, torso_r * 0.66)
+	var head_h: float = head_r * 2.15
+	var head_top_y: float = limb_l + torso_h + head_h
+
 	var torso_mesh := CapsuleMesh.new()
 	torso_mesh.radius = torso_r
-	torso_mesh.height = torso_h + torso_r * 2.0
-	torso_mesh.radial_segments = 8
+	torso_mesh.height = torso_h + torso_r * 1.4
+	torso_mesh.radial_segments = 10
 	torso_mesh.rings = 2
-	var torso_inst := MeshInstance3D.new()
-	torso_inst.mesh = torso_mesh
-	torso_inst.material_override = mat
-	torso_inst.position = Vector3(0.0, limb_l + torso_h * 0.5, 0.0)
-	root.add_child(torso_inst)
 
-	# Cranial/sensory capsule
 	var head_mesh := CapsuleMesh.new()
-	head_mesh.radius = torso_r * 0.58
-	head_mesh.height = torso_r * 1.4
-	head_mesh.radial_segments = 8
-	head_mesh.rings = 1
-	var head_inst := MeshInstance3D.new()
-	head_inst.mesh = head_mesh
-	head_inst.material_override = mat
-	head_inst.position = Vector3(0.0, limb_l + torso_h + torso_r * 0.85, 0.0)
-	root.add_child(head_inst)
+	head_mesh.radius = head_r
+	head_mesh.height = head_h
+	head_mesh.radial_segments = 10
+	head_mesh.rings = 2
 
-	# Support limbs arranged radially around torso base
+	var eye_mesh := SphereMesh.new()
+	eye_mesh.radius = maxf(0.015, head_r * 0.22)
+	eye_mesh.height = eye_mesh.radius * 2.0
+	eye_mesh.radial_segments = 6
+	eye_mesh.rings = 3
+
 	var limb_mesh := CapsuleMesh.new()
 	limb_mesh.radius = limb_r
 	limb_mesh.height = limb_l
-	limb_mesh.radial_segments = 6
+	limb_mesh.radial_segments = 8
 	limb_mesh.rings = 1
-	for i in range(n_sup):
-		var ang: float = (float(i) / float(n_sup)) * TAU + (0.0 if n_sup == 2 else 0.4)
-		var l_inst := MeshInstance3D.new()
-		l_inst.mesh = limb_mesh
-		l_inst.material_override = mat
-		var offset_r: float = torso_r * (0.75 if n_sup == 2 else 1.15)
-		l_inst.position = Vector3(cos(ang) * offset_r, limb_l * 0.5, sin(ang) * offset_r)
-		root.add_child(l_inst)
 
+	var body_pivot := Node3D.new()
+	body_pivot.name = "BodyPivot"
+	root.add_child(body_pivot)
+
+	if n_sup == 2:
+		# Bipedal silhouette: upright torso, distinct head on top, 2 legs + 2 arms
+		var torso_inst := MeshInstance3D.new()
+		torso_inst.mesh = torso_mesh
+		torso_inst.material_override = torso_mat
+		torso_inst.position = Vector3(0.0, limb_l + torso_h * 0.5, 0.0)
+		body_pivot.add_child(torso_inst)
+
+		var head_y: float = limb_l + torso_h + torso_r * 0.85 + head_r * 0.95
+		var head_inst := MeshInstance3D.new()
+		head_inst.mesh = head_mesh
+		head_inst.material_override = head_mat
+		head_inst.position = Vector3(0.0, head_y, torso_r * 0.12)
+		body_pivot.add_child(head_inst)
+		head_top_y = head_y + head_h * 0.5
+
+		for side: float in [-1.0, 1.0]:
+			var eye_inst := MeshInstance3D.new()
+			eye_inst.mesh = eye_mesh
+			eye_inst.material_override = eye_mat
+			eye_inst.position = Vector3(side * head_r * 0.42, head_y + head_r * 0.15, torso_r * 0.12 + head_r * 0.88)
+			body_pivot.add_child(eye_inst)
+
+		# 2 hip-pivoted support legs
+		var leg_offset_x: float = torso_r * 0.68
+		for i: int in range(2):
+			var side: float = -1.0 if i == 0 else 1.0
+			var lp := Node3D.new()
+			lp.position = Vector3(side * leg_offset_x, limb_l, 0.0)
+			var l_inst := MeshInstance3D.new()
+			l_inst.mesh = limb_mesh
+			l_inst.material_override = limb_mat
+			l_inst.position = Vector3(0.0, -limb_l * 0.5, 0.0)
+			lp.add_child(l_inst)
+			body_pivot.add_child(lp)
+			limb_pivots.append(lp)
+
+		# 2 shoulder-pivoted upper manipulators (counter-swing with legs)
+		var arm_l: float = limb_l * 0.72
+		var arm_mesh := CapsuleMesh.new()
+		arm_mesh.radius = limb_r * 0.78
+		arm_mesh.height = arm_l
+		arm_mesh.radial_segments = 6
+		arm_mesh.rings = 1
+		for i: int in range(2):
+			var side: float = -1.0 if i == 0 else 1.0
+			var ap := Node3D.new()
+			ap.position = Vector3(side * (torso_r + limb_r * 1.15), limb_l + torso_h * 0.82, 0.0)
+			var a_inst := MeshInstance3D.new()
+			a_inst.mesh = arm_mesh
+			a_inst.material_override = limb_mat
+			a_inst.position = Vector3(0.0, -arm_l * 0.45, 0.0)
+			ap.add_child(a_inst)
+			body_pivot.add_child(ap)
+			limb_pivots.append(ap)
+	else:
+		# Quadruped / hexapod silhouette: horizontal torso, forward head (+Z), paired legs along flanks
+		var torso_inst := MeshInstance3D.new()
+		torso_inst.mesh = torso_mesh
+		torso_inst.material_override = torso_mat
+		torso_inst.rotation.x = PI * 0.46
+		torso_inst.position = Vector3(0.0, limb_l + torso_r * 0.65, 0.0)
+		body_pivot.add_child(torso_inst)
+
+		var head_z: float = torso_h * 0.55 + head_r * 0.75
+		var head_y: float = limb_l + torso_r * 1.15 + head_r * 0.35
+		var head_inst := MeshInstance3D.new()
+		head_inst.mesh = head_mesh
+		head_inst.material_override = head_mat
+		head_inst.rotation.x = PI * 0.25
+		head_inst.position = Vector3(0.0, head_y, head_z)
+		body_pivot.add_child(head_inst)
+		head_top_y = head_y + head_h * 0.5
+
+		for side: float in [-1.0, 1.0]:
+			var eye_inst := MeshInstance3D.new()
+			eye_inst.mesh = eye_mesh
+			eye_inst.material_override = eye_mat
+			eye_inst.position = Vector3(side * head_r * 0.42, head_y + head_r * 0.20, head_z + head_r * 0.82)
+			body_pivot.add_child(eye_inst)
+
+		var pairs: int = maxi(2, n_sup / 2)
+		var span_z: float = torso_h * 0.72
+		for pi: int in range(pairs):
+			var frac: float = 0.0 if pairs == 1 else (float(pi) / float(pairs - 1) - 0.5)
+			var lz: float = -frac * span_z # front pair at +Z, rear at -Z
+			for si: int in range(2):
+				var side: float = -1.0 if si == 0 else 1.0
+				var lp := Node3D.new()
+				lp.position = Vector3(side * (torso_r * 0.95 + limb_r), limb_l, lz)
+				var l_inst := MeshInstance3D.new()
+				l_inst.mesh = limb_mesh
+				l_inst.material_override = limb_mat
+				l_inst.position = Vector3(0.0, -limb_l * 0.5, 0.0)
+				lp.add_child(l_inst)
+				body_pivot.add_child(lp)
+				limb_pivots.append(lp)
+
+	root.set_meta("body_pivot", body_pivot)
+	root.set_meta("limb_pivots", limb_pivots)
+	root.set_meta("n_supports", n_sup)
+	root.set_meta("head_top_y", head_top_y)
 	return root
 
 

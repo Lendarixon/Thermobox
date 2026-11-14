@@ -483,7 +483,173 @@ class Sim:
             _producers.wire(self, food)
         if body_on:
             self._init_body()
+        if getattr(cfg, "blocks", False):
+            self._init_blocks()
         self._snapshot()
+
+    # ---------------- primitive-block action programs (cfg.blocks) ----------------
+    #
+    # With `cfg.blocks` the fixed five-action list is replaced by evolved block
+    # programs (thermobox/blocks.py): every agent carries a program of physical
+    # primitives, executes up to DEFAULT_STEP_BUDGET of them per decision, pays each
+    # one's physical price from its own energy store, and passes its program to its
+    # children with mutation/crossover. Everything else in the engine is unchanged;
+    # the flag is off by default and legacy checkpoints/hashes do not see it.
+
+    def _init_blocks(self):
+        """Attach the block VM, per-agent programs, the deposit state and the journal."""
+        from . import blocks as B
+
+        self.block_vm = B.BlockVM()
+        self.block_state = B.BlockAgentState.create(int(self.cfg.max_agents),
+                                                    default_program=B.build_founder_programs()["eval_body"])
+        matter_layer = next((l for l in getattr(self, "layers", ())
+                             if hasattr(l, "cm_cid") and hasattr(l, "cm_qty")), None)
+        self.matter_state = B.MatterDepositState(self.eco.n_cells, int(self.cfg.max_agents),
+                                                 matter_layer=matter_layer,
+                                                 ambient_temp=float(getattr(self, "ambient_temp", 0.0)))
+        self.block_stats = {
+            "tick": int(self.tick),
+            "generation": 0,
+            "births": 0,
+            "programs": {},
+            "sequences": {},
+            "opcodes": {name: 0 for name in B.B_OPS},
+            "deposited_mass": 0.0,
+            "deposited_cells": 0,
+            "hot_cells": 0,
+            "hot_mass": 0.0,
+        }
+        # Founder programs are the declared initial condition: the five legacy
+        # actions as block programs, plus the portfolio calculation as a block.
+        founders = B.build_founder_programs()
+        alive = np.flatnonzero(self.a["alive"])
+        names = list(founders)
+        if alive.size:
+            pick = alive % len(names)
+            for k, name in enumerate(names):
+                rows = alive[pick == k]
+                if rows.size:
+                    self.block_state.programs[rows] = founders[name]
+        self.block_generation = np.zeros(int(self.cfg.max_agents), dtype=np.int32)
+        self.block_parent = np.full(int(self.cfg.max_agents), -1, dtype=np.int64)
+        self.block_founders = {name: B.program_signature(prog) for name, prog in founders.items()}
+        self.block_founder_programs = founders
+        self.block_decision_energy = float(B.block_energy_cost(B.B_OPS["EVAL"],
+                                                               base_metab=float(self.cfg.base_metab)))
+        self.block_heat_export = 0.0
+        self._block_deposit_boundary = 0.0
+        self._block_deposit_booked = 0.0
+        self.block_ticks = 0
+        self._block_log_tick()
+
+    def _block_choose(self, idx):
+        """Run every decider's program; returns the action dicts Sim.step resolves."""
+        from . import blocks as B
+        from .decide_energy import choose_body
+
+        idx = np.asarray(idx, dtype=np.int32)
+        if idx.size == 0:
+            return {}
+        self.block_state.ensure_capacity(int(self.a["alive"].shape[0]))
+        self.matter_state.ensure_agent_capacity(int(self.a["alive"].shape[0]))
+        energy_before = float(self.a["energy"][idx].astype(np.float64).sum())
+        actions = self.block_vm.run_batch(self, self.block_state, self.matter_state, idx, eval_fn=choose_body)
+        energy_after = float(self.a["energy"][idx].astype(np.float64).sum())
+        # Instruction energy leaves the body as heat. It is already inside the
+        # energy_boundary (which is the initial store), so it is booked as heat
+        # exactly once -- the same convention as every other paid action.
+        self.block_heat_export += max(0.0, energy_before - energy_after)
+        self.energy_heat += max(0.0, energy_before - energy_after)
+        for i in idx.tolist():
+            prog = self.block_state.programs[i]
+            for op in np.asarray(prog)[: B.active_length(prog), 0]:
+                name = B.B_OP_NAMES.get(int(op))
+                if name is not None:
+                    self.block_stats["opcodes"][name] = self.block_stats["opcodes"].get(name, 0) + 1
+        return actions
+
+    def _block_inherit(self, child, parent, mate):
+        """A newborn's program: its parent's, or a crossover of both parents, then mutated."""
+        from . import blocks as B
+
+        if parent is None or parent < 0:
+            return
+        prog = self.block_state.programs[int(parent)].copy()
+        if mate is not None and mate >= 0 and int(mate) != int(parent):
+            prog = B.crossover_programs(prog, self.block_state.programs[int(mate)], self.rng)
+        prog = B.mutate_program(prog, self.rng)
+        self.block_state.programs[int(child)] = prog
+        self.block_state.regs[int(child)] = 0.0
+        self.block_state.mem[int(child)] = 0.0
+        self.block_state.subroutines[int(child)] = 0
+        self.block_state.sub_lens[int(child)] = 0
+        self.block_generation[int(child)] = self.block_generation[int(parent)] + 1
+        self.block_parent[int(child)] = int(parent)
+
+    def _block_after_step(self):
+        """Per-tick block bookkeeping: deposits, combustion/cooling, journal."""
+        from . import blocks as B
+
+        self.block_ticks += 1
+        self.matter_state.age_signals(int(self.tick))
+        fired = self.matter_state.step_combustion_and_cooling(self.chem, self.rng)
+        self.block_stats["combustions"] = self.block_stats.get("combustions", 0) + int(fired)
+        if self.tick % max(1, int(self.metric_every)) == 0:
+            self._block_log_tick()
+
+    def _block_log_tick(self):
+        """Record program and subsequence frequencies for this tick (the journal)."""
+        from . import blocks as B
+
+        alive = np.flatnonzero(self.a["alive"])
+        programs: dict[str, int] = {}
+        sequences: dict[str, int] = {}
+        by_gen: dict[str, dict[str, int]] = {}
+        for i in alive.tolist():
+            prog = self.block_state.programs[i]
+            sig = B.program_signature(prog)
+            programs[sig] = programs.get(sig, 0) + 1
+            gen = str(int(self.block_generation[i]))
+            by_gen.setdefault(gen, {})
+            by_gen[gen][sig] = by_gen[gen].get(sig, 0) + 1
+            for seq in B.subsequence_counts(prog):
+                name = B.sequence_name(seq)
+                sequences[name] = sequences.get(name, 0) + 1
+        mask = (self.matter_state.cm_cid >= 0) & (self.matter_state.cm_qty > 0.0)
+        # Deposits leave the agent census and live in the deposit state (or the
+        # engine's MatterLayer when one is attached); the ledger must see them, so
+        # their total is booked here as an explicit boundary, exactly like the
+        # ecology's mineral boundary.
+        mass = float(self.matter_state.total_deposited_mass(self.chem))
+        self._block_deposit_boundary += mass - float(getattr(self, "_block_deposit_booked", 0.0))
+        self._block_deposit_booked = mass
+        cells = np.unique(np.nonzero(mask)[0]) if mask.any() else np.zeros(0, dtype=np.int64)
+        temps = np.array([self.matter_state.cell_mean_temp(int(c)) for c in cells], dtype=np.float64) if cells.size else np.zeros(0)
+        air = self.matter_state.cell_temp[cells] if cells.size else np.zeros(0)
+        hot = temps > air + 1e-6 if temps.size else np.zeros(0, dtype=bool)
+        self.block_stats.update(
+            tick=int(self.tick),
+            tick_temperatures={
+                "air_mean": float(air.mean()) if air.size else 0.0,
+                "deposit_mean": float(temps.mean()) if temps.size else 0.0,
+                "deposit_max": float(temps.max()) if temps.size else 0.0,
+            },
+            generation=int(self.block_generation[alive].max()) if alive.size else 0,
+            births=int(self.births),
+            programs=dict(sorted(programs.items(), key=lambda kv: -kv[1])),
+            sequences=dict(sorted(sequences.items(), key=lambda kv: -kv[1])),
+            by_generation={g: dict(sorted(v.items(), key=lambda kv: -kv[1])) for g, v in sorted(by_gen.items(), key=lambda kv: int(kv[0]))},
+            deposited_cells=int(cells.size),
+            deposited_mass=float(self.matter_state.total_deposited_mass(self.chem)),
+            hot_cells=int(hot.sum()) if hot.size else 0,
+            hot_mass=float(sum(self.matter_state.cell_total_mass(int(c), self.chem) for c in cells[hot])) if hot.size else 0.0,
+        )
+
+    def block_stats_line(self):
+        """One-line program journal, ready for a bridge RPC (the bridge is not touched here)."""
+        import json as _json
+        return _json.dumps(self.block_stats, sort_keys=True, ensure_ascii=False)
 
     def _init_body(self):
         """Load the documented envelope and reserve spawn atoms after geography."""
@@ -1189,7 +1355,8 @@ class Sim:
     def ledger(self):
         if getattr(self, "thermodynamics", "legacy") == "formation":
             mass = self._mass_total()
-            expected = self._mass_initial + self.eco.influx_total - self._influx_initial
+            expected = (self._mass_initial + self.eco.influx_total - self._influx_initial
+                        + float(getattr(self, "_block_deposit_boundary", 0.0)))
             H = self._formation_H_total()
             U = self._formation_U_total()
             stored = float(self.a["energy"].sum(dtype=np.float64)) + H + U
@@ -1210,6 +1377,10 @@ class Sim:
                         + float(getattr(self, "_initial_U", 0.0)) + self.eco.energy_in_total - exported - stored)
             if 'body' in self.a and hasattr(self, '_body_initial_elements'):
                 expected_atoms = self._body_initial_elements + self.body_boundary
+                if getattr(self, "_block_deposit_boundary", 0.0):
+                    # Deposited matter is held by the MatterLayer, outside the census;
+                    # book its mass as an explicit boundary (one element-agnostic total).
+                    expected_atoms = expected_atoms + float(self._block_deposit_boundary) / max(1, self.cfg.n_elements)
                 element_total = self._element_total()
                 error = element_total - expected_atoms
                 result.update(element_total=element_total.tolist(),
@@ -2387,6 +2558,8 @@ class Sim:
                 self.body_step_work[child] = 0
                 self.body_move_work[child] = getattr(self, 'body_walk_work', 0.1 * self.cfg.base_metab)
                 self._body_refresh(np.array([int(i), child]))
+                if getattr(self.cfg, "blocks", False):
+                    self._block_inherit(child, int(i), mate)
                 self._event('birth', child, dict(parent=int(a['id'][i]), body_gene=int(a['body_gene'][child])))
 
     def _clear_market(self, members):
@@ -2636,7 +2809,9 @@ class Sim:
         # only when its inputs cannot have changed since the decision (see
         # _snap_dirty below). Cleared every tick; never crosses ticks.
         self._decide_snaps = {}
-        if getattr(self.cfg, "decider", "legacy") == "energy":
+        if getattr(self.cfg, "blocks", False):
+            actions = self._block_choose(autonomous)
+        elif getattr(self.cfg, "decider", "legacy") == "energy":
             from .decide_energy import choose as _choose_energy
             actions = _choose_energy(self, autonomous)
         else:
@@ -2937,6 +3112,8 @@ class Sim:
                     father = -1 if mate is None else int(mate)
                     for layer in getattr(self, "layers", []):
                         layer.on_birth(int(child), int(i), father)
+                    if getattr(self.cfg, "blocks", False):
+                        self._block_inherit(child, int(i), mate)
                     self._event("birth", child, dict(parent=int(a["id"][i])))
         self._knowledge(deciders, occupants)
         if self.player is not None and not a["alive"][self.player]:
@@ -2953,6 +3130,8 @@ class Sim:
             self._budget_ticks = 0
         for layer in getattr(self, "layers", []):
             layer.after_step()
+        if getattr(self.cfg, "blocks", False):
+            self._block_after_step()
         if getattr(self, "thermodynamics", "legacy") == "formation":
             # Export unspent sunlight exactly once after all after_step hooks.
             try:
@@ -3340,6 +3519,9 @@ class Sim:
             obj.thermodynamics = "legacy"
         if not hasattr(obj, '_initial_U'):
             obj._initial_U = 0.0
+        if not hasattr(obj, '_block_deposit_boundary'):
+            obj._block_deposit_boundary = 0.0
+            obj._block_deposit_booked = 0.0
         if not hasattr(obj.chem, 'thermodynamics'):
             obj.chem.thermodynamics = getattr(obj, 'thermodynamics', 'legacy')
         if not hasattr(obj.eco, 'thermodynamics'):

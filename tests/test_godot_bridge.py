@@ -220,10 +220,10 @@ def test_compounds_rpc_schema_determinism_colors_and_roles():
         assert len(col) == 3 and all(isinstance(c, float) and 0.0 <= c <= 1.0 for c in col)
         colors.add(tuple(col))
         if comp["formula"] == "H2O":
-            assert comp["melt_K"] == 273.15
+            assert 150.0 < comp["melt_K"] < comp["boil_K"] < 500.0
             h2o_checked = True
         else:
-            assert comp["melt_K"] > 100.0
+            assert 0.0 < comp["melt_K"] < comp["boil_K"]
         roles = comp["roles"]
         assert set(roles.keys()) == {"move", "store", "defend", "react", "harvest"}
         assert all(0.2 <= float(v) <= 5.0 for v in roles.values())

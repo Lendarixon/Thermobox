@@ -31,7 +31,9 @@ from .contracts import (
 from . import genetics
 from . import inventory as inv
 from . import matter_effects
+from . import materials
 from . import mechanisms
+from . import optics
 from . import planet_gen
 from .sim import Sim
 from .terrain import BIOME_NAMES, ZONE_NAMES
@@ -429,7 +431,7 @@ def _compound_roles(props: np.ndarray) -> tuple[dict[str, float], str]:
 
 
 def compound_summary(sim: Sim, cid: int) -> dict[str, Any]:
-    """Export physical & role metadata for compound `cid` purely from `Sim.chem` & `matter_effects`."""
+    """Export physical & role metadata for compound `cid` purely from `Sim.chem`, `materials`, `optics`, & `matter_effects`."""
     c = int(cid)
     syms = _element_symbols(sim)
     atoms_arr, _ = sim.chem.graph(c)
@@ -440,13 +442,25 @@ def compound_summary(sim: Sim, cid: int) -> dict[str, Any]:
     props_dict = {str(name): float(raw_props[idx]) for idx, name in enumerate(PROP_NAMES)}
     formula = compound_formula(sim, c)
     roles, dominant = _compound_roles(raw_props)
+    mat = materials.material_properties(sim.chem, c)
+    rgb = optics.compound_rgb(c, chem=sim.chem)
     return {
         "cid": c,
         "formula": formula,
         "atoms": atoms_dict,
         "props": props_dict,
-        "color": _compound_color(sim, atoms_tuple, raw_props, formula),
-        "melt_K": _compound_melt_K(formula, raw_props),
+        "color": rgb,
+        "rgb": rgb,
+        "molar_mass_g_per_mol": mat["molar_mass_g_per_mol"],
+        "mass_kg_per_mol": mat["mass_kg_per_mol"],
+        "density_kg_m3": mat["density_kg_m3"],
+        "youngs_modulus_Pa": mat["youngs_modulus_Pa"],
+        "melt_K": mat["melt_K"],
+        "boil_K": mat["boil_K"],
+        "heat_capacity_J_mol_K": mat["heat_capacity_J_mol_K"],
+        "heat_capacity_J_kg_K": mat["heat_capacity_J_kg_K"],
+        "thermal_conductivity_W_m_K": mat["thermal_conductivity_W_m_K"],
+        "band_gap_eV": mat["band_gap_eV"],
         "roles": roles,
         "dominant_role": dominant,
     }
@@ -1300,12 +1314,56 @@ class WorldSession:
             self._collect_tick_telemetry(prev_pid, _queued_act if k == 0 else None)
         return self.status_summary()
 
+    def _star_T_eff_K(self) -> float:
+        geo = self._geo_layer()
+        if geo is not None and isinstance(geo.planet, dict):
+            star = geo.planet.get("star")
+            if isinstance(star, dict) and star.get("T_eff_K") is not None:
+                return float(star["T_eff_K"])
+            params = geo.planet.get("params", {})
+            if params.get("star_T_eff_K") is not None:
+                return float(params["star_T_eff_K"])
+        return 5772.0
+
+    def _atm_tau_550(self) -> float:
+        geo = self._geo_layer()
+        if geo is not None and isinstance(geo.planet, dict):
+            atm = geo.planet.get("atmosphere")
+            if isinstance(atm, dict) and atm.get("tau_550") is not None:
+                return float(atm["tau_550"])
+        return 0.097
+
+    def _planet_T_range(self) -> list[float] | None:
+        geo = self._geo_layer()
+        if geo is not None and isinstance(geo.planet, dict):
+            tr = geo.planet.get("T_range")
+            if isinstance(tr, (list, tuple)) and len(tr) == 2:
+                return [float(tr[0]), float(tr[1])]
+            if "T_K" in geo.planet:
+                tk = np.asarray(geo.planet["T_K"], dtype=np.float64)
+                if tk.size > 0:
+                    return [float(np.min(tk)), float(np.max(tk))]
+        return None
+
+    def _solar_optics(self, clk: dict[str, Any]) -> dict[str, Any]:
+        t_eff = self._star_T_eff_K()
+        tau_550 = self._atm_tau_550()
+        sun_y = float(clk["sun_dir"][1]) if len(clk.get("sun_dir", ())) >= 2 else 0.707
+        elev_deg = max(1.0, math.degrees(math.asin(max(-1.0, min(1.0, sun_y)))))
+        return {
+            "T_eff_K": t_eff,
+            "sun_rgb": optics.sun_rgb(t_eff),
+            "sky_rgb": optics.sky_rgb(elev_deg, T_eff_K=t_eff, tau_550=tau_550),
+        }
+
     def status_summary(self) -> dict[str, Any]:
         a = self.sim.a
         alive = np.flatnonzero(a["alive"])
         gens = [self.generation_of(int(a["id"][i])) for i in alive.tolist()]
         led = self.sim.ledger()
         clk = self._solar_clock()
+        sol_opt = self._solar_optics(clk)
+        t_range = self._planet_T_range()
         return {
             "schema": "thermobox.status.v1",
             "tick": int(self.sim.tick),
@@ -1313,6 +1371,14 @@ class WorldSession:
             "day": clk["day"],
             "season_phase": clk["season_phase"],
             "sun_dir": clk["sun_dir"],
+            "star": {"T_eff_K": sol_opt["T_eff_K"]},
+            "sun_rgb": sol_opt["sun_rgb"],
+            "sky_rgb": sol_opt["sky_rgb"],
+            "T_range": t_range,
+            "planet": {
+                "params": {"gravity_m_s2": self._planet_gravity_m_s2()},
+                "T_range": t_range,
+            },
             "alive": int(len(alive)),
             "births": int(self.sim.births),
             "deaths": int(self.sim.deaths),
@@ -1351,7 +1417,12 @@ class WorldSession:
             planet_payload = {
                 "solvent": _json_scalar(pl.get("solvent", {})),
                 "life": _json_scalar(pl.get("life", {})),
+                "star": _json_scalar(pl.get("star", {})),
+                "atmosphere": _json_scalar(pl.get("atmosphere", {})),
                 "mean_T_K": float(pl.get("mean_T_K", 288.15)),
+                "T_min_K": float(pl.get("T_min_K", pl.get("mean_T_K", 288.15))),
+                "T_max_K": float(pl.get("T_max_K", pl.get("mean_T_K", 288.15))),
+                "T_range": _json_scalar(pl.get("T_range", self._planet_T_range())),
                 "params": _json_scalar(pl.get("params", {})),
                 "summary": _json_scalar(pl.get("summary", {})),
             }
@@ -1386,6 +1457,8 @@ class WorldSession:
             })
         bio_grid = np.asarray(s.eco.bio, dtype=np.float64).sum(axis=1).reshape(h, w)
         clk = self._solar_clock()
+        sol_opt = self._solar_optics(clk)
+        t_range = self._planet_T_range()
         return {
             "schema": "thermobox.overworld.v1",
             "tick": int(s.tick),
@@ -1393,6 +1466,10 @@ class WorldSession:
             "day": clk["day"],
             "season_phase": clk["season_phase"],
             "sun_dir": clk["sun_dir"],
+            "star": {"T_eff_K": sol_opt["T_eff_K"]},
+            "sun_rgb": sol_opt["sun_rgb"],
+            "sky_rgb": sol_opt["sky_rgb"],
+            "T_range": t_range,
             "world_seed": self.world_seed,
             "chem_hash": self.chem_hash,
             "width": w,
@@ -2409,6 +2486,7 @@ class WorldSession:
         cell_area = cell_edge * cell_edge
         pm = float(getattr(s.eco, "parcel_moles", 0.0) or parcel_moles())
         gravity = self._planet_gravity_m_s2()
+        t_eff = self._star_T_eff_K()
         geo = self._geo_layer()
         mineral_elems = self._mineral_element_indices()
         elem_mass = np.asarray(s.chem.elem_mass, dtype=np.float64)
@@ -2461,6 +2539,8 @@ class WorldSession:
                         seed=patch_seed,
                         cx=cx,
                         cy=cy,
+                        chem=s.chem,
+                        T_eff_K=t_eff,
                     )
                     for rec in prods:
                         u, v = rec["pos_local"]
@@ -2487,7 +2567,7 @@ class WorldSession:
                 for dep in self._matter_deposits_at(cell):
                     cid = int(dep["cid"])
                     qty = float(dep["qty"])
-                    if qty > 0.0 and _compound_melt_K(compound_formula(s, cid), s.chem.properties(cid)) > cell_T:
+                    if qty > 0.0 and materials.material_properties(s.chem, cid)["melt_K"] > cell_T:
                         m_kg = qty * float(s.chem.mass(cid)) * (pm / 1000.0) * area_frac
                         if m_kg > 1e-12:
                             mineral_kg_by_cid[cid] = mineral_kg_by_cid.get(cid, 0.0) + m_kg
@@ -2498,6 +2578,8 @@ class WorldSession:
                         seed=patch_seed,
                         cx=cx,
                         cy=cy,
+                        chem=s.chem,
+                        T_eff_K=t_eff,
                     )
                     for rec in mins:
                         u, v = rec["pos_local"]

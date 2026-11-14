@@ -73,11 +73,14 @@ class WorldConfig:
     body_model: str = "off"  # opt-in conserved elemental bodies; legacy state stays unchanged
     thermodynamics: str = "legacy"  # persisted world choice; old configs remain legacy
     established_population: bool = False  # initial condition: inherited local-food intake
+    blocks: bool = False             # primitive-block action programs (thermobox/blocks.py) replace the fixed action list
     dtype = np.float32
 
     def __getstate__(self):
         # Explicitly omit default-off metadata from legacy checkpoint projection.
         state = self.__dict__.copy()
+        if not state.get('blocks', False):
+            state.pop('blocks', None)
         if state.get('body_model', 'off') == 'off':
             state.pop('body_model', None)
         if state.get('thermodynamics', 'legacy') == 'legacy':
@@ -88,6 +91,10 @@ class WorldConfig:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        for name, default in (('blocks', False), ('body_model', 'off'),
+                              ('thermodynamics', 'legacy'), ('established_population', False)):
+            if name not in self.__dict__:
+                setattr(self, name, default)
 
 
 # ---------------- agent arrays (the only agent state) ----------------

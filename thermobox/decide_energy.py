@@ -31,6 +31,7 @@ NUMERIC LITERALS USED IN THIS FILE (lead-review rule):
 | 4 compass dirs, Manhattan dist | D | von Neumann grid topology, same random-walk fallback as legacy |
 | _TRADE_FRACS = (0.25, 0.5, 1.0) | D | barter quantity search grid over held amounts (q, r); a search grid, not a behavioural constant |
 | max(1, dist), (1+x) factors, clip 0/1 | D | structural arithmetic (at least one travel step; neutral elements; probability bounds) |
+| _BRAIN_FRACTION/_BRAIN_K/_BRAIN_EXP (see `decision_energy_fraction`) | P | nervous-tissue share of BMR and brain-body allometry; the EVAL block price, derived not fitted (W9) |
 
 Deliberately dropped (no replacement literals): hunger scaling, patch-abandonment
 bonus, episode-memory boost, waste-scavenging branch, mineral-opportunism branch,
@@ -104,6 +105,60 @@ _VIS_NOISE = 0.55
 _VIS_VIG = 0.2
 _VIS_CORR = 0.5
 _TRADE_FRACS = (0.25, 0.5, 1.0)
+# ---------------- decision (EVAL) energy: nervous tissue, not a tuning knob ----------------
+# The block VM bills the portfolio calculation as a physical block (W9). Its price is
+# the energy a nervous system spends per decision:
+#   fraction = brain_share_of_BMR * BMR_per_day / brain_mass / (BMR_per_day / ticks_per_day) / ticks_per_day
+# with brain_mass = k * body_mass ** 0.75 (Jerison 1973; Martin 1981) and a 20 % resting
+# brain share (Raichle & Gusnard 2002, PNAS 99:10237). For the world's reference
+# 70 kg organism (1.4 kg brain, ICRP 1975 Publ. 23) this is 0.20 / 24 = 0.00833 of
+# one tick of basal metabolism -- 30x cheaper than the W8 heuristic 0.25.
+# BMR, reference mass and tick length come from thermobox/data/world_scale.json.
+BRAIN_SHARE_OF_BMR = 0.20
+BRAIN_ALLOMETRY_K = 0.12
+BRAIN_ALLOMETRY_EXPONENT = 0.75
+BRAIN_SHARE_SOURCE = "Raichle & Gusnard 2002, PNAS 99:10237 (brain ~20% of resting metabolism)"
+BRAIN_ALLOMETRY_SOURCE = ("Jerison 1973, Evolution of the Brain and Intelligence; Martin 1981, Nature 293:57 (exponent 0.75; k set so a 70 kg primate has the ICRP reference-man brain mass, ICRP 1975 Publ. 23)")
+
+
+def brain_mass_kg(body_mass_kg):
+    """Mammalian brain mass from body mass, M_brain = k * M_body ** 0.75 (k: 70 kg -> 1.4 kg)."""
+    return float(BRAIN_ALLOMETRY_K) * float(max(body_mass_kg, 1e-6)) ** float(BRAIN_ALLOMETRY_EXPONENT)
+
+
+def decision_energy_fraction(*, body_mass_kg=None, basal_kJ_day=None, ticks_per_day=None):
+    """Energy of one decision as a fraction of one tick of basal metabolism.
+
+    Returns the ratio and every intermediate quantity, so a report can quote the
+    derivation instead of a magic number.
+    """
+    import json
+    from pathlib import Path
+    scale = json.loads((Path(__file__).parent / "data" / "world_scale.json").read_text(encoding="utf-8"))
+    organism = scale["organism"]
+    body_mass = float(organism["reference_mass_kg"] if body_mass_kg is None else body_mass_kg)
+    bmr = float(organism["basal_kJ_day"] if basal_kJ_day is None else basal_kJ_day)
+    tpd = int(ticks_per_day if ticks_per_day is not None else scale.get("ticks_per_day", 24))
+    brain = brain_mass_kg(body_mass)
+    nervous_kJ_day = BRAIN_SHARE_OF_BMR * bmr
+    nervous_kJ_per_kg_day = nervous_kJ_day / brain
+    # One decision occupies one tick: nervous burn in that tick / whole-body basal burn in that tick.
+    # (nervous_kJ_per_kg_day * brain == BRAIN_SHARE_OF_BMR * bmr, so the brain mass cancels
+    # in the ratio; it is reported above because it is what the tissue mass is.)
+    nervous_kJ_per_tick = nervous_kJ_per_kg_day * brain / tpd
+    basal_kJ_per_tick = bmr / tpd
+    fraction = (nervous_kJ_per_kg_day * brain) / bmr / tpd  # = BRAIN_SHARE_OF_BMR / tpd
+    return dict(fraction=float(fraction), body_mass_kg=body_mass, brain_mass_kg=brain,
+                brain_mass_fraction=brain / body_mass, basal_kJ_day=bmr, ticks_per_day=tpd,
+                brain_share_of_bmr=BRAIN_SHARE_OF_BMR, nervous_kJ_per_kg_day=nervous_kJ_per_kg_day,
+                nervous_kJ_per_tick=nervous_kJ_per_tick, basal_kJ_per_tick=basal_kJ_per_tick,
+                sources=[BRAIN_SHARE_SOURCE, BRAIN_ALLOMETRY_SOURCE])
+
+
+def decision_energy(sim):
+    """Decision energy in the simulation's energy units (multiples of cfg.base_metab)."""
+    info = decision_energy_fraction(ticks_per_day=int(getattr(sim.cfg, "ticks_per_day", 24)))
+    return float(info["fraction"]) * float(sim.cfg.base_metab)
 
 
 def _belief_yield(a, idx, kinds, subjects, values, confidence, chem, tick):

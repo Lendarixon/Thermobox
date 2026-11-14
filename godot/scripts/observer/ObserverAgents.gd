@@ -22,6 +22,19 @@ var _badge_mmi: MultiMeshInstance3D = null
 var _badge_mm: MultiMesh = null
 var _badge_mat: StandardMaterial3D = null
 
+var _selected_id: int = -1
+var _hovered_id: int = -1
+var _ring_mesh: TorusMesh = null
+var _ring_mat: StandardMaterial3D = null
+
+
+func set_selected_agent(aid: int) -> void:
+	_selected_id = aid
+
+
+func set_hovered_agent(aid: int) -> void:
+	_hovered_id = aid
+
 
 func _ready() -> void:
 	_ensure_initialized()
@@ -232,6 +245,8 @@ func update_visuals(delta: float, cam_pos: Vector3) -> void:
 			bn.visible = true
 			bn.position = pos
 			bn.rotation.y = float(rec["yaw"])
+			_animate_agent_body(rec, bn, delta)
+			_update_agent_overlays(rec, bn, int(aid_v))
 			active_3d += 1
 		else:
 			if bn != null and is_instance_valid(bn):
@@ -271,7 +286,97 @@ func _create_agent_body_node(rec: Dictionary) -> Node3D:
 	if not shape.has("color_rgb"):
 		var c: Color = rec["color"] as Color
 		shape["color_rgb"] = [c.r, c.g, c.b]
-	return _mech_renderer.build_body_node(shape)
+	var bn: Node3D = _mech_renderer.build_body_node(shape)
+
+	# Selection ring around feet
+	if _ring_mesh == null:
+		_ring_mesh = TorusMesh.new()
+		_ring_mesh.inner_radius = 0.42
+		_ring_mesh.outer_radius = 0.56
+		_ring_mesh.rings = 16
+		_ring_mesh.ring_segments = 6
+	if _ring_mat == null:
+		_ring_mat = StandardMaterial3D.new()
+		_ring_mat.albedo_color = Color(0.25, 0.92, 1.0, 1.0)
+		_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var ring_inst := MeshInstance3D.new()
+	ring_inst.name = "SelectRing"
+	ring_inst.mesh = _ring_mesh
+	ring_inst.material_override = _ring_mat
+	ring_inst.position = Vector3(0.0, 0.06, 0.0)
+	ring_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ring_inst.visible = false
+	bn.add_child(ring_inst)
+
+	# Overhead action/id label (shown on hover or selection)
+	var head_top_y: float = float(bn.get_meta("head_top_y", 1.7))
+	var lbl := Label3D.new()
+	lbl.name = "OverheadLabel"
+	lbl.position = Vector3(0.0, head_top_y + 0.35, 0.0)
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.no_depth_test = true
+	lbl.font_size = 36
+	lbl.pixel_size = 0.008
+	lbl.outline_size = 6
+	lbl.modulate = Color(0.95, 0.98, 1.0, 1.0)
+	lbl.visible = false
+	bn.add_child(lbl)
+
+	return bn
+
+
+func _animate_agent_body(rec: Dictionary, bn: Node3D, delta: float) -> void:
+	var prev_xz: Vector2 = rec["prev_xz"]
+	var target_xz: Vector2 = rec["target_xz"]
+	var moving: bool = prev_xz.distance_squared_to(target_xz) > 0.25 and _interp_t < 0.98
+	var pivots_v: Variant = bn.get_meta("limb_pivots", [])
+	var body_pivot: Node3D = bn.get_meta("body_pivot", null) as Node3D
+	if not (pivots_v is Array):
+		return
+	var pivots: Array = pivots_v as Array
+	var n_sup: int = int(bn.get_meta("n_supports", 2))
+
+	if moving:
+		var phase: float = float(rec.get("walk_phase", 0.0)) + delta * 11.0
+		rec["walk_phase"] = phase
+		var amp: float = 0.52
+		if n_sup == 2 and pivots.size() >= 4:
+			# 0,1 = legs; 2,3 = arms (counter-swing)
+			(pivots[0] as Node3D).rotation.x = sin(phase) * amp
+			(pivots[1] as Node3D).rotation.x = -sin(phase) * amp
+			(pivots[2] as Node3D).rotation.x = -sin(phase) * (amp * 0.65)
+			(pivots[3] as Node3D).rotation.x = sin(phase) * (amp * 0.65)
+		else:
+			for i: int in range(pivots.size()):
+				var lp: Node3D = pivots[i] as Node3D
+				var sign_p: float = 1.0 if ((i % 2) ^ ((i / 2) % 2)) == 0 else -1.0
+				lp.rotation.x = sin(phase) * (amp * 0.85) * sign_p
+		if body_pivot != null:
+			body_pivot.position.y = absf(sin(phase)) * 0.045
+	else:
+		var decay: float = clampf(delta * 12.0, 0.0, 1.0)
+		for p_v: Variant in pivots:
+			var lp: Node3D = p_v as Node3D
+			lp.rotation.x = lerpf(lp.rotation.x, 0.0, decay)
+		if body_pivot != null:
+			body_pivot.position.y = lerpf(body_pivot.position.y, 0.0, decay)
+
+
+func _update_agent_overlays(rec: Dictionary, bn: Node3D, aid: int) -> void:
+	var is_sel: bool = (aid == _selected_id)
+	var is_hov: bool = (aid == _hovered_id)
+	var ring: Node3D = bn.get_node_or_null("SelectRing") as Node3D
+	if ring != null:
+		ring.visible = is_sel
+	var lbl: Label3D = bn.get_node_or_null("OverheadLabel") as Label3D
+	if lbl != null:
+		lbl.visible = is_sel or is_hov
+		if lbl.visible:
+			var ad: Dictionary = rec.get("data", {}) as Dictionary
+			var act: String = String(ad.get("act", "idle"))
+			var mass_kg: float = float(ad.get("mass_kg", 0.0))
+			lbl.text = "#%d • %s • %.1f kg" % [aid, act, mass_kg]
 
 
 func pick_agent_at_screen_pos(cam: Camera3D, screen_pos: Vector2, max_px: float = 28.0) -> int:

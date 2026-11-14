@@ -43,7 +43,7 @@ ENERGY_TOL_REL = 1e-3
 FIELDS = [
     "seed", "status", "ticks", "seconds", "ticks_per_s", "error",
     "alive_start", "alive_min", "alive_end", "alive_end_frac_of_cap", "max_agents",
-    "births", "deaths", "max_generation", "mean_generation_end",
+    "births", "deaths", "max_generation", "max_generation_alive", "mean_generation_end",
     "deaths_by_cause", "starve_deaths", "starve_share", "non_famine_deaths",
     "trades", "deficit_reducing_trades", "deficit_reducing_share",
     "distinct_traded_compounds", "top_traded_compounds",
@@ -122,6 +122,10 @@ def run_seed(seed: int, ticks: int, size: str = SERVER_SIZE, flags: str = SERVER
                 deficit_ok += 1
 
         gens = [session.generation_of(int(a["id"][i])) for i in alive.tolist()]
+        # Generation is derived from the stored parent id (bridge `_sync_lineage` ->
+        # `Session.generations`, id -> generation for every agent ever seen alive);
+        # the max over that map is the deepest generation the world reached.
+        max_gen_ever = int(max(session.generations.values(), default=0))
         # Body status is derived (body_status), not stored: same call the bridge uses.
         from thermobox.body import body_status
         phi_vals, lim_ids = [], []
@@ -153,7 +157,8 @@ def run_seed(seed: int, ticks: int, size: str = SERVER_SIZE, flags: str = SERVER
             max_agents=int(sim.cfg.max_agents),
             births=int(sim.births),
             deaths=deaths,
-            max_generation=int(max(gens, default=0)),
+            max_generation=max_gen_ever,
+            max_generation_alive=int(max(gens, default=0)),
             mean_generation_end=round(float(np.mean(gens)), 3) if gens else 0.0,
             deaths_by_cause=json.dumps(dict(causes), ensure_ascii=False, sort_keys=True),
             starve_deaths=starve,

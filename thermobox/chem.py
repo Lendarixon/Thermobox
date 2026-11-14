@@ -403,6 +403,11 @@ class Chem(ChemAPI):
             self._property_cache[cid] = self._forward(self.features(cid)[None,:],[cid])[2][0].astype(np.float32)
         return self._property_cache[cid].copy()
 
+    def materials(self, cid: int) -> dict[str, float]:
+        """Return cached SI physical material properties for compound `cid`."""
+        from .materials import material_properties
+        return dict(material_properties(self, self._cid(cid)))
+
     def fit(self, cids, targets, lr, steps):
         """Full-batch gradient descent; energy is fixed and combat heads derived.
 

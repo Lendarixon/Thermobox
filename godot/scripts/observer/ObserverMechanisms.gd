@@ -15,6 +15,7 @@ const MAX_INFLIGHT_RPCS: int = 4
 
 var _field: TerrainField = null
 var _relief: ObserverRelief = null
+var _terrain: PlanetQuadtreeTerrain = null
 var _bridge: BridgeClient = null
 var _rpc_supported: bool = true
 
@@ -25,9 +26,10 @@ var _lru_tick: Dictionary = {} # Vector2i(px, pz) -> int
 var _frame: int = 0
 
 
-func configure(field: TerrainField, bridge: BridgeClient, relief: ObserverRelief = null) -> void:
+func configure(field: TerrainField, bridge: BridgeClient, relief: ObserverRelief = null, terrain: PlanetQuadtreeTerrain = null) -> void:
 	_field = field
 	_relief = relief
+	_terrain = terrain
 	_bridge = bridge
 	_rpc_supported = true
 	clear_all()
@@ -127,12 +129,14 @@ func _request_patch(pk: Vector2i) -> void:
 				_rpc_supported = false
 			return
 		var data: Dictionary = resp.get("data", {}) as Dictionary
+		# Minerals represent soil/substrate composition, not surface boulders:
+		# mix their color_rgb by mass_kg into the terrain ground tint texture.
+		if data.has("minerals") and data["minerals"] is Array and _relief != null:
+			_apply_mineral_ground_tint(data["minerals"] as Array)
 		var recs: Array = []
 		if data.has("producers") and data["producers"] is Array:
 			recs.append_array(data["producers"] as Array)
-		if data.has("minerals") and data["minerals"] is Array:
-			recs.append_array(data["minerals"] as Array)
-		if recs.is_empty():
+		elif not data.has("minerals"):
 			recs = data.get("records", data.get("mechanisms", data.get("props", []))) as Array
 		_patch_cache[pk] = recs
 		_lru_tick[pk] = _frame
@@ -140,6 +144,41 @@ func _request_patch(pk: Vector2i) -> void:
 		if not _patch_nodes.has(pk):
 			_spawn_patch_node(pk, recs)
 	)
+
+
+func _apply_mineral_ground_tint(minerals: Array) -> void:
+	var cell_rgb: Dictionary = {} # Vector2i -> Vector3
+	var cell_mass: Dictionary = {} # Vector2i -> float
+	for item: Variant in minerals:
+		if not (item is Dictionary):
+			continue
+		var m: Dictionary = item as Dictionary
+		if not m.has("color_rgb") or not (m["color_rgb"] is Array):
+			continue
+		var rgb: Array = m["color_rgb"] as Array
+		if rgb.size() < 3:
+			continue
+		var mass_kg: float = maxf(0.0, float(m.get("mass_kg", 0.0)))
+		if mass_kg <= 0.0:
+			continue
+		var cx: int = int(m.get("cx", -1))
+		var cy: int = int(m.get("cy", -1))
+		if cx < 0 or cy < 0:
+			continue
+		var ck := Vector2i(cx, cy)
+		var col_v := Vector3(float(rgb[0]), float(rgb[1]), float(rgb[2]))
+		cell_rgb[ck] = (cell_rgb.get(ck, Vector3.ZERO) as Vector3) + col_v * mass_kg
+		cell_mass[ck] = float(cell_mass.get(ck, 0.0)) + mass_kg
+	var changed: bool = false
+	for ck_v: Variant in cell_mass.keys():
+		var ck: Vector2i = ck_v as Vector2i
+		var total_m: float = float(cell_mass[ck])
+		if total_m > 0.0:
+			var avg: Vector3 = (cell_rgb[ck] as Vector3) / total_m
+			_relief.set_cell_mineral_color(ck.x, ck.y, Color(avg.x, avg.y, avg.z, 1.0))
+			changed = true
+	if changed and _terrain != null:
+		_terrain.refresh_mineral_texture()
 
 
 func _spawn_patch_node(pk: Vector2i, records: Array) -> void:

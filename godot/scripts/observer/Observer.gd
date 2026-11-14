@@ -31,6 +31,7 @@ var _supports_agents_all: bool = true
 var _selected_agent_id: int = -1
 var _follow_agent_id: int = -1
 var _last_ov: Dictionary = {}
+var _events_cursor: int = 0
 
 # CLI screenshot automation
 var _screenshot_path: String = ""
@@ -54,7 +55,10 @@ func _ready() -> void:
 
 	_hud.speed_selected.connect(_on_speed_selected)
 	_hud.follow_requested.connect(_on_follow_requested)
-	_hud.card_closed.connect(func() -> void: _selected_agent_id = -1)
+	_hud.card_closed.connect(func() -> void:
+		_selected_agent_id = -1
+		_agents.set_selected_agent(-1)
+	)
 	_camera.follow_released.connect(func() -> void:
 		_follow_agent_id = -1
 		_hud.set_following_agent(-1)
@@ -85,6 +89,10 @@ func _parse_cmdline_args() -> void:
 
 
 func _on_bridge_connected() -> void:
+	# Chronicle backfill: the bridge keeps a ring of every birth/death/trade/
+	# record, so the feed and the [L] history are populated from tick 0 even
+	# when the client attaches to an already-running world.
+	_request_events_since(0)
 	bridge.request("overworld", {}, func(resp: Dictionary) -> void:
 		if not bool(resp.get("ok", false)):
 			return
@@ -92,20 +100,24 @@ func _on_bridge_connected() -> void:
 		_init_world_from_overworld(ov)
 		bridge.request("status", {}, func(st_resp: Dictionary) -> void:
 			if bool(st_resp.get("ok", false)):
-				_hud.update_status(st_resp.get("data", {}) as Dictionary)
+				var st_data: Dictionary = st_resp.get("data", {}) as Dictionary
+				_hud.update_status(st_data)
+				_update_sun_and_sky(st_data)
 		)
 	)
 
 
 func _init_world_from_overworld(ov: Dictionary) -> void:
 	_last_ov = ov
+	_hud.set_overworld(ov)
 	field.set_from_overworld(ov)
 	relief.configure(field, ov)
 	_terrain.set_terrain_field(field, ov, relief)
 	_camera.configure_planet(field, relief)
 	_agents.configure(field, ov.get("element_symbols", []) as Array, relief)
 	_agents.sync_agents(ov.get("agents", []) as Array, SPEED_INTERVALS[1], true)
-	_mechanisms.configure(field, bridge, relief)
+	_mechanisms.configure(field, bridge, relief, _terrain)
+	_update_sun_and_sky(ov)
 
 	_apply_camera_preset(ov)
 	_world_ready = true
@@ -117,7 +129,9 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 			bridge.request("step", {"ticks": _step_before_shot}, func(sresp: Dictionary) -> void:
 				_busy_step = false
 				if bool(sresp.get("ok", false)):
-					_hud.update_status(sresp.get("data", {}) as Dictionary)
+					var sdata: Dictionary = sresp.get("data", {}) as Dictionary
+					_hud.update_status(sdata)
+					_update_sun_and_sky(sdata)
 				_refresh_agents_after_step(func() -> void:
 					_apply_camera_preset_after_step()
 					_shot_state = "waiting_lod"
@@ -140,6 +154,7 @@ func _apply_camera_preset(ov: Dictionary) -> void:
 		if aid >= 0:
 			_follow_agent_id = aid
 			_selected_agent_id = aid
+			_agents.set_selected_agent(aid)
 			_hud.set_following_agent(aid)
 			_camera.start_follow(_agents.get_agent_world_pos(aid))
 			_camera.snap_now()
@@ -155,6 +170,7 @@ func _apply_camera_preset_after_step() -> void:
 		if aid >= 0:
 			_follow_agent_id = aid
 			_selected_agent_id = aid
+			_agents.set_selected_agent(aid)
 			_hud.set_following_agent(aid)
 			_camera.start_follow(_agents.get_agent_world_pos(aid))
 			_camera.snap_now()
@@ -185,13 +201,16 @@ func _pick_best_land_agent_id(ov: Dictionary) -> int:
 		if not cell_first_id.has(ckey):
 			cell_first_id[ckey] = aid
 
-	var best_count: int = -1
+	var best_score: float = -1.0
 	var best_id: int = fallback_land_id
 	for ckey: Variant in cell_counts.keys():
-		var cnt: int = int(cell_counts[ckey])
-		if cnt > best_count:
-			best_count = cnt
-			best_id = int(cell_first_id[ckey])
+		var ck: Vector2i = ckey as Vector2i
+		var cnt: int = int(cell_counts[ck])
+		var bio_bonus: float = minf(field._cell_bio(ck.x, ck.y), 500.0) * 0.01
+		var score: float = float(cnt) + bio_bonus
+		if score > best_score:
+			best_score = score
+			best_id = int(cell_first_id[ck])
 
 	if best_id >= 0:
 		return best_id
@@ -296,11 +315,51 @@ func _do_sim_step(ticks: int, interval_s: float) -> void:
 	_busy_step = true
 	bridge.request("step", {"ticks": ticks}, func(resp: Dictionary) -> void:
 		if bool(resp.get("ok", false)):
-			_hud.update_status(resp.get("data", {}) as Dictionary)
+			var sdata: Dictionary = resp.get("data", {}) as Dictionary
+			_hud.update_status(sdata)
+			_update_sun_and_sky(sdata)
 		_refresh_agents_after_step(func() -> void:
 			_busy_step = false
 		, interval_s)
 	)
+
+
+## Pull the chronicle tail. `events_since` is inclusive of the given tick, so
+## the last served tick is re-requested; the HUD de-duplicates on the bridge's
+## own (tick, type, agent, who) fields. Called from the agents-refresh
+## completion callback so it stays inside the step loop.
+
+
+func _request_events_since(since_tick: int) -> void:
+	if not bridge.is_bridge_ready():
+		return
+	bridge.request("events_since", {"tick": since_tick}, _on_events_since)
+
+
+func _on_events_since(resp: Dictionary) -> void:
+	if not bool(resp.get("ok", false)):
+		return
+	var data: Dictionary = resp.get("data", {}) as Dictionary
+	var evs: Array = data.get("events", []) as Array
+	_hud.ingest_events(evs)
+	_events_cursor = int(data.get("tick", _events_cursor))
+	_hud.set_children(_collect_children())
+
+
+## id -> children, built from the `parents` field of `agents_all`
+## (parents are not part of any single-agent RPC).
+func _collect_children() -> Array:
+	var out: Array = []
+	if _selected_agent_id < 0:
+		return out
+	for rec: Dictionary in _agents.get_all_agent_records():
+		var ad: Dictionary = rec.get("data", {}) as Dictionary
+		var parents: Array = ad.get("parents", []) as Array
+		for p: Variant in parents:
+			if int(p) == _selected_agent_id:
+				out.append(int(rec.get("id", -1)))
+				break
+	return out
 
 
 func _refresh_agents_after_step(done_cb: Callable = Callable(), interval_s: float = 2.0, snap: bool = false) -> void:
@@ -314,6 +373,7 @@ func _refresh_agents_after_step(done_cb: Callable = Callable(), interval_s: floa
 				elif data is Array:
 					arr = data as Array
 				_agents.sync_agents(arr, interval_s, snap)
+				_request_events_since(_events_cursor)
 				if done_cb.is_valid():
 					done_cb.call()
 			else:
@@ -334,6 +394,58 @@ func _fallback_agents_from_overworld(done_cb: Callable, interval_s: float, snap:
 		if done_cb.is_valid():
 			done_cb.call()
 	)
+
+
+func _update_sun_and_sky(st: Dictionary) -> void:
+	var sd_raw: Variant = st.get("sun_dir", null)
+	if not (sd_raw is Array) or (sd_raw as Array).size() < 3:
+		return
+	var sda: Array = sd_raw as Array
+	var sun_dir := Vector3(float(sda[0]), float(sda[1]), float(sda[2]))
+	if sun_dir.length_squared() < 1e-6:
+		sun_dir = Vector3(0.0, 1.0, 0.0)
+	sun_dir = sun_dir.normalized()
+
+	var t_day: float = clampf((sun_dir.y + 0.06) / 0.28, 0.0, 1.0)
+	var day_f: float = t_day * t_day * (3.0 - 2.0 * t_day)
+
+	# Sun color from bridge if provided (W12), else neutral white
+	var sun_col := Color(1.0, 0.98, 0.94, 1.0)
+	if st.has("sun_rgb") and st["sun_rgb"] is Array and (st["sun_rgb"] as Array).size() >= 3:
+		var sr: Array = st["sun_rgb"] as Array
+		sun_col = Color(float(sr[0]), float(sr[1]), float(sr[2]), 1.0)
+
+	if _sun != null:
+		var light_dir: Vector3 = -sun_dir
+		var up_v: Vector3 = Vector3.FORWARD if absf(light_dir.y) > 0.98 else Vector3.UP
+		_sun.basis = Basis.looking_at(light_dir, up_v)
+		_sun.light_color = sun_col
+		_sun.light_energy = lerpf(0.0, 1.95, day_f)
+		_sun.visible = (sun_dir.y > -0.04)
+
+	# Sky color from bridge if provided (W12), else neutral day/night modulation
+	var day_horizon := Color(0.46, 0.68, 0.86, 1.0)
+	if st.has("sky_rgb") and st["sky_rgb"] is Array and (st["sky_rgb"] as Array).size() >= 3:
+		var skr: Array = st["sky_rgb"] as Array
+		day_horizon = Color(float(skr[0]), float(skr[1]), float(skr[2]), 1.0)
+	var day_top: Color = day_horizon.darkened(0.62)
+	var night_horizon := Color(0.025, 0.04, 0.085, 1.0)
+	var night_top := Color(0.008, 0.012, 0.03, 1.0)
+
+	var cur_horizon: Color = night_horizon.lerp(day_horizon, day_f)
+	var cur_top: Color = night_top.lerp(day_top, day_f)
+
+	if _world_env != null and _world_env.environment != null:
+		var env: Environment = _world_env.environment
+		env.ambient_light_energy = lerpf(0.05, 0.28, day_f)
+		env.fog_light_color = cur_horizon
+		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+			var psm := env.sky.sky_material as ProceduralSkyMaterial
+			psm.sky_top_color = cur_top
+			psm.sky_horizon_color = cur_horizon
+			psm.ground_horizon_color = cur_horizon.darkened(0.18)
+			psm.ground_bottom_color = cur_top.darkened(0.35)
+	_terrain.set_horizon_color(cur_horizon)
 
 
 func _update_atmosphere_for_altitude(cam_pos: Vector3) -> void:
@@ -372,6 +484,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					_hud.hide_agent_card()
 					_selected_agent_id = -1
+					_agents.set_selected_agent(-1)
 			elif ke.keycode == KEY_F:
 				var target_id: int = _selected_agent_id if _selected_agent_id >= 0 else _agents.get_first_agent_id()
 				if target_id >= 0:
@@ -388,6 +501,7 @@ func _on_viewport_gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var aid: int = _agents.pick_agent_at_screen_pos(_camera, mm.position, 26.0)
+		_agents.set_hovered_agent(aid)
 		if aid >= 0:
 			_hud.show_hover(mm.position, _agents.get_agent_data(aid))
 		else:
@@ -402,6 +516,8 @@ func _on_viewport_gui_input(event: InputEvent) -> void:
 
 func _select_agent(agent_id: int) -> void:
 	_selected_agent_id = agent_id
+	_agents.set_selected_agent(agent_id)
+	_on_follow_requested(agent_id)
 	agent_selected.emit(agent_id)
 	var summary: Dictionary = _agents.get_agent_data(agent_id)
 	_hud.show_agent_loading(summary)

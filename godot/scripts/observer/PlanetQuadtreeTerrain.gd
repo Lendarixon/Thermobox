@@ -91,6 +91,8 @@ func _rebuild_level_configs() -> void:
 		mat.set_shader_parameter("u_morph_end", morph_end)
 		mat.set_shader_parameter("u_cam_pos", _last_cam_pos)
 		mat.set_shader_parameter("u_planet_size", Vector2(_planet_w_m, _planet_h_m))
+		if _relief != null and _relief.get_mineral_texture() != null:
+			mat.set_shader_parameter("u_mineral_tex", _relief.get_mineral_texture())
 		_level_materials.append(mat)
 
 
@@ -145,12 +147,30 @@ func set_terrain_field(field: TerrainField, ov_data: Dictionary = {}, relief: Ob
 	_rebuild_level_configs()
 
 	_field_tex = _relief.build_field_texture(256)
+	var min_tex: ImageTexture = _relief.flush_mineral_texture()
+	if min_tex != null:
+		for mat: ShaderMaterial in _level_materials:
+			mat.set_shader_parameter("u_mineral_tex", min_tex)
 	if _water_mat != null:
 		_water_mat.set_shader_parameter("u_planet_size", Vector2(_planet_w_m, _planet_h_m))
 		_water_mat.set_shader_parameter("u_field_tex", _field_tex)
 
 	_has_any_water = _detect_water_presence(ov_data)
 	_rebuild_water_mesh()
+
+
+func refresh_mineral_texture() -> void:
+	if _relief == null:
+		return
+	var min_tex: ImageTexture = _relief.flush_mineral_texture()
+	if min_tex != null:
+		for mat: ShaderMaterial in _level_materials:
+			mat.set_shader_parameter("u_mineral_tex", min_tex)
+
+
+func set_horizon_color(col: Color) -> void:
+	if _water_mat != null:
+		_water_mat.set_shader_parameter("u_horizon_color", Vector3(col.r, col.g, col.b))
 
 
 func _detect_water_presence(ov_data: Dictionary) -> bool:
@@ -304,7 +324,7 @@ func _drain_completed_uploads(max_uploads: int) -> void:
 			mi.name = "LOD_%d_%d_%d" % [key.x, key.y, key.z]
 			mi.mesh = mesh
 			mi.material_override = _level_materials[key.x]
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 			mi.visible = false
 			add_child(mi)
 			entry = {"mi": mi, "last_used": _frame_counter}

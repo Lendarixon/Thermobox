@@ -1,0 +1,159 @@
+class_name ObserverFormat
+extends RefCounted
+
+## Pure formatting / derivation helpers shared by the Observer UI (HUD, feed,
+## chronicle, map, agent card).
+##
+## HARD RULE (TEAM_BRIEF): nothing here invents physics. Every number either
+## comes verbatim from a bridge payload or is an exact algebraic re-arrangement
+## of bridge numbers (documented at each function). No tuned thresholds, no
+## "type -> property" tables. The only literal in this file is the display
+## precision of `%.Nf`, which is not a physical constant.
+##
+## The single exception is `world_hour_angle_deg()`, which is flagged in its
+## docstring and in the W11 report: the bridge sends `season_phase` but not the
+## planet's `day_length_h`, so a sidereal hour angle cannot be derived in the
+## client. It is only used to place a "now" needle on the season ring.
+
+
+## Compact, unit-aware number: 3 significant digits below 1000, scientific above.
+static func num(v: float) -> String:
+	if not is_finite(v):
+		return "—"
+	var av: float = absf(v)
+	if av >= 1.0e5 or (av > 0.0 and av < 1.0e-3):
+		return ThemeHelper.fmt_sci(v)
+	if av >= 1000.0:
+		return "%.0f" % v
+	if av >= 100.0:
+		return "%.1f" % v
+	if av >= 10.0:
+		return "%.2f" % v
+	return "%.3f" % v
+
+
+static func num_unit(v: float, unit: String) -> String:
+	if unit.is_empty():
+		return num(v)
+	return "%s %s" % [num(v), unit]
+
+
+## "D3 07:00" from a tick and the simulator's ticks-per-day.
+static func clock(tick: int, ticks_per_day: int) -> String:
+	var tpd: int = maxi(1, ticks_per_day)
+	return "D%d %02d:00" % [tick / tpd, tick % tpd]
+
+
+## Season phase (0..1 of a planetary year, as sent by the bridge) -> fraction
+## of the year elapsed, 0..100 %. Pure unit conversion.
+static func season_pct(season_phase: float) -> float:
+	return fposmod(season_phase, 1.0) * 100.0
+
+
+## Hour angle for the season ring needle.
+##
+## ⚠ NOT derivable from the current bridge payload: `status`/`overworld` send
+## `hour` and `season_phase` but not `day_length_h`, so the fraction of the
+## rotation that has elapsed is unknown to the client. This returns the same
+## fraction the Python clock uses (`hour / ticks_per_day`, see
+## `WorldSession._solar_clock`), which equals the true hour angle only when
+## `day_length_h == ticks_per_day`. Display-only; never feeds any physics.
+static func world_hour_angle_deg(hour: int, ticks_per_day: int) -> float:
+	var tpd: float = float(maxi(1, ticks_per_day))
+	return 360.0 * fposmod(float(hour) / tpd, 1.0)
+
+
+## Energy reserve in hours: stored energy / basal rate. Exact division of two
+## bridge fields (`si.energy_kJ`, `si.bmr_kJ_per_day`); null when either is
+## absent (the bridge only fills them in SI mode).
+static func reserve_hours(si: Dictionary) -> Variant:
+	var e: Variant = si.get("energy_kJ", null)
+	var bmr_day: Variant = si.get("bmr_kJ_per_day", null)
+	if e == null or bmr_day == null:
+		return null
+	var bmr_h: float = float(bmr_day) / 24.0
+	if bmr_h <= 0.0:
+		return null
+	return float(e) / bmr_h
+
+
+## Body elemental composition, sorted by descending body/birth ratio.
+## The bridge sends the total (`si.elemental_mass_kg`) and per-element
+## `si.body_ratios[sym] = body[sym] / body_birth[sym]`, but not the birth
+## vector, so a per-element kg split is NOT derivable in the client without
+## inventing a distribution. We therefore show the ratio (what the bridge
+## sends) and the total mass, and never fabricate kg per element.
+static func body_rows(agent_data: Dictionary) -> Array[Dictionary]:
+	var si: Dictionary = agent_data.get("si", {}) as Dictionary
+	var ratios: Dictionary = si.get("body_ratios", {}) as Dictionary
+	var rows: Array[Dictionary] = []
+	for sym_v: Variant in ratios.keys():
+		rows.append({"sym": String(sym_v), "ratio": float(ratios[sym_v])})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["ratio"]) > float(b["ratio"])
+	)
+	return rows
+
+
+## TRPG axes in the order the bridge emits them (`_TRPG_GENE_AXES` + VIT/STA).
+const TRPG_ORDER: Array[String] = [
+	"VIT", "STA", "STR", "END", "DEX", "MET", "INT", "PER", "TRU", "AGG", "FEC", "LON",
+]
+
+
+## Causal tooltip for one `x/128 # y` stat, built strictly from bridge fields.
+## Returns "" when the bridge did not send enough data (caller shows "no data").
+static func trpg_tooltip(abbr: String, entry: Dictionary, si: Dictionary) -> String:
+	var raw: Variant = entry.get("raw", null)
+	var unit: String = String(entry.get("unit", ""))
+	var label: String = String(entry.get("label", abbr))
+	if raw == null:
+		return ""
+	var head: String = "%s (%s): %s" % [abbr, label, String(entry.get("text", ""))]
+	match abbr:
+		"VIT":
+			var phi: Variant = si.get("phi", null)
+			var dry: Variant = si.get("dry_mass_kg", null)
+			var wat: Variant = si.get("water_mass_kg", null)
+			var lim: String = String(si.get("limiting_element", ""))
+			if phi == null:
+				return head
+			var body: String = "%s = φ × health; φ = Liebig minimum of body/birth element ratios.\nφ = %.3f" % [abbr, float(phi)]
+			if lim != "":
+				body += " (limiting element %s)" % lim
+			if dry != null and wat != null:
+				body += "\nBody mass: %s dry + %s water" % [num_unit(float(dry), "kg"), num_unit(float(wat), "kg")]
+			return head + "\n" + body
+		"STA":
+			var e: Variant = si.get("energy_kJ", null)
+			var cap: Variant = si.get("energy_cap_kJ", null)
+			var bmr: Variant = si.get("bmr_kJ_per_day", null)
+			var hrs: Variant = reserve_hours(si)
+			if e == null:
+				return head
+			var body2: String = "%s = stored energy / energy cap.\nStored: %s" % [abbr, num_unit(float(e), "kJ")]
+			if cap != null:
+				body2 += " / %s" % num_unit(float(cap), "kJ")
+			if bmr != null:
+				body2 += "\nBasal rate (BMR): %s" % num_unit(float(bmr), "kJ/day")
+			if hrs != null:
+				body2 += "\nReserve at BMR: %.1f h" % float(hrs)
+			var walk: Variant = si.get("walk_cost_kJ_per_km", null)
+			if walk != null:
+				body2 += "\nWalk cost: %s per km" % num_unit(float(walk), "kJ")
+			return head + "\n" + body2
+		_:
+			return head + "\nGenome axis (0..255 byte read as 0..128 scale); raw trait value %s%s." % [
+				num(float(raw)), (" " + unit) if unit != "" else ""
+			]
+
+
+## Map of TRPG abbreviation -> causal tooltip, for one agent payload.
+static func trpg_tooltips(agent_data: Dictionary) -> Dictionary:
+	var si: Dictionary = agent_data.get("si", {}) as Dictionary
+	var trpg: Dictionary = agent_data.get("trpg", {}) as Dictionary
+	var out: Dictionary = {}
+	for abbr: String in TRPG_ORDER:
+		if trpg.has(abbr):
+			out[abbr] = trpg_tooltip(abbr, trpg[abbr] as Dictionary, si)
+	return out
