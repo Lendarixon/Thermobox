@@ -130,7 +130,7 @@ def test_world_session_derived_si_trpg_and_readonly():
     assert over["food_formula"] == "C2H6O"
     assert player["food_formula"] == "C2H6O"
     assert "cargo_formulas" in stats
-    assert isinstance(player["goals"], list) and len(player["goals"]) == 5
+    assert "goals" not in player
     assert isinstance(player["autopilot"], bool)
     assert isinstance(player["nearby_targets"], list)
     assert isinstance(player["element_symbols"], list) and len(player["element_symbols"]) == sim.cfg.n_elements

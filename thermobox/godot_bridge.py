@@ -9,7 +9,6 @@ Follows ENGINE_HANDOFF §8 & §13:
 """
 from __future__ import annotations
 
-import colorsys
 import hashlib
 import json
 import math
@@ -38,7 +37,7 @@ from . import planet_gen
 from .sim import Sim
 from .terrain import BIOME_NAMES, ZONE_NAMES
 from .world_geo import load_world_scale, parcel_moles
-from ui.goals import LifeTracker, lineage_score, objectives
+from ui.goals import LifeTracker, lineage_score
 
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
@@ -292,114 +291,6 @@ def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
         sim.cfg.climate = True
         if getattr(sim, "climate_state", None) is None:
             sim._init_climate()
-
-
-_ELEM_NATURAL_RGB: dict[str, tuple[float, float, float]] = {
-    "C": (0.29, 0.24, 0.20),
-    "H": (0.76, 0.85, 0.91),
-    "N": (0.33, 0.48, 0.72),
-    "O": (0.64, 0.72, 0.78),
-    "Si": (0.58, 0.54, 0.47),
-    "S": (0.84, 0.69, 0.21),
-    "P": (0.74, 0.37, 0.24),
-    "F": (0.49, 0.78, 0.69),
-    "Cl": (0.43, 0.69, 0.40),
-}
-
-
-def _compound_color(
-    sim: Sim,
-    atoms: tuple[int, ...],
-    props: np.ndarray,
-    formula: str = "",
-) -> list[float]:
-    """Deterministically compute grounded RGB in [0, 1] from elemental makeup & props."""
-    if formula == "H2O":
-        return [0.16, 0.50, 0.84]
-
-    syms = _element_symbols(sim)
-    chem = sim.chem
-    elems = getattr(chem, "elements", None)
-    eneg_tbl = getattr(chem, "elem_eneg", getattr(elems, "eneg", None))
-    mass_tbl = getattr(chem, "elem_mass", getattr(elems, "mass", None))
-
-    r_sum, g_sum, b_sum = 0.0, 0.0, 0.0
-    n_tot = max(1, len(atoms))
-    eneg_vals: list[float] = []
-    mass_vals: list[float] = []
-    has_c = False
-    has_h = False
-    has_o = False
-    for e_idx in atoms:
-        sym = syms[e_idx] if 0 <= e_idx < len(syms) else "C"
-        if sym == "C":
-            has_c = True
-        elif sym == "H":
-            has_h = True
-        elif sym == "O":
-            has_o = True
-        rgb = _ELEM_NATURAL_RGB.get(sym)
-        if rgb is None:
-            e_val = float(eneg_tbl[e_idx]) if eneg_tbl is not None else 2.2
-            h_e = ((e_val * 0.27) + e_idx * 0.37) % 1.0
-            rgb = colorsys.hsv_to_rgb(h_e, 0.48, 0.68)
-        r_sum += rgb[0]
-        g_sum += rgb[1]
-        b_sum += rgb[2]
-        if eneg_tbl is not None and 0 <= e_idx < len(eneg_tbl):
-            eneg_vals.append(float(eneg_tbl[e_idx]))
-        if mass_tbl is not None and 0 <= e_idx < len(mass_tbl):
-            mass_vals.append(float(mass_tbl[e_idx]))
-
-    if atoms:
-        base_r = r_sum / n_tot
-        base_g = g_sum / n_tot
-        base_b = b_sum / n_tot
-    else:
-        base_r, base_g, base_b = 0.55, 0.52, 0.46
-
-    stab = float(np.clip(props[P_STABILITY], 0.0, 1.0))
-    hard = float(np.clip(props[P_HARDNESS], 0.0, 1.0))
-    tox = float(np.clip(props[P_TOXICITY], 0.0, 1.0))
-    energy = float(np.clip(props[P_ENERGY_YIELD], 0.0, 1.0))
-    nutr = float(np.clip(props[P_NUTRITION], 0.0, 1.0))
-
-    # Carbon-bearing bioactive molecules trend naturally toward rich moss/bark/amber
-    if has_c and has_h and (nutr > 0.12 or energy > 0.25):
-        bio_r = 0.27 + 0.24 * energy
-        bio_g = 0.46 + 0.18 * nutr - 0.10 * hard
-        bio_b = 0.22 + 0.08 * stab
-        w_bio = float(np.clip(0.35 + 0.35 * nutr + 0.20 * energy, 0.0, 0.72))
-        base_r = (1.0 - w_bio) * base_r + w_bio * bio_r
-        base_g = (1.0 - w_bio) * base_g + w_bio * bio_g
-        base_b = (1.0 - w_bio) * base_b + w_bio * bio_b
-    elif has_c and not has_o and not has_h:
-        # Elemental carbon / graphitic slate
-        base_r, base_g, base_b = 0.24, 0.23, 0.25
-
-    h, s, v = colorsys.rgb_to_hsv(
-        float(np.clip(base_r, 0.0, 1.0)),
-        float(np.clip(base_g, 0.0, 1.0)),
-        float(np.clip(base_b, 0.0, 1.0)),
-    )
-    eneg_std = float(np.std(eneg_vals)) if eneg_vals else 0.0
-    topo_nudge = 0.03 * math.sin(sum((i + 1) * (a + 3) for i, a in enumerate(atoms)) * 1.7)
-    h = (h + topo_nudge + 0.05 * tox) % 1.0
-    s = float(np.clip(s * (0.88 + 0.28 * eneg_std + 0.18 * energy) + 0.08 * tox, 0.16, 0.78))
-    v = float(np.clip(v * (0.86 + 0.20 * stab) + 0.10 * nutr - 0.06 * hard, 0.24, 0.86))
-    r, g, b = colorsys.hsv_to_rgb(h, s, v)
-    return [float(np.clip(round(r, 4), 0.0, 1.0)),
-            float(np.clip(round(g, 4), 0.0, 1.0)),
-            float(np.clip(round(b, 4), 0.0, 1.0))]
-
-
-def _compound_melt_K(formula: str, props: np.ndarray) -> float:
-    """Compute physical melting point (K) from compound stability and hardness."""
-    if formula == "H2O":
-        return 273.15
-    stab = float(np.clip(props[P_STABILITY], 0.0, 1.0))
-    hard = float(np.clip(props[P_HARDNESS], 0.0, 1.0))
-    return float(round(150.0 + 350.0 * stab + 700.0 * hard + 400.0 * stab * hard, 2))
 
 
 def _compound_roles(props: np.ndarray) -> tuple[dict[str, float], str]:
@@ -830,7 +721,8 @@ def reconstruct_chunk(
     is_water = bool(cell_snapshot.get("water", False))
     river = float(cell_snapshot.get("river", 0.0))
     roughness = float(cell_snapshot.get("roughness", 0.1))
-    liquid = float(cell_snapshot.get("liquid", 1.0 if is_water else 0.3))
+    raw_liquid = cell_snapshot.get("liquid")
+    liquid = float(raw_liquid) if raw_liquid is not None else None
     temp_k = float(cell_snapshot.get("temperature_K", 288.15))
     zone_id = int(cell_snapshot.get("zone_label", cell_snapshot.get("zone", 0)))
     zone_name = ZONE_NAMES[zone_id] if 0 <= zone_id < len(ZONE_NAMES) else "unknown"
@@ -1753,9 +1645,9 @@ class WorldSession:
             raise ValueError(f"cell ({ix}, {iy}) out of bounds {w}x{h}")
         return ix, iy, iy * w + ix
 
-    def _cell_temp_K(self, cx: int, cy: int) -> float:
+    def _cell_temp_K(self, cx: int, cy: int) -> float | None:
         ix, iy, cell = self._validate_cell(cx, cy)
-        base_T = 288.15
+        base_T: float | None = None
         if getattr(self.sim, "climate_state", None) is not None:
             base_T = float(self.sim.climate_state.T_air_K[cell])
         else:
@@ -1763,9 +1655,15 @@ class WorldSession:
             if geo is not None and "temperature_K" in geo.terrain:
                 base_T = float(geo.terrain["temperature_K"][iy, ix])
             else:
+                pl = getattr(geo, "planet", None) if geo is not None else None
+                t_ref = pl.get("T_ref_K") if isinstance(pl, dict) else None
                 cell_t = self.sim.cell_temperature(np.array([cell], dtype=np.int64))
-                if cell_t is not None and len(cell_t) > 0:
-                    base_T = 288.15 * float(cell_t[0])
+                if t_ref is not None and cell_t is not None and len(cell_t) > 0:
+                    base_T = float(t_ref) * float(cell_t[0])
+                elif isinstance(pl, dict) and pl.get("mean_T_K") is not None:
+                    base_T = float(pl["mean_T_K"])
+        if base_T is None:
+            return None
         offset = float(self.cell_temp_offsets.get((ix, iy), 0.0))
         return float(max(1.0, base_T + offset))
 
@@ -2433,7 +2331,7 @@ class WorldSession:
         return [item[1] for item in rows[:12]]
 
     def player_state(self) -> dict[str, Any]:
-        """Return JSON-safe player view + derived SI / reverse-TRPG stats + active chunk + goals."""
+        """Return JSON-safe player view + derived SI / reverse-TRPG stats + active chunk."""
         pv = _json_scalar(self.sim.player_view())
         idx = self.sim.player
         derived = None
@@ -2443,10 +2341,6 @@ class WorldSession:
             derived = self.agent_state(int(idx))
             chunk = self.chunk_snapshot(int(self.sim.a["x"][idx]), int(self.sim.a["y"][idx]))
             nearby = self._nearby_targets(int(idx))
-        cap = getattr(self.sim, "body_energy_cap", None)
-        e_goal = int(0.9 * cap) if (cap is not None and np.isfinite(cap)) else 200
-        raw_obs = objectives(dict(self.tracker.current), energy_goal=e_goal)
-        goals = [{"label": name, "done": bool(done), "progress": str(prog)} for name, done, prog in raw_obs]
         return {
             "schema": "thermobox.player.v1",
             "tick": int(self.sim.tick),
@@ -2456,7 +2350,6 @@ class WorldSession:
             "food_formula": compound_formula(self.sim, int(self.sim.food_cid)),
             "element_symbols": list(self.sim.chem.element_symbols[:self.sim.cfg.n_elements]),
             "world_shape": [int(self.sim.cfg.width), int(self.sim.cfg.height)],
-            "goals": goals,
             "lineage_score": int(lineage_score(self.tracker.all_records())),
             "life_record": _json_scalar(self.tracker.current),
             "notes": list(self.notes[-16:]),
@@ -2804,7 +2697,7 @@ class WorldSession:
                 for dep in self._matter_deposits_at(cell):
                     cid = int(dep["cid"])
                     qty = float(dep["qty"])
-                    if qty > 0.0 and materials.material_properties(s.chem, cid)["melt_K"] > cell_T:
+                    if qty > 0.0 and cell_T is not None and materials.material_properties(s.chem, cid)["melt_K"] > cell_T:
                         m_kg = qty * float(s.chem.mass(cid)) * (pm / 1000.0) * area_frac
                         if m_kg > 1e-12:
                             mineral_kg_by_cid[cid] = mineral_kg_by_cid.get(cid, 0.0) + m_kg
