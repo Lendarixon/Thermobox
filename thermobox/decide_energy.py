@@ -75,6 +75,7 @@ from .contracts import (
 from . import genetics
 from . import inventory as inv
 from . import knowledge
+from . import sexgen
 from .body import (
     exchange_surplus as _exchange_surplus,
     outcome_value as _outcome_value,
@@ -1069,6 +1070,87 @@ def plan_trade_body(snapshot, own, cellmates, ids):
     return best
 
 
+MAX_TRACE_CANDS = 16
+
+
+def ensure_decision_trace(sim):
+    """Allocate fixed-size numpy decision trace arrays on `sim` if absent."""
+    n = int(sim.a["alive"].shape[0])
+    if getattr(sim, "trace_tick", None) is not None and sim.trace_tick.shape[0] == n:
+        return
+    sim.trace_tick = np.full(n, -1, dtype=np.int32)
+    sim.trace_count = np.zeros(n, dtype=np.int16)
+    sim.trace_winner = np.full(n, -1, dtype=np.int16)
+    sim.trace_act = np.zeros((n, MAX_TRACE_CANDS), dtype=np.int8)
+    sim.trace_mu = np.zeros((n, MAX_TRACE_CANDS), dtype=np.float64)
+    sim.trace_sigma = np.zeros((n, MAX_TRACE_CANDS), dtype=np.float32)
+    sim.trace_target_x = np.full((n, MAX_TRACE_CANDS), -1, dtype=np.int16)
+    sim.trace_target_y = np.full((n, MAX_TRACE_CANDS), -1, dtype=np.int16)
+    sim.trace_target_id = np.full((n, MAX_TRACE_CANDS), -1, dtype=np.int64)
+    sim.trace_cid = np.full((n, MAX_TRACE_CANDS), -1, dtype=np.int32)
+    sim.trace_limiting = np.full(n, -1, dtype=np.int16)
+    sim.trace_energy_hours = np.zeros(n, dtype=np.float32)
+
+
+def _find_social_layer(sim):
+    for layer in getattr(sim, "layers", ()):
+        if hasattr(layer, "sex_chr"):
+            return layer
+    return None
+
+
+def _record_decision_trace(sim, i, snap, candidates, means, sigma, winner):
+    ensure_decision_trace(sim)
+    n_c = len(candidates)
+    if n_c <= MAX_TRACE_CANDS:
+        keep = list(range(n_c))
+    else:
+        order = np.argsort(-means, kind="stable")[:MAX_TRACE_CANDS].tolist()
+        if winner not in order:
+            order[-1] = winner
+        keep = order
+    w_slot = keep.index(winner) if winner in keep else 0
+    sim.trace_tick[i] = int(sim.tick)
+    sim.trace_count[i] = len(keep)
+    sim.trace_winner[i] = w_slot
+    sim.trace_limiting[i] = int(snap.limiting)
+    sim.trace_energy_hours[i] = np.float32(snap.energy / max(snap.demand, 1e-12))
+    food_cid = int(getattr(sim, "food_cid", -1))
+    for slot, k in enumerate(keep):
+        act_dict = candidates[k][2]
+        act = int(act_dict["act"])
+        sim.trace_act[i, slot] = act
+        sim.trace_mu[i, slot] = float(means[k])
+        sim.trace_sigma[i, slot] = np.float32(sigma[k])
+        tx, ty, tid, cid = -1, -1, -1, -1
+        if act == A_MOVE:
+            dx, dy = act_dict.get("dir", (0, 0))
+            tx = int(np.clip(snap.x + int(dx), 0, snap.width - 1))
+            ty = int(np.clip(snap.y + int(dy), 0, sim.cfg.height - 1))
+        elif act == A_HARVEST:
+            tx, ty = snap.x, snap.y
+            tgt = act_dict.get("target")
+            if isinstance(tgt, tuple) and len(tgt) == 2:
+                kind, val = tgt
+                if kind == "elem":
+                    cid = int(val)
+                elif kind == "waste":
+                    cid = int(val)
+                elif kind == "bio" and int(val) == 0:
+                    cid = food_cid
+        elif act == A_CONSUME:
+            cid = int(act_dict.get("cid", -1))
+        elif act in (A_OFFER, A_MATE):
+            tx, ty = snap.x, snap.y
+            tid = int(act_dict.get("target_id", -1))
+            if "give_cid" in act_dict:
+                cid = int(act_dict["give_cid"])
+        sim.trace_target_x[i, slot] = tx
+        sim.trace_target_y[i, slot] = ty
+        sim.trace_target_id[i, slot] = tid
+        sim.trace_cid[i, slot] = cid
+
+
 def choose_body(sim, idx):
     """Same finite portfolio comparison for meals, acquisition and barter."""
     started, actions = time.perf_counter(), {}
@@ -1078,6 +1160,8 @@ def choose_body(sim, idx):
     sorted_cells = cells[order]
     bounds = np.r_[0, np.flatnonzero(np.diff(sorted_cells)) + 1, len(alive)]
     groups = {int(sorted_cells[left]): alive[order[left:right]] for left, right in zip(bounds[:-1],bounds[1:]) if left < right}
+    social_layer = _find_social_layer(sim)
+    pedigree = getattr(sim, 'pedigree', None)
     for ii in idx:
         i, a = int(ii), sim.a
         snap = body_snapshot(sim, i)
@@ -1191,6 +1275,69 @@ def choose_body(sim, idx):
                 sim.body_rejections['no_positive_own_offer'] = sim.body_rejections.get('no_positive_own_offer', 0) + 1
         elif cargo:
             sim.body_rejections['no_sensed_partner_cargo'] = sim.body_rejections.get('no_sensed_partner_cargo', 0) + 1
+        # Kinship resource sharing via Hamilton's rule (r * B - C > 0)
+        if cargo and pedigree:
+            best_kin_gift = None
+            id_i = int(a['id'][i])
+            for j in groups.get(snap.cell, ()):
+                j = int(j)
+                if j == i or not a['alive'][j]:
+                    continue
+                r_ij = genetics.kin_r(pedigree, id_i, int(a['id'][j]), depth=3)
+                if r_ij <= 0.0:
+                    continue
+                snap_j = body_snapshot(sim, j)
+                cargo_j = inv.contents(a, j)
+                for g, qh in sorted(cargo.items()):
+                    gcol = _gcids.get(g)
+                    for fq in (1.0, 0.5):
+                        q = min(qh, _MEAL_Q) * fq
+                        if q <= 0.0 or q > snap_j.room:
+                            continue
+                        sp = snap.exchange_head(_head, gcol, q, None, 0.0, before)
+                        bj = snap_j.exchange(cargo_j, None, 0.0, g, q)
+                        incl = sp + r_ij * bj
+                        if incl > 0.0 and (best_kin_gift is None or incl > best_kin_gift[0]):
+                            best_kin_gift = (incl, 0.0, dict(
+                                act=A_OFFER, give_cid=g, give_qty=q,
+                                want_cid=g, want_qty=0.0, target_id=int(a['id'][j])))
+            if best_kin_gift is not None:
+                candidates.append(best_kin_gift)
+        # Sexual reproduction (A_MATE) via Hamilton's rule: r * B > C (r = 0.5 for offspring)
+        if social_layer is not None:
+            sex_i = int(sexgen.determine_sex(social_layer.sex_chr[i]))
+            best_mate = None
+            for j in groups.get(snap.cell, ()):
+                j = int(j)
+                if j == i or not a['alive'][j] or a['health'][j] <= 0:
+                    continue
+                sex_j = int(sexgen.determine_sex(social_layer.sex_chr[j]))
+                if sex_j == sex_i:
+                    continue
+                s_i, s_j = sexgen.parental_investment_shares(sex_i, sex_j)
+                child_birth_est = 0.5 * (a['body_birth'][i] + a['body_birth'][j])
+                contrib_i = s_i * child_birth_est
+                contrib_j = child_birth_est - contrib_i
+                if ((a['body'][i] < a['body_birth'][i] + contrib_i).any()
+                        or (a['body'][j] < a['body_birth'][j] + contrib_j).any()):
+                    continue
+                e_i, e_j = snap.energy, float(a['energy'][j])
+                w_i = snap.demand
+                w_j = float(sim.body_step_work[j]) if hasattr(sim, 'body_step_work') and sim.body_step_work[j] > 0 else snap.demand
+                cap_i = max(0.0, e_i - w_i) / s_i if s_i > 0 else np.inf
+                cap_j = max(0.0, e_j - w_j) / s_j if s_j > 0 else np.inf
+                child_e = min(cap_i, cap_j, 0.5 * (s_i * e_i + s_j * e_j))
+                if child_e <= max(w_i, w_j):
+                    continue
+                child_atoms_val = float(child_birth_est[:snap.E] @ snap.prices[:snap.E])
+                b_offspring = child_e + child_atoms_val
+                lost_deficit = np.maximum(0.0, np.minimum(2.0 * a['body_birth'][i], a['body'][i]) - np.maximum(a['body_birth'][i], a['body'][i] - contrib_i))
+                c_parent = s_i * child_e + float(lost_deficit[:snap.E] @ snap.prices[:snap.E])
+                mu_mate = snap.gamma * (0.5 * b_offspring - c_parent)
+                if best_mate is None or mu_mate > best_mate[0]:
+                    best_mate = (mu_mate, _SIGMA0 * sim.cfg.base_metab, dict(act=A_MATE, target_id=int(a['id'][j])))
+            if best_mate is not None:
+                candidates.append(best_mate)
         # Existing uncertainty-driven exploration remains possible with no
         # known destination; locomotion work is witnessed, never terrain truth.
         direction = ((1,0),(-1,0),(0,1),(0,-1))[int(sim.rng.integers(4))]
@@ -1211,6 +1358,7 @@ def choose_body(sim, idx):
                 if d_phi > 0:
                     means[k] += (snap.gamma ** delay) * d_phi * per_phi * horizon
         winner = int(np.argmax(sim.rng.normal(means, sigma)))
+        _record_decision_trace(sim, i, snap, candidates, means, sigma, winner)
         actions[i] = candidates[winner][2]
     seconds = time.perf_counter() - started
     sim.decisions_total += len(idx); sim.decision_seconds += seconds

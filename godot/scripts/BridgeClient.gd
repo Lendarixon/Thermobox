@@ -54,11 +54,15 @@ func _parse_cmdline_overrides() -> void:
 
 
 func _spawn_server() -> int:
-	var godot_dir := ProjectSettings.globalize_path("res://").simplify_path().trim_suffix("/")
-	var repo_root := godot_dir.get_base_dir()
-	var venv_py := repo_root.path_join("venv/Scripts/python.exe")
-	var python_exe := venv_py if FileAccess.file_exists(venv_py) else "python"
-	var server_py := repo_root.path_join("scripts/godot_server.py")
+	# Paths come from GameConfig: in an exported build the Python runtime and the
+	# server live next to the executable (runtime/python.exe,
+	# runtime/server/scripts/godot_server.py), while in the repository they are
+	# venv/Scripts/python.exe and scripts/godot_server.py. res:// is inside the
+	# .pck in a release, so it cannot be used to locate either.
+	var gc := _gc()
+	var repo := ProjectSettings.globalize_path("res://").simplify_path().trim_suffix("/").get_base_dir()
+	var python_exe: String = gc.python_exe_path() if gc != null else repo.path_join("venv/Scripts/python.exe")
+	var server_py: String = gc.server_script_path() if gc != null else repo.path_join("scripts/godot_server.py")
 	if not FileAccess.file_exists(server_py):
 		push_error("Missing server script: " + server_py)
 		return -1
@@ -71,6 +75,8 @@ func _spawn_server() -> int:
 		"--host", host,
 		"--port", str(port),
 	])
+	if gc != null:
+		args.append_array(gc.server_extra_args())
 	return OS.create_process(python_exe, args, false)
 
 
@@ -182,3 +188,10 @@ func close_bridge() -> void:
 
 func _exit_tree() -> void:
 	close_bridge()
+
+
+## Autoload lookup at run time: headless `--script` runs have no autoloads,
+## so the GameConfig identifier must not be referenced at compile time.
+func _gc() -> Node:
+	var ml := Engine.get_main_loop() as SceneTree
+	return ml.root.get_node_or_null("GameConfig") if ml != null else null

@@ -19,7 +19,7 @@ SERVER_FLAGS: tuple[str, ...] = ("matter_effects", "modifiers")
 
 PRESETS: dict[str, dict[str, Any]] = {
     "reference": {
-        "seed": 2,
+        "seed": 1,
         "size": "small",
         "flags": list(SERVER_FLAGS),
         "notes": (

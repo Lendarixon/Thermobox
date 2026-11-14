@@ -182,16 +182,16 @@ func _process(delta: float) -> void:
 	if pan_vec.length_squared() > 0.01:
 		stop_follow()
 		pan_vec = pan_vec.normalized()
-		var speed: float = maxf(18.0, _cur_dist * 0.85)
+		var speed: float = maxf(18.0, _cur_dist * 0.85) * _sens()
 		var fwd := Vector2(-sin(_cur_yaw), -cos(_cur_yaw))
 		var right := Vector2(cos(_cur_yaw), -sin(_cur_yaw))
 		_target_xz += (right * pan_vec.x + fwd * pan_vec.y) * speed * delta
 		_clamp_target()
 
 	if Input.is_key_pressed(KEY_Q):
-		_target_yaw += 1.4 * delta
+		_target_yaw += 1.4 * delta * _sens()
 	if Input.is_key_pressed(KEY_E):
-		_target_yaw -= 1.4 * delta
+		_target_yaw -= 1.4 * delta * _sens()
 
 	var t: float = 1.0 - exp(-delta * 10.0)
 	_cur_target_xz = _cur_target_xz.lerp(_target_xz, t)
@@ -234,3 +234,9 @@ func _apply_transform(_snap: bool) -> void:
 
 	global_position = cam_pos
 	look_at(pivot, Vector3.UP)
+
+
+func _sens() -> float:
+	var ml := Engine.get_main_loop() as SceneTree
+	var gc: Node = ml.root.get_node_or_null("GameConfig") if ml != null else null
+	return float(gc.camera_sensitivity) if gc != null else 1.0

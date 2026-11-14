@@ -257,13 +257,16 @@ def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
     """Attach requested feature layers cleanly without breaking `Sim.save()` pickling."""
     from .world_matter import MatterLayer
     from .world_mod import ModifiersLayer
+    from .world_social import SocialLayer
 
     want_mod = "modifiers" in flag_tokens
     want_matter = ("matter_effects" in flag_tokens) or ("matter" in flag_tokens)
+    want_sexes = "sexes" in flag_tokens
     if not hasattr(sim, "layers") or sim.layers is None:
         sim.layers = []
     has_mod = any(type(layer).__name__ == "ModifiersLayer" for layer in sim.layers)
     has_matter = _find_matter_layer(sim) is not None
+    has_sexes = any(type(layer).__name__ == "SocialLayer" for layer in sim.layers)
 
     if want_mod and not has_mod:
         sim.layers.append(ModifiersLayer(sim))
@@ -272,6 +275,12 @@ def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
         # `Sim.step()` already invokes `layer.after_step()` for every registered layer.
         sim._matter_hooked = True
         sim.layers.append(MatterLayer(sim))
+    if want_sexes:
+        sim.sexes_enabled = True
+        if not has_sexes:
+            soc = SocialLayer(sim)
+            soc.on_init()
+            sim.layers.append(soc)
     if want_matter or _find_matter_layer(sim) is not None:
         _ensure_bridge_sim(sim)
     if "diurnal" in flag_tokens:
@@ -596,6 +605,94 @@ def _energy_unit_kJ(sim: Sim) -> float | None:
     return None
 
 
+_SYLLABLE_ONSETS = ("", "k", "t", "s", "m", "n", "l", "r", "v", "d", "p", "z", "b", "h", "f", "g")
+_SYLLABLE_VOWELS = ("a", "e", "i", "o", "u", "ae", "ia", "ou")
+_SYLLABLE_CODAS = ("", "", "n", "r", "l", "s", "k", "m", "t")
+
+
+def hash_given_name(world_seed: int, agent_id: int) -> str:
+    """Deterministic pronounceable name derived from blake2b(world_seed, agent_id)."""
+    digest = hashlib.blake2b(f"name|{int(world_seed)}|{int(agent_id)}".encode("utf-8"), digest_size=8).digest()
+    n_syl = 2 + (digest[0] & 1)
+    parts: list[str] = []
+    for s in range(n_syl):
+        b0 = digest[(1 + s * 2) % 8]
+        b1 = digest[(2 + s * 2) % 8]
+        onset = _SYLLABLE_ONSETS[b0 % len(_SYLLABLE_ONSETS)]
+        if s > 0 and not onset:
+            onset = _SYLLABLE_ONSETS[1 + (b0 % (len(_SYLLABLE_ONSETS) - 1))]
+        vowel = _SYLLABLE_VOWELS[b1 % len(_SYLLABLE_VOWELS)]
+        coda = _SYLLABLE_CODAS[(b0 ^ b1) % len(_SYLLABLE_CODAS)] if s == n_syl - 1 else ""
+        parts.append(onset + vowel + coda)
+    return "".join(parts).capitalize()
+
+
+def _read_decision_trace(sim: Sim, agent_idx: int) -> dict[str, Any]:
+    """Read-only view of the last `choose_body` decision trace for `agent_idx`."""
+    i = int(agent_idx)
+    a = sim.a
+    n_elem = int(sim.cfg.n_elements)
+    syms = list(sim.chem.element_symbols[:n_elem])
+    eunit_kJ = _energy_unit_kJ(sim)
+
+    lim_sym = ""
+    if "body" in a:
+        _, _, lim_idx = body_status(a["body"][i], a["body_birth"][i])
+        lim_sym = syms[lim_idx] if lim_idx < len(syms) else str(lim_idx)
+
+    step_work = getattr(sim, "body_step_work", None)
+    demand = float(step_work[i]) if (step_work is not None and float(step_work[i]) > 0.0) else float(sim.cfg.base_metab)
+    energy_hours = float(a["energy"][i]) / max(demand, 1e-12)
+
+    t_tick_arr = getattr(sim, "trace_tick", None)
+    if t_tick_arr is None or i >= len(t_tick_arr) or int(t_tick_arr[i]) < 0:
+        return {
+            "tick": None,
+            "chosen_idx": None,
+            "chosen": None,
+            "candidates": [],
+            "reason": {
+                "limiting_element": lim_sym,
+                "energy_hours": float(energy_hours),
+            },
+        }
+
+    t_lim = int(sim.trace_limiting[i])
+    trace_lim_sym = syms[t_lim] if 0 <= t_lim < len(syms) else lim_sym
+    trace_hours = float(sim.trace_energy_hours[i])
+    count = int(sim.trace_count[i])
+    winner = int(sim.trace_winner[i])
+    cands: list[dict[str, Any]] = []
+    for k in range(count):
+        act_id = int(sim.trace_act[i, k])
+        mu = float(sim.trace_mu[i, k])
+        sig = float(sim.trace_sigma[i, k])
+        tx = int(sim.trace_target_x[i, k])
+        ty = int(sim.trace_target_y[i, k])
+        tid = int(sim.trace_target_id[i, k])
+        cid = int(sim.trace_cid[i, k])
+        cands.append({
+            "act": ACTION_NAME_BY_ID.get(act_id, str(act_id)),
+            "expected_kJ": float(mu * eunit_kJ) if eunit_kJ is not None else None,
+            "expected_engine": mu,
+            "sigma_kJ": float(sig * eunit_kJ) if eunit_kJ is not None else None,
+            "target_cell": [tx, ty] if tx >= 0 and ty >= 0 else None,
+            "target_id": tid if tid >= 0 else None,
+            "cid": cid if cid >= 0 else None,
+        })
+    chosen = cands[winner] if 0 <= winner < len(cands) else None
+    return {
+        "tick": int(t_tick_arr[i]),
+        "chosen_idx": winner if 0 <= winner < len(cands) else None,
+        "chosen": chosen,
+        "candidates": cands,
+        "reason": {
+            "limiting_element": trace_lim_sym,
+            "energy_hours": trace_hours,
+        },
+    }
+
+
 def derive_agent_stats(sim: Sim, agent_idx: int, generation: int = 0) -> dict[str, Any]:
     """Compute strictly read-only physical SI + reverse-TRPG `x/128 # y` readout."""
     i = int(agent_idx)
@@ -912,7 +1009,10 @@ class WorldSession:
         self.chem_hash = chem_fingerprint(sim)
         self._flags = flags
         self.lineage: dict[int, int] = {}
+        self.lineage_parents: dict[int, list[int]] = {}
+        self.founder: dict[int, int] = {}
         self.generations: dict[int, int] = {}
+        self.sim.record_decision_trace = True
         self.delta_journal: dict[tuple[int, int], list[dict[str, Any]]] = {}
         self.cell_temp_offsets: dict[tuple[int, int], float] = {}
         self._catalog_cids: set[int] = set(range(int(getattr(sim.chem, "n_compounds", 0))))
@@ -953,7 +1053,7 @@ class WorldSession:
 
         flag_tokens = _parse_flags(flags)
         is_legacy = bool(extra_args and "--legacy" in extra_args)
-        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter", "diurnal")
+        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter", "diurnal", "sexes")
         post_tokens = [t for t in flag_tokens if t in post_flags]
         other_tokens = [t for t in flag_tokens if t not in post_flags]
 
@@ -1008,6 +1108,8 @@ class WorldSession:
             "flags": _json_scalar(self._flags),
             "generations": {str(k): int(v) for k, v in self.generations.items()},
             "lineage": {str(k): int(v) for k, v in self.lineage.items()},
+            "lineage_parents": {str(k): [int(p) for p in v] for k, v in self.lineage_parents.items()},
+            "founder": {str(k): int(v) for k, v in self.founder.items()},
             "milestones": self.milestones[-256:],
             "chronicle": self.chronicle[-4096:],
             "max_gen_recorded": int(self._max_gen_recorded),
@@ -1040,6 +1142,10 @@ class WorldSession:
                 session.generations[int(k)] = int(v)
             for k, v in meta.get("lineage", {}).items():
                 session.lineage[int(k)] = int(v)
+            for k, v in meta.get("lineage_parents", {}).items():
+                session.lineage_parents[int(k)] = [int(p) for p in v]
+            for k, v in meta.get("founder", {}).items():
+                session.founder[int(k)] = int(v)
             session.milestones = list(meta.get("milestones", []))[-256:]
             session.chronicle = list(meta.get("chronicle", []))[-4096:]
             session._max_gen_recorded = int(meta.get("max_gen_recorded", session._max_gen_recorded))
@@ -1080,6 +1186,8 @@ class WorldSession:
         self.chem_hash = other.chem_hash
         self._flags = other._flags
         self.lineage = other.lineage
+        self.lineage_parents = other.lineage_parents
+        self.founder = other.founder
         self.generations = other.generations
         self.delta_journal = other.delta_journal
         self.cell_temp_offsets = other.cell_temp_offsets
@@ -1102,15 +1210,56 @@ class WorldSession:
 
     def _sync_lineage(self) -> None:
         a = self.sim.a
+        pedigree = getattr(self.sim, "pedigree", None)
+        parents_pair = getattr(self.sim, "parents_pair", None)
         for i in np.flatnonzero(a["alive"]).tolist():
             aid = int(a["id"][i])
             pid = int(a["parent"][i])
+            p2 = -1
+            if pedigree is not None and aid in pedigree:
+                p1, p2 = int(pedigree[aid][0]), int(pedigree[aid][1])
+                if p1 >= 0:
+                    pid = p1
+            elif parents_pair is not None and i < len(parents_pair):
+                p1, p2 = int(parents_pair[i, 0]), int(parents_pair[i, 1])
+                if p1 >= 0:
+                    pid = p1
+            plist = [p for p in (pid, p2) if p >= 0]
             if aid not in self.lineage:
                 self.lineage[aid] = pid
-                if pid < 0:
+            if aid not in self.lineage_parents or (len(plist) > len(self.lineage_parents[aid])):
+                self.lineage_parents[aid] = plist
+            if aid not in self.generations:
+                if not plist:
                     self.generations[aid] = 0
                 else:
-                    self.generations[aid] = self.generations.get(pid, 0) + 1
+                    self.generations[aid] = max(self.generations.get(p, 0) for p in plist) + 1
+            if aid not in self.founder:
+                if pid < 0:
+                    self.founder[aid] = aid
+                else:
+                    self.founder[aid] = self.founder.get(pid, pid)
+
+    def _founder_of(self, agent_id: int) -> int:
+        aid = int(agent_id)
+        if aid in self.founder:
+            return self.founder[aid]
+        curr = aid
+        seen = set()
+        while curr in self.lineage and self.lineage[curr] >= 0 and curr not in seen:
+            seen.add(curr)
+            curr = self.lineage[curr]
+        self.founder[aid] = curr
+        return curr
+
+    def agent_label(self, agent_id: int) -> str:
+        """Deterministic display label: `<Given>` for founder, `<Given> <FounderName>` for descendants."""
+        aid = int(agent_id)
+        fid = self._founder_of(aid)
+        given = hash_given_name(self.world_seed, aid)
+        if fid == aid:
+            return given
+        return f"{given} {hash_given_name(self.world_seed, fid)}"
 
     def generation_of(self, agent_id: int) -> int:
         return int(self.generations.get(int(agent_id), 0))
@@ -1205,14 +1354,22 @@ class WorldSession:
                 cx, cy = self._agent_cell_by_id(aid)
                 x_m, z_m = self._agent_world_xz(aid, cx, cy, ev_tick)
                 if typ == "birth":
-                    pid = int(detail.get("parent", -1)) if isinstance(detail, dict) else -1
-                    parents = [pid] if pid >= 0 else []
+                    raw_parents = detail.get("parents") if isinstance(detail, dict) else None
+                    if isinstance(raw_parents, list) and raw_parents:
+                        parents = [int(p) for p in raw_parents if int(p) >= 0]
+                    else:
+                        pid = int(detail.get("parent", -1)) if isinstance(detail, dict) else -1
+                        parents = [pid] if pid >= 0 else []
                     gen = self.generation_of(aid)
+                    lbl = self.agent_label(aid)
+                    p_lbls = [self.agent_label(p) for p in parents]
                     self.chronicle.append({
                         "tick": ev_tick,
                         "type": "birth",
                         "agent": aid,
+                        "label": lbl,
                         "parents": parents,
+                        "parent_labels": p_lbls,
                         "gen": gen,
                         "cx": cx,
                         "cy": cy,
@@ -1225,7 +1382,9 @@ class WorldSession:
                             "tick": ev_tick,
                             "type": "gen_record",
                             "agent": aid,
+                            "label": lbl,
                             "parents": parents,
+                            "parent_labels": p_lbls,
                             "gen": gen,
                             "cx": cx,
                             "cy": cy,
@@ -1238,6 +1397,7 @@ class WorldSession:
                         "tick": ev_tick,
                         "type": "death",
                         "agent": aid,
+                        "label": self.agent_label(aid),
                         "cause": cause,
                         "cx": cx,
                         "cy": cy,
@@ -1252,9 +1412,12 @@ class WorldSession:
                         "tick": ev_tick,
                         "type": "trade",
                         "who": who,
+                        "who_labels": [self.agent_label(w) for w in who],
                         "what": what,
                         "formulas": [compound_formula(self.sim, c) for c in what],
                         "how_much": how_much,
+                        "kin_r": float(detail.get("kin_r", 0.0)),
+                        "is_kin_gift": bool(detail.get("is_kin_gift", False)),
                         "cx": cx,
                         "cy": cy,
                         "x_m": x_m,
@@ -2173,8 +2336,13 @@ class WorldSession:
         }
 
     def agent_state(self, agent_idx: int) -> dict[str, Any]:
-        aid = int(self.sim.a["id"][int(agent_idx)])
-        return derive_agent_stats(self.sim, int(agent_idx), generation=self.generation_of(aid))
+        idx = int(agent_idx)
+        aid = int(self.sim.a["id"][idx])
+        out = derive_agent_stats(self.sim, idx, generation=self.generation_of(aid))
+        out["label"] = self.agent_label(aid)
+        out["parents"] = list(self.lineage_parents.get(aid, ([int(self.sim.a["parent"][idx])] if int(self.sim.a["parent"][idx]) >= 0 else [])))
+        out["decision"] = _read_decision_trace(self.sim, idx)
+        return out
 
     def _nearby_targets(self, idx: int) -> list[dict[str, Any]]:
         a = self.sim.a
@@ -2431,9 +2599,11 @@ class WorldSession:
             else:
                 shape = cached[1]
             pid = parents_list[k]
+            parents = list(self.lineage_parents.get(aid, ([pid] if pid >= 0 else [])))
             lim_i = lim_list[k]
             agents_out.append({
                 "id": aid,
+                "label": self.agent_label(aid),
                 "cx": cxs_list[k],
                 "cy": cys_list[k],
                 "x_m": xm_list[k],
@@ -2443,7 +2613,7 @@ class WorldSession:
                 "target_cy": tcy_list[k],
                 "mass_kg": mass_kg,
                 "gen": gens.get(aid, 0),
-                "parents": [pid] if pid >= 0 else [],
+                "parents": parents,
                 "energy_frac": efrac_list[k],
                 "limiting": syms[lim_i] if lim_i < len(syms) else str(lim_i),
                 "shape": shape,

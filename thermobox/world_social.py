@@ -363,8 +363,9 @@ class SocialLayer(Layer):
         self.competence[child, :] = 0.5
 
         # Maternal biological endowment asymmetry:
-        # Extra cost (x1.5 total on investment, so 0.5 extra) transferred from mother to child ONLY
-        if father >= 0:
+        # Extra cost (x1.5 total on investment, so 0.5 extra) transferred from mother to child ONLY.
+        # In body mode, reproduce_body_sexual already splits mass & energy by anisogamy shares.
+        if father >= 0 and "body" not in self.sim.a:
             m_sex = int(sexgen.determine_sex(self.sex_chr[mother]))
             f_sex = int(sexgen.determine_sex(self.sex_chr[father]))
             female_parent = mother if m_sex == sexgen.SEX_FEMALE else (

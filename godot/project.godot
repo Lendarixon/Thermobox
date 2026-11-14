@@ -7,8 +7,13 @@ config_version=5
 
 config/name="Thermobox 3D Voxel Sandbox"
 config/description="3D Voxel Sandbox & Chemistry RPG thin client (CC0 Quaternius assets + Thermobox Python Sim)"
-run/main_scene="res://scenes/Observer.tscn"
+config/version="0.1.0"
+run/main_scene="res://scenes/MainMenu.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[autoload]
+
+GameConfig="*res://scripts/menu/GameConfig.gd"
 
 [display]
 

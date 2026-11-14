@@ -121,11 +121,14 @@ def run_seed(seed: int, ticks: int, size: str = SERVER_SIZE, flags: str = SERVER
             if len(inc) == 2 and all(float(x) > 0.0 for x in inc):
                 deficit_ok += 1
 
-        gens = [session.generation_of(int(a["id"][i])) for i in alive.tolist()]
         # Generation is derived from the stored parent id (bridge `_sync_lineage` ->
         # `Session.generations`, id -> generation for every agent ever seen alive);
         # the max over that map is the deepest generation the world reached.
+        # `_sync_lineage` only runs while the session is stepped, so sync once more
+        # here: otherwise the last ticks' newborns are missing from the map.
+        session._sync_lineage()
         max_gen_ever = int(max(session.generations.values(), default=0))
+        gens = [int(session.generations.get(int(a["id"][i]), 0)) for i in alive.tolist()]
         # Body status is derived (body_status), not stored: same call the bridge uses.
         from thermobox.body import body_status
         phi_vals, lim_ids = [], []

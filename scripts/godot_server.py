@@ -78,6 +78,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated simulation feature flags (default: matter_effects,modifiers)",
     )
     p.add_argument("--load", type=Path, default=None, help="Load checkpoint .npz instead of creating new world")
+    p.add_argument(
+        "--preset",
+        default=None,
+        help="Named world preset from thermobox/presets.py (overrides --seed/--size/--flags)",
+    )
     p.add_argument("--no-player", action="store_true")
     p.add_argument("--mode", choices=["stdio", "tcp"], default="stdio")
     p.add_argument("--host", default="127.0.0.1")
@@ -87,6 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.preset:
+        from thermobox.presets import preset_args
+
+        pa = preset_args(args.preset)
+        args.seed = int(pa["seed"])
+        args.size = str(pa["size"])
+        args.flags = ",".join(pa["flags"])
     if args.load is not None:
         session = WorldSession.load(args.load)
     else:

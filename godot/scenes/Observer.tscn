@@ -12,6 +12,9 @@ sky_top_color = Color(0.06, 0.14, 0.3, 1)
 sky_horizon_color = Color(0.46, 0.68, 0.86, 1)
 ground_bottom_color = Color(0.03, 0.08, 0.16, 1)
 ground_horizon_color = Color(0.36, 0.56, 0.74, 1)
+sun_angle_max = 1.2
+sun_curve = 0.04
+energy_multiplier = 0.75
 
 [sub_resource type="Sky" id="Sky_obs"]
 sky_material = SubResource("ProceduralSkyMaterial_obs")
@@ -20,9 +23,10 @@ sky_material = SubResource("ProceduralSkyMaterial_obs")
 background_mode = 2
 sky = SubResource("Sky_obs")
 ambient_light_source = 3
-ambient_light_energy = 0.28
-tonemap_mode = 3
-tonemap_exposure = 1.05
+ambient_light_sky_contribution = 0.55
+ambient_light_energy = 0.16
+tonemap_mode = 4
+tonemap_exposure = 0.92
 fog_enabled = true
 fog_mode = 1
 fog_light_color = Color(0.46, 0.68, 0.86, 1)
@@ -62,7 +66,7 @@ render_target_update_mode = 4
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="ViewportContainer/SubViewport/World3D"]
 transform = Transform3D(0.766044, -0.321394, 0.55667, 0, 0.866025, 0.5, -0.642788, -0.383022, 0.663414, 0, 1500, 0)
 light_color = Color(1, 0.96, 0.88, 1)
-light_energy = 1.9
+light_energy = 1.15
 shadow_enabled = true
 directional_shadow_max_distance = 24000.0
 

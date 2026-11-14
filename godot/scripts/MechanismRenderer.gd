@@ -8,6 +8,8 @@ extends Node3D
 ## minerals render in a handful of draw calls.
 
 var _shared_material: StandardMaterial3D = null
+var _shadow_mat: StandardMaterial3D = null
+var _shadow_mesh: QuadMesh = null
 var _mesh_cache: Dictionary = {}
 var _multimesh_nodes: Array[MultiMeshInstance3D] = []
 var _body_nodes: Array[Node3D] = []
@@ -182,81 +184,79 @@ func _get_or_build_mineral_unit_mesh(mkey: String, sample: Dictionary) -> ArrayM
 
 
 func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMesh:
-	"""Build flat-shaded low-poly trunk + branches + icosahedron crown cluster."""
+	"""Build flat-shaded low-poly trunk + branches + layered foliage petal/leaf clusters."""
 	var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
 	var inv_h: float = (1.0 / h) if unit_height else 1.0
-	var stem_r: float = clampf(float(rec.get("stem_radius_m", 0.05)) * inv_h, 0.018, 0.35)
+	var stem_r: float = clampf(float(rec.get("stem_radius_m", 0.05)) * inv_h, 0.012, 0.35)
 	var crown_r: float = clampf(float(rec.get("crown_radius_m", 0.25)) * inv_h, 0.08, 1.2)
 	var trunk_h: float = 1.0 if unit_height else h
-	var br: int = clampi(int(rec.get("branching", 0)), 0, 8)
+	var br: int = clampi(int(rec.get("branching", 0)), 0, 10)
 
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
 
-	# Trunk color is slightly darker/warmer than photosynthetic crown
-	var trunk_col := Color(0.58, 0.52, 0.46, 1.0)
+	# Trunk color is slightly darker/warmer than photosynthetic crown (multiplied by INSTANCE_COLOR)
+	var trunk_col := Color(0.80, 0.76, 0.70, 1.0)
 	var crown_col := Color(1.0, 1.0, 1.0, 1.0)
 
 	if br == 0:
-		# Low herb / mat: central stem + 3 angled leaf/frond tufts + apex cushion
-		var base_stem_r: float = maxf(stem_r, 0.04)
+		# Low herb / rosette: central stem + layered leaf-petal fronds
+		var base_stem_r: float = maxf(stem_r, 0.03)
 		_append_tapered_cylinder(
 			verts, norms, cols,
 			Vector3.ZERO,
 			Vector3(0.0, trunk_h * 0.72, 0.0),
 			base_stem_r * 1.25,
-			base_stem_r * 0.75,
+			base_stem_r * 0.72,
 			6,
 			trunk_col
 		)
 		var frond_r: float = maxf(crown_r, 0.22)
-		for fi in range(3):
-			var fang: float = float(fi) * (TAU / 3.0) + 0.35
-			var fdir := Vector3(cos(fang), 0.55, sin(fang)).normalized()
-			var f_pos := Vector3(0.0, trunk_h * 0.45, 0.0) + fdir * (frond_r * 0.48)
-			var f_scale := Vector3(frond_r * 0.65, frond_r * 0.42, frond_r * 0.65)
-			_append_icosahedron(verts, norms, cols, f_pos, f_scale, crown_col)
-		var apex_pos := Vector3(0.0, trunk_h * 0.78 + frond_r * 0.18, 0.0)
-		var apex_scale := Vector3(frond_r * 0.92, frond_r * 0.58, frond_r * 0.92)
-		_append_icosahedron(verts, norms, cols, apex_pos, apex_scale, crown_col)
+		for fi in range(4):
+			var fang: float = float(fi) * (TAU / 4.0) + 0.35
+			var fdir := Vector3(cos(fang), 0.42, sin(fang)).normalized()
+			var f_pos := Vector3(0.0, trunk_h * 0.46, 0.0) + fdir * (frond_r * 0.42)
+			_append_foliage_cluster(verts, norms, cols, f_pos, frond_r * 0.56, fi * 13 + 3, crown_col)
+		var apex_pos := Vector3(0.0, trunk_h * 0.78 + frond_r * 0.14, 0.0)
+		_append_foliage_cluster(verts, norms, cols, apex_pos, frond_r * 0.78, 71, crown_col)
 		return _finalize_array_mesh(verts, norms, cols)
 
 	# Main tapered trunk cylinder (6 sides for crisp low-poly look)
 	_append_tapered_cylinder(
 		verts, norms, cols,
 		Vector3.ZERO,
-		Vector3(0.0, trunk_h * 0.85, 0.0),
-		stem_r * 1.25,
-		stem_r * 0.70,
+		Vector3(0.0, trunk_h * 0.82, 0.0),
+		stem_r * 1.30,
+		stem_r * 0.65,
 		6,
 		trunk_col
 	)
 
-	# Branches + sub-crowns
+	# Branches + clustered leaf/petal foliage
 	for bi in range(br):
-		var frac: float = 0.42 + 0.42 * (float(bi) / maxf(1.0, float(br)))
+		var frac: float = 0.40 + 0.44 * (float(bi) / maxf(1.0, float(br)))
 		var ang: float = float(bi) * 2.399963  # golden angle
 		var b_start := Vector3(0.0, trunk_h * frac, 0.0)
-		var b_len: float = trunk_h * (0.28 + 0.14 * (1.0 - frac)) + crown_r * 0.48
-		var b_end := b_start + Vector3(cos(ang) * b_len, b_len * 0.65, sin(ang) * b_len)
+		var b_len: float = trunk_h * (0.24 + 0.14 * (1.0 - frac)) + crown_r * 0.46
+		var b_end := b_start + Vector3(cos(ang) * b_len, b_len * 0.55, sin(ang) * b_len)
 		_append_tapered_cylinder(
 			verts, norms, cols,
 			b_start, b_end,
-			stem_r * 0.60, stem_r * 0.30,
+			stem_r * 0.58, stem_r * 0.28,
 			5, trunk_col
 		)
-		_append_icosahedron(
+		_append_foliage_cluster(
 			verts, norms, cols,
 			b_end,
-			Vector3.ONE * (crown_r * 0.72),
+			crown_r * 0.62,
+			bi * 17 + br,
 			crown_col
 		)
 
-	# Primary apex crown icosahedron
-	var apex_pos := Vector3(0.0, trunk_h * 0.88 + crown_r * 0.28, 0.0)
-	var apex_scale := Vector3(crown_r * 1.05, crown_r * 0.86, crown_r * 1.05)
-	_append_icosahedron(verts, norms, cols, apex_pos, apex_scale, crown_col)
+	# Primary apex canopy cluster
+	var apex_pos := Vector3(0.0, trunk_h * 0.84 + crown_r * 0.22, 0.0)
+	_append_foliage_cluster(verts, norms, cols, apex_pos, crown_r * 0.88, 101 + br, crown_col)
 
 	return _finalize_array_mesh(verts, norms, cols)
 
@@ -451,7 +451,46 @@ func build_body_node(rec: Dictionary) -> Node3D:
 	root.set_meta("limb_pivots", limb_pivots)
 	root.set_meta("n_supports", n_sup)
 	root.set_meta("head_top_y", head_top_y)
+	root.set_meta("limb_length_m", limb_l)
+
+	# Soft ground contact shadow disc for readability on bright/varied terrain
+	_ensure_shadow_resources()
+	var shadow_inst := MeshInstance3D.new()
+	shadow_inst.name = "ShadowDisc"
+	shadow_inst.mesh = _shadow_mesh
+	shadow_inst.material_override = _shadow_mat
+	var sh_r: float = maxf(torso_r * 2.4, 0.34)
+	shadow_inst.scale = Vector3(sh_r, sh_r, 1.0)
+	shadow_inst.rotation.x = -PI * 0.5
+	shadow_inst.position = Vector3(0.0, 0.025, 0.0)
+	shadow_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(shadow_inst)
+
 	return root
+
+
+func _ensure_shadow_resources() -> void:
+	if _shadow_mesh == null:
+		_shadow_mesh = QuadMesh.new()
+		_shadow_mesh.size = Vector2(2.0, 2.0)
+	if _shadow_mat == null:
+		var res := 32
+		var img := Image.create(res, res, false, Image.FORMAT_RGBA8)
+		var half: float = float(res - 1) * 0.5
+		for y in range(res):
+			for x in range(res):
+				var dx: float = (float(x) - half) / half
+				var dy: float = (float(y) - half) / half
+				var r: float = sqrt(dx * dx + dy * dy)
+				var a: float = clampf(1.0 - smoothstep(0.15, 0.98, r), 0.0, 1.0)
+				img.set_pixel(x, y, Color(0.03, 0.04, 0.06, a * 0.45))
+		var tex := ImageTexture.create_from_image(img)
+		_shadow_mat = StandardMaterial3D.new()
+		_shadow_mat.albedo_texture = tex
+		_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_shadow_mat.no_depth_test = false
+		_shadow_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +592,50 @@ const _ICO_FACES: Array[Vector3i] = [
 	Vector3i(3, 9, 4), Vector3i(3, 4, 2), Vector3i(3, 2, 6), Vector3i(3, 6, 8), Vector3i(3, 8, 9),
 	Vector3i(4, 9, 5), Vector3i(2, 4, 11), Vector3i(6, 2, 10), Vector3i(8, 6, 7), Vector3i(9, 8, 1),
 ]
+
+
+func _append_foliage_cluster(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	center: Vector3,
+	radius: float,
+	seed_i: int,
+	col: Color
+) -> void:
+	# Cluster of 4 overlapping angled low-poly leaf-petal fronds (6 tris each)
+	for fi in range(4):
+		var ang: float = float(fi) * 1.570796 + float(seed_i % 7) * 0.45
+		var tilt: float = 0.35 + 0.25 * float((fi + seed_i) % 3)
+		var offset := Vector3(cos(ang) * radius * 0.34, (float(fi % 2) - 0.3) * radius * 0.24, sin(ang) * radius * 0.34)
+		var c_pos: Vector3 = center + offset
+		var dir := Vector3(cos(ang), tilt, sin(ang)).normalized()
+		var side := dir.cross(Vector3.UP)
+		if side.length_squared() < 1e-4:
+			side = Vector3.RIGHT
+		side = side.normalized()
+		var up_n := side.cross(dir).normalized()
+		var len_r: float = radius * (0.72 if fi < 3 else 0.85)
+		var wid_r: float = radius * 0.46
+		var thk_r: float = radius * 0.22
+
+		var tip: Vector3 = c_pos + dir * len_r
+		var base: Vector3 = c_pos - dir * (len_r * 0.55)
+		var p_l: Vector3 = c_pos - side * wid_r
+		var p_r: Vector3 = c_pos + side * wid_r
+		var p_u: Vector3 = c_pos + up_n * thk_r
+		var p_d: Vector3 = c_pos - up_n * thk_r
+
+		var shade_top: Color = col
+		var shade_bot: Color = col.darkened(0.14)
+		_push_flat_tri(verts, norms, cols, tip, p_u, p_r, up_n + dir * 0.3, shade_top)
+		_push_flat_tri(verts, norms, cols, tip, p_l, p_u, up_n + dir * 0.3, shade_top)
+		_push_flat_tri(verts, norms, cols, base, p_r, p_u, up_n - dir * 0.3, shade_top)
+		_push_flat_tri(verts, norms, cols, base, p_u, p_l, up_n - dir * 0.3, shade_top)
+		_push_flat_tri(verts, norms, cols, tip, p_r, p_d, -up_n, shade_bot)
+		_push_flat_tri(verts, norms, cols, tip, p_d, p_l, -up_n, shade_bot)
+		_push_flat_tri(verts, norms, cols, base, p_d, p_r, -up_n, shade_bot)
+		_push_flat_tri(verts, norms, cols, base, p_l, p_d, -up_n, shade_bot)
 
 
 func _append_icosahedron(

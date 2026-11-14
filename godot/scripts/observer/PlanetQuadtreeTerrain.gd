@@ -146,7 +146,7 @@ func set_terrain_field(field: TerrainField, ov_data: Dictionary = {}, relief: Ob
 		_max_level += 1
 	_rebuild_level_configs()
 
-	_field_tex = _relief.build_field_texture(256)
+	_field_tex = _relief.build_field_texture(512)
 	var min_tex: ImageTexture = _relief.flush_mineral_texture()
 	if min_tex != null:
 		for mat: ShaderMaterial in _level_materials:

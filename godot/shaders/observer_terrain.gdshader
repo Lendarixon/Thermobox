@@ -5,7 +5,7 @@ uniform vec3 u_cam_pos = vec3(0.0, 100.0, 0.0);
 uniform float u_morph_start = 200.0;
 uniform float u_morph_end = 400.0;
 uniform vec2 u_planet_size = vec2(32000.0, 32000.0);
-uniform sampler2D u_mineral_tex : filter_linear, repeat_disable;
+uniform sampler2D u_mineral_tex : source_color, filter_linear, repeat_disable;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
@@ -41,10 +41,12 @@ void vertex() {
 }
 
 void fragment() {
-	vec3 col = COLOR.rgb;
+	// Vertex colors in ObserverRelief are authored in sRGB; convert to linear albedo
+	// so sand/soil does not over-brighten under physical tonemapping.
+	vec3 col = pow(max(COLOR.rgb, vec3(0.0)), vec3(2.2));
 	vec4 min_tint = texture(u_mineral_tex, clamp(v_uv, vec2(0.0), vec2(1.0)));
 	if (min_tint.a > 0.01) {
-		col = mix(col, col * mix(vec3(0.65), min_tint.rgb * 1.45, 0.75), min_tint.a * 0.55);
+		col = mix(col, col * mix(vec3(0.72), min_tint.rgb, 0.80), min_tint.a * 0.45);
 	}
 	float slope = clamp(1.0 - v_world_norm.y, 0.0, 1.0);
 
@@ -61,11 +63,12 @@ void fragment() {
 		float g1 = value_noise(v_world_pos.xz * 0.35);
 		float g2 = value_noise(v_world_pos.xz * 1.65);
 		float g3 = value_noise(v_world_pos.xz * 6.50);
-		float grain = ((g1 * 0.50 + g2 * 0.32 + g3 * 0.18) - 0.5) * 0.14 * close_fade;
+		float grain = ((g1 * 0.50 + g2 * 0.32 + g3 * 0.18) - 0.5) * 0.12 * close_fade;
 		col = clamp(col + vec3(grain), vec3(0.0), vec3(1.0));
 	}
 
 	ALBEDO = col;
-	ROUGHNESS = mix(0.86, 0.94, slope);
+	ROUGHNESS = mix(0.88, 0.96, slope);
 	METALLIC = 0.02;
+	SPECULAR = 0.12;
 }

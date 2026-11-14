@@ -1,27 +1,27 @@
-seed=2 completed alive=294 trades=1837 gen=0 t=160.44s
-seed=6 completed alive=212 trades=2177 gen=0 t=217.748s
-seed=4 completed alive=184 trades=987 gen=0 t=287.029s
-seed=3 completed alive=448 trades=4026 gen=0 t=291.114s
-seed=5 completed alive=219 trades=1408 gen=0 t=291.424s
-seed=1 completed alive=523 trades=5153 gen=0 t=342.478s
-seed=7 completed alive=262 trades=2352 gen=0 t=271.581s
-seed=9 completed alive=205 trades=2027 gen=0 t=235.74s
-seed=10 completed alive=305 trades=1973 gen=0 t=268.199s
-seed=11 completed alive=175 trades=1038 gen=0 t=283.032s
-seed=8 completed alive=681 trades=7299 gen=0 t=410.729s
-seed=13 completed alive=196 trades=1035 gen=0 t=223.44s
-seed=15 completed alive=143 trades=640 gen=0 t=219.897s
-seed=12 completed alive=211 trades=1284 gen=0 t=465.096s
-seed=14 completed alive=415 trades=5676 gen=0 t=308.192s
-seed=18 completed alive=342 trades=3924 gen=0 t=368.643s
-seed=17 completed alive=167 trades=735 gen=0 t=411.657s
-seed=16 completed alive=800 trades=20186 gen=0 t=485.56s
-seed=21 completed alive=258 trades=1128 gen=0 t=300.073s
-seed=20 completed alive=211 trades=1225 gen=0 t=331.166s
-seed=19 completed alive=419 trades=4324 gen=0 t=395.982s
-seed=23 completed alive=249 trades=3175 gen=0 t=163.982s
-seed=24 completed alive=178 trades=1057 gen=0 t=191.248s
-seed=22 completed alive=291 trades=2345 gen=0 t=266.087s
+seed=2 completed alive=303 trades=6360 gen=5 t=199.672s
+seed=6 completed alive=189 trades=4661 gen=3 t=244.246s
+seed=5 completed alive=229 trades=3859 gen=4 t=293.833s
+seed=3 completed alive=454 trades=14333 gen=8 t=315.566s
+seed=4 completed alive=186 trades=2807 gen=4 t=363.913s
+seed=1 completed alive=589 trades=22501 gen=7 t=435.456s
+seed=7 completed alive=243 trades=5722 gen=5 t=270.743s
+seed=9 completed alive=192 trades=3751 gen=4 t=231.39s
+seed=10 completed alive=286 trades=6693 gen=4 t=270.789s
+seed=11 completed alive=163 trades=2850 gen=3 t=294.999s
+seed=13 completed alive=159 trades=2104 gen=3 t=213.813s
+seed=8 completed alive=742 trades=39255 gen=8 t=536.638s
+seed=15 completed alive=159 trades=1857 gen=4 t=211.82s
+seed=14 completed alive=354 trades=10880 gen=6 t=296.678s
+seed=12 completed alive=215 trades=4048 gen=3 t=444.16s
+seed=17 completed alive=162 trades=2042 gen=3 t=324.218s
+seed=20 completed alive=217 trades=4100 gen=6 t=337.208s
+seed=18 completed alive=397 trades=12392 gen=8 t=388.284s
+seed=21 completed alive=255 trades=2957 gen=4 t=306.533s
+seed=19 completed alive=438 trades=13474 gen=6 t=433.103s
+seed=16 completed alive=800 trades=88504 gen=7 t=633.996s
+seed=22 completed alive=315 trades=6583 gen=7 t=288.149s
+seed=23 completed alive=244 trades=6764 gen=6 t=167.696s
+seed=24 completed alive=163 trades=2320 gen=4 t=189.017s
 
-24 seeds, 24 completed, 0 crashed; wall 1290.4s; csv -> docs\night_1114\W6_sweep.csv
+24 seeds, 24 completed, 0 crashed; wall 1358.4s; csv -> docs\night_1114\W6_sweep.csv
 EXIT=0

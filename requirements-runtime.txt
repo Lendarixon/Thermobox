@@ -1,0 +1,20 @@
+# Runtime requirements for the Thermobox simulation server (scripts/godot_server.py).
+#
+# This is NOT the dev/test environment (see venv/ or the repo README): it lists
+# only what the server actually imports at run time, so the bundled Python in
+# dist/Thermobox/runtime/ stays small.
+#
+# Derivation (2026-11-14): every third-party top-level import reachable from
+# scripts/godot_server.py -> thermobox.godot_bridge -> thermobox/*.py:
+#   numpy                 — everywhere (arrays, np.load/savez)
+#   numba, llvmlite       — thermobox/body_batch.py, body_fast.py, cell_parallel.py
+#                           (njit kernels; llvmlite is numba's codegen backend and is
+#                           imported directly by cell_parallel.py)
+# stdlib only: json, socketserver, pickle, hashlib, math, re, pathlib, argparse, ...
+# NOT needed at run time (dev-only): pytest, pygame, taichi, rich, colorama, dill,
+# markdown-it-py, pygments, iniconfig, pluggy, packaging.
+#
+# Versions pinned to the versions the repo venv was verified with.
+numpy==2.5.4
+numba==0.68.1
+llvmlite==0.50.0

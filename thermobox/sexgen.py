@@ -375,3 +375,16 @@ def attractiveness_bonus(
     if bounded.ndim == 0:
         return float(bounded)
     return bounded.astype(np.float32)
+
+
+def parental_investment_shares(sex_a: int, sex_b: int) -> tuple[float, float]:
+    """Return normalized (share_a, share_b) summing to 1.0 from anisogamy investment weights.
+
+    Derived directly from BIO_BASE_TABLE[sex]['investment'] (female 1.5, male 0.6 -> 5/7, 2/7).
+    """
+    w_a = float(bio_base(int(sex_a), "investment"))
+    w_b = float(bio_base(int(sex_b), "investment"))
+    total = w_a + w_b
+    if total <= 0.0:
+        return 0.5, 0.5
+    return w_a / total, w_b / total

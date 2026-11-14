@@ -466,6 +466,10 @@ class Sim:
         self.diurnal_cycle = bool(getattr(cfg, "diurnal_cycle", False))
         self._agent_target_x = np.full(int(cfg.max_agents), -1, dtype=np.int32)
         self._agent_target_y = np.full(int(cfg.max_agents), -1, dtype=np.int32)
+        self.parents_pair = np.full((int(cfg.max_agents), 2), -1, dtype=np.int64)
+        self.pedigree = {}
+        for row in np.flatnonzero(self.a["alive"]):
+            self.pedigree[int(self.a["id"][row])] = (-1, -1)
         self._budget_elapsed = 0.0
         self._budget_ticks = 0
         self.last_tps = 0.0
@@ -1593,7 +1597,12 @@ class Sim:
 
     def _choose(self, idx):
         if 'body' in self.a:
-            if getattr(self, 'body_batch', False):
+            use_batch = (
+                getattr(self, 'body_batch', False)
+                and not self.has_sexes()
+                and not getattr(self, 'record_decision_trace', False)
+            )
+            if use_batch:
                 from .body_batch import choose_body_batch
                 return choose_body_batch(self, idx)
             from .decide_energy import choose_body
@@ -2526,12 +2535,29 @@ class Sim:
         if changed:
             self._body_refresh(np.array(changed, dtype=np.int64))
 
-    def _body_births(self, occupants):
+    def has_sexes(self) -> bool:
+        """Return True when sexual reproduction/SocialLayer is active."""
+        if getattr(self, "sexes_enabled", False) or getattr(self.cfg, "sexes", False):
+            return True
+        return any(type(l).__name__ == "SocialLayer" for l in getattr(self, "layers", ()))
+
+    def kin_r(self, i: int, j: int, depth: int = 3) -> float:
+        """Coefficient of relatedness between agent rows i and j up to `depth` generations."""
+        pedigree = getattr(self, "pedigree", None)
+        if pedigree is None:
+            pedigree = {}
+        return genetics.kin_r(pedigree, int(self.a["id"][int(i)]), int(self.a["id"][int(j)]), depth=depth)
+
+    def _body_births(self, occupants, actions=None):
         a = self.a
         alive = np.flatnonzero(a['alive'])
-        fertile = alive[(a['body'][alive] >= 2 * a['body_birth'][alive]).all(axis=1)]
         free = np.flatnonzero(~a['alive'] & ~a['is_player'])
         room, slot = max(0, self.active_limit - len(alive)), 0
+        if not hasattr(self, "pedigree"):
+            self.pedigree = {}
+        if not hasattr(self, "parents_pair") or self.parents_pair.shape[0] != len(a['alive']):
+            self.parents_pair = np.full((len(a['alive']), 2), -1, dtype=np.int64)
+
         def work_for(genome, x, y, energy):
             if getattr(self.eco, 'physical_units', False):
                 for layer in self.layers:
@@ -2545,6 +2571,60 @@ class Sim:
             return (self.cfg.base_metab * (0.7 + 0.6 * float(genome[G_METAB]) / 255)
                     + overhead_unit * (float(genetics.gene_cost(genome[None, :])[0]) + 0.1 * exposure)
                     + .002 * max(0, energy - 80 * self.cfg.base_metab))
+
+        if self.has_sexes():
+            from . import sexgen
+            social_layer = next((l for l in getattr(self, "layers", ()) if hasattr(l, "sex_chr")), None)
+            if social_layer is None or not actions:
+                return
+            for i, d in actions.items():
+                i = int(i)
+                if room <= 0 or slot >= len(free):
+                    break
+                if d.get("act") != A_MATE or not a['alive'][i] or a['health'][i] <= 0:
+                    continue
+                sex_i = int(sexgen.determine_sex(social_layer.sex_chr[i]))
+                target_id = d.get("target_id")
+                mates = [
+                    int(j) for j in occupants.get(self._cell(i), ())
+                    if j != i and a['alive'][j] and a['health'][j] > 0
+                    and int(sexgen.determine_sex(social_layer.sex_chr[j])) != sex_i
+                ]
+                if not mates:
+                    continue
+                if target_id is not None:
+                    mates.sort(key=lambda j: (0 if int(a['id'][j]) == int(target_id) else 1))
+                for mate in mates:
+                    sex_j = int(sexgen.determine_sex(social_layer.sex_chr[mate]))
+                    s_i, s_j = sexgen.parental_investment_shares(sex_i, sex_j)
+                    child = int(free[slot])
+                    if genetics.reproduce_body_sexual(
+                        a, i, mate, child, self.rng, self.tick, self.cfg,
+                        self.body_profiles, self.body_mass, work_for,
+                        share_i=s_i, share_j=s_j,
+                    ):
+                        self.births += 1; self._window_births += 1
+                        slot += 1; room -= 1
+                        self.body_step_work[child] = 0
+                        self.body_move_work[child] = getattr(self, 'body_walk_work', 0.1 * self.cfg.base_metab)
+                        self._body_refresh(np.array([i, mate, child]))
+                        p1_id, p2_id = int(a['id'][i]), int(a['id'][mate])
+                        cid_num = int(a['id'][child])
+                        self.pedigree[cid_num] = (p1_id, p2_id)
+                        self.parents_pair[child, 0] = p1_id
+                        self.parents_pair[child, 1] = p2_id
+                        for layer in getattr(self, "layers", []):
+                            layer.on_birth(child, i, mate)
+                        if getattr(self.cfg, "blocks", False):
+                            self._block_inherit(child, i, mate)
+                        self._event('birth', child, dict(
+                            parent=p1_id, parent2=p2_id, parents=[p1_id, p2_id],
+                            body_gene=int(a['body_gene'][child]),
+                        ))
+                        break
+            return
+
+        fertile = alive[(a['body'][alive] >= 2 * a['body_birth'][alive]).all(axis=1)]
         for i in fertile:
             if room <= 0 or slot >= len(free):
                 break
@@ -2558,9 +2638,15 @@ class Sim:
                 self.body_step_work[child] = 0
                 self.body_move_work[child] = getattr(self, 'body_walk_work', 0.1 * self.cfg.base_metab)
                 self._body_refresh(np.array([int(i), child]))
+                p1_id = int(a['id'][i])
+                p2_id = int(a['id'][mate]) if mate is not None else -1
+                cid_num = int(a['id'][child])
+                self.pedigree[cid_num] = (p1_id, p2_id)
+                self.parents_pair[child, 0] = p1_id
+                self.parents_pair[child, 1] = p2_id
                 if getattr(self.cfg, "blocks", False):
                     self._block_inherit(child, int(i), mate)
-                self._event('birth', child, dict(parent=int(a['id'][i]), body_gene=int(a['body_gene'][child])))
+                self._event('birth', child, dict(parent=p1_id, body_gene=int(a['body_gene'][child])))
 
     def _clear_market(self, members):
         if getattr(self.cfg, "decider", "legacy") == "energy":
@@ -2658,8 +2744,10 @@ class Sim:
             d = self._offers.get(p, {})
             g, q = int(d["give_cid"]), float(d["give_qty"])
             h, r = int(d["want_cid"]), float(d["want_qty"])
-            if not (0 <= g < self.chem.n_compounds and 0 <= h < self.chem.n_compounds
-                    and g != h and q > 0 and r > 0 and np.isfinite(q + r)):
+            is_gift = (r == 0.0)
+            if not (0 <= g < self.chem.n_compounds and q > 0 and np.isfinite(q + r) and r >= 0):
+                continue
+            if not is_gift and not (0 <= h < self.chem.n_compounds and g != h):
                 continue
             if float(inv.total_qty(a, p, g)) < q:
                 continue
@@ -2667,24 +2755,34 @@ class Sim:
             cands = [int(j) for j in members
                      if int(j) != p and int(j) not in used and a["alive"][j]
                      and int(a["x"][j]) == xp and int(a["y"][j]) == yp
-                     and float(inv.total_qty(a, int(j), h)) >= r]
+                     and (is_gift or float(inv.total_qty(a, int(j), h)) >= r)]
             if not cands:
                 continue
             want_id = d.get("target_id")
             cands.sort(key=lambda j: (0 if int(a["id"][j]) == want_id else 1))
+            pedigree = getattr(self, "pedigree", None)
             for j in cands:
+                r_pj = genetics.kin_r(pedigree, int(a["id"][p]), int(a["id"][j]), depth=3) if pedigree else 0.0
+                if is_gift and r_pj <= 0.0:
+                    continue
                 if 'body' in a:
                     # Both agents freeze their own current beliefs and prices.
                     # No proposer reads the partner's body to construct an offer.
                     batched = getattr(self, '_body_market_surplus', {}) if getattr(self, 'body_batch', False) else {}
-                    if (p, p) in batched and (p, j) in batched:
+                    if not is_gift and (p, p) in batched and (p, j) in batched:
                         sp, sj = batched[p, p], batched[p, j]
                     else:
                         ps, js = _snap(p), _snap(j)
-                        sp = ps.exchange(inv.contents(a, p), g, q, h, r)
-                        sj = js.exchange(inv.contents(a, j), h, r, g, q)
-                    if sp <= 0 or sj <= 0:
-                        reason = 'proposer_nonpositive' if sp <= 0 else 'partner_nonpositive'
+                        if is_gift:
+                            sp = ps.exchange(inv.contents(a, p), g, q, None, 0.0)
+                            sj = js.exchange(inv.contents(a, j), None, 0.0, g, q)
+                        else:
+                            sp = ps.exchange(inv.contents(a, p), g, q, h, r)
+                            sj = js.exchange(inv.contents(a, j), h, r, g, q)
+                    sp_eff = sp + r_pj * sj if r_pj > 0.0 else sp
+                    sj_eff = sj + r_pj * sp if r_pj > 0.0 else sj
+                    if sp_eff <= 0 or sj_eff <= 0:
+                        reason = 'proposer_nonpositive' if sp_eff <= 0 else 'partner_nonpositive'
                         self.body_rejections[reason] = self.body_rejections.get(reason, 0) + 1
                         self._event('body_trade_rejected', p, dict(partner=int(a['id'][j]), reason=reason,
                                                                  surplus=[sp, sj], q=q, r=r, cids=[g, h]))
@@ -2694,6 +2792,8 @@ class Sim:
                         self.body_rejections['trade_capacity'] = self.body_rejections.get('trade_capacity', 0) + 1
                         continue
                 else:
+                    if is_gift:
+                        continue
                     try:
                         yg, _ = belief_unit_yield(a, j, g, self.chem._features[g], tick)
                         yh, _ = belief_unit_yield(a, j, h, self.chem._features[h], tick)
@@ -2712,21 +2812,24 @@ class Sim:
                 try:
                     sg = np.flatnonzero(a["inv_cid"][p] == g)
                     age_g = float(a["inv_age"][p, sg[0]]) if sg.size else 0.0
-                    sh = np.flatnonzero(a["inv_cid"][j] == h)
-                    age_h = float(a["inv_age"][j, sh[0]]) if sh.size else 0.0
+                    age_h = 0.0
+                    if not is_gift:
+                        sh = np.flatnonzero(a["inv_cid"][j] == h)
+                        age_h = float(a["inv_age"][j, sh[0]]) if sh.size else 0.0
                     got_p, got_j = 0.0, 0.0
                     while got_p < q:
                         rm = inv.remove(a, p, g, q - got_p)
                         if rm <= 0:
                             break
                         got_p += rm
-                    while got_j < r:
-                        rm = inv.remove(a, j, h, r - got_j)
-                        if rm <= 0:
-                            break
-                        got_j += rm
-                    ok = got_p >= q and got_j >= r
-                    if ok:
+                    if not is_gift:
+                        while got_j < r:
+                            rm = inv.remove(a, j, h, r - got_j)
+                            if rm <= 0:
+                                break
+                            got_j += rm
+                    ok = got_p >= q and (is_gift or got_j >= r)
+                    if ok and not is_gift:
                         ok = inv.add(a, p, h, got_j, age_h) == got_j
                     if ok:
                         ok = inv.add(a, j, g, got_p, age_g) == got_p
@@ -2751,10 +2854,11 @@ class Sim:
                         ps, js = _snap(p), _snap(j)
                         record = dict(tick=tick, ids=[int(a['id'][p]), int(a['id'][j])],
                                       cids=[g, h], quantities=[q, r], surplus=[float(sp), float(sj)],
+                                      kin_r=float(r_pj), is_kin_gift=bool(is_gift),
                                       limiting=[int(ps.limiting), int(js.limiting)],
                                       prices=[ps.prices.tolist(), js.prices.tolist()],
                                       # Predicted deficits only; realized intake is logged separately.
-                                      incoming_deficit_atoms=[float(ps.deficit[h]) if h < self.cfg.n_elements else 0.,
+                                      incoming_deficit_atoms=[float(ps.deficit[h]) if (not is_gift and h < self.cfg.n_elements) else 0.,
                                                               float(js.deficit[g]) if g < self.cfg.n_elements else 0.])
                         self.body_trade_log.append(record)
                         self._event('body_trade', p, record)
@@ -2938,7 +3042,8 @@ class Sim:
         if parallel_cells:
             from .cell_parallel import clear_market
             clear_market(self, occupants)
-        elif 'body' in a and getattr(self, 'body_batch', False):
+        elif ('body' in a and getattr(self, 'body_batch', False)
+              and not self.has_sexes() and not getattr(self, 'record_decision_trace', False)):
             from .body_batch import prepare_market
             prepare_market(self, [i for members in occupants.values()
                                   if any(j in self._offers for j in members) for i in members])
@@ -3001,7 +3106,7 @@ class Sim:
             # testing 2*b would make every physically full parent ineligible.
             # Both equal halves enter the same mandatory maintenance batch.
             self._body_assimilate()
-            self._body_births(occupants)
+            self._body_births(occupants, actions)
         alive = np.flatnonzero(a["alive"])
         if alive.size:
             genome = a["genome"][alive].astype(np.float64) / 255

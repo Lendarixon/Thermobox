@@ -236,6 +236,144 @@ def reproduce_body(a, i, j, child, rng, tick, cfg, profiles, mass, work_for):
     return True
 
 
+def reproduce_body_sexual(a, i, j, child, rng, tick, cfg, profiles, mass, work_for,
+                          share_i=0.5, share_j=0.5):
+    """Two-parent sexual reproduction in body mode with exact mass and energy conservation.
+
+    Parents i and j contribute child_birth atoms and child_energy in proportions
+    (share_i, share_j) derived from sexgen anisogamy investment weights, while
+    retaining at least their own body_birth and next-tick mandatory work.
+    """
+    import copy
+    from .body import birth_composition
+    if (j is None or j == i or child == i or child == j
+            or not a['alive'][i] or not a['alive'][j]
+            or a['health'][i] <= 0 or a['health'][j] <= 0
+            or a['alive'][child] or a['energy'][child] != 0
+            or np.any(a['inv_qty'][child] != 0)):
+        return False
+    s_tot = float(share_i) + float(share_j)
+    if s_tot <= 0.0:
+        return False
+    s_i = float(share_i) / s_tot
+    s_j = 1.0 - s_i
+
+    preview = copy.deepcopy(rng)
+    genome = mutate(crossover(a['genome'][i], a['genome'][j], preview), preview)
+    mask = int(preview.integers(256))
+    locus = (int(a['body_gene'][i]) & mask) | (int(a['body_gene'][j]) & (255 ^ mask))
+    flips = preview.random(GENE_BITS) < MUTATION_RATE
+    locus ^= int(np.packbits(flips, bitorder='little')[0])
+    birth = birth_composition(locus, profiles)
+
+    contrib_body_i = s_i * birth
+    contrib_body_j = birth - contrib_body_i
+    if ((a['body'][i] < a['body_birth'][i] + contrib_body_i).any()
+            or (a['body'][j] < a['body_birth'][j] + contrib_body_j).any()):
+        return False
+
+    slots = np.flatnonzero((a['m_kind'][i] != K_EMPTY) & (a['m_conf'][i] > 0))
+    expected = KNOWLEDGE_FRACTION * len(slots)
+    count = int(np.floor(expected)) + int(preview.random() < expected % 1)
+    inherited = preview.choice(slots, size=count, replace=False)
+    records = np.flatnonzero(a['body_m_cid'][i] >= 0)
+    expected = KNOWLEDGE_FRACTION * len(records)
+    count = int(np.floor(expected)) + int(preview.random() < expected % 1)
+    body_inherited = preview.choice(records, size=count, replace=False)
+
+    px, py = int(a['x'][i]), int(a['y'][i])
+    neighbors = [(nx, ny) for nx, ny in ((px, py), (px-1, py), (px+1, py), (px, py-1), (px, py+1))
+                 if 0 <= nx < cfg.width and 0 <= ny < cfg.height]
+    x, y = neighbors[int(preview.integers(len(neighbors)))]
+
+    e_i, e_j = float(a['energy'][i]), float(a['energy'][j])
+    jx, jy = int(a['x'][j]), int(a['y'][j])
+    work_i = work_for(a['genome'][i], px, py, e_i)
+    work_j = work_for(a['genome'][j], jx, jy, e_j)
+    max_e_i = max(0.0, e_i - work_i)
+    max_e_j = max(0.0, e_j - work_j)
+    cap_i = max_e_i / s_i if s_i > 0.0 else np.inf
+    cap_j = max_e_j / s_j if s_j > 0.0 else np.inf
+    child_e = min(cap_i, cap_j, 0.5 * (s_i * e_i + s_j * e_j))
+    if not np.isfinite(child_e) or child_e <= 0.0:
+        return False
+    contrib_e_i = s_i * child_e
+    contrib_e_j = child_e - contrib_e_i
+    if (e_i - contrib_e_i < work_for(a['genome'][i], px, py, e_i - contrib_e_i)
+            or e_j - contrib_e_j < work_for(a['genome'][j], jx, jy, e_j - contrib_e_j)
+            or child_e < work_for(genome, x, y, child_e)):
+        return False
+
+    new_id = int(a['id'].max()) + 1
+    for key in (*AGENT_FIELDS, *BODY_FIELDS):
+        a[key][child] = 0
+    for key in ('inv_cid', 'parent', 'attacked_by', 'm_src', 'body_m_cid', 'body_m_recipe'):
+        a[key][child] = -1
+    a['alive'][child] = True
+    a['id'][child], a['parent'][child], a['born'][child] = new_id, a['id'][i], tick
+    a['x'][child], a['y'][child], a['health'][child] = x, y, 1
+    a['genome'][child], a['body_gene'][child], a['body_birth'][child] = genome, locus, birth
+    a['body'][i] = a['body'][i] - contrib_body_i
+    a['body'][j] = a['body'][j] - contrib_body_j
+    a['body'][child] = contrib_body_i + contrib_body_j
+    a['energy'][i] = e_i - contrib_e_i
+    a['energy'][j] = e_j - contrib_e_j
+    a['energy'][child] = contrib_e_i + contrib_e_j
+    a['wealth_peak'][child] = a['energy'][child]
+    for key in ('m_kind', 'm_subj', 'm_val', 'm_stamp'):
+        a[key][child, inherited] = a[key][i, inherited]
+    a['m_conf'][child, inherited] = a['m_conf'][i, inherited] * 0.6
+    a['m_hops'][child, inherited] = np.minimum(a['m_hops'][i, inherited].astype(np.int16) + 1, 127)
+    a['m_src'][child, inherited] = a['id'][i]
+    for key in BODY_FIELDS:
+        if key.startswith('body_m_'):
+            a[key][child, body_inherited] = a[key][i, body_inherited]
+    a['body_m_conf'][child, body_inherited] *= 0.6
+    for key in ('l2_w', 'l2_b'):
+        a[key][child] = 0.25 * (a[key][i] + a[key][j])
+    rng.bit_generator.state = preview.bit_generator.state
+    return True
+
+
+def kin_r(pedigree, id_a: int, id_b: int, depth: int = 3) -> float:
+    """Wright's coefficient of relatedness r(id_a, id_b) up to `depth` generations.
+
+    `pedigree` maps agent_id -> (parent1_id, parent2_id) with -1 for unknown.
+    Returns 1.0 for self, 0.5 for parent-child or full siblings, 0.25 for
+    half-siblings or grandparent-grandchild, 0.125 for first cousins, etc.
+    """
+    a_id, b_id = int(id_a), int(id_b)
+    if a_id < 0 or b_id < 0:
+        return 0.0
+    if a_id == b_id:
+        return 1.0
+
+    def _paths(start_id: int):
+        out = []
+        queue = [[start_id]]
+        while queue:
+            path = queue.pop(0)
+            out.append(path)
+            if len(path) - 1 < depth:
+                p1, p2 = pedigree.get(path[-1], (-1, -1))
+                for p in (p1, p2):
+                    if p >= 0 and p not in path:
+                        queue.append(path + [p])
+        return out
+
+    paths_a = _paths(a_id)
+    paths_b = _paths(b_id)
+    r_sum = 0.0
+    for pa in paths_a:
+        sa = set(pa[:-1])
+        for pb in paths_b:
+            if pa[-1] == pb[-1] and not (sa & set(pb[:-1])):
+                d = (len(pa) - 1) + (len(pb) - 1)
+                if d > 0:
+                    r_sum += 0.5 ** d
+    return float(min(1.0, max(0.0, r_sum)))
+
+
 def age_hazard(genome_row, age_ticks, cfg):
     """Soft senescence probability per tick, to be sampled by the caller.
 

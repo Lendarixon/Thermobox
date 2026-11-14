@@ -4,9 +4,9 @@ render_mode blend_mix, depth_draw_opaque, cull_disabled, specular_schlick_ggx;
 uniform vec3 u_cam_pos = vec3(0.0, 100.0, 0.0);
 uniform vec2 u_planet_size = vec2(32000.0, 32000.0);
 uniform sampler2D u_field_tex : filter_linear, repeat_disable;
-uniform vec4 u_shallow_color : source_color = vec4(0.10, 0.54, 0.66, 0.78);
-uniform vec4 u_mid_color : source_color = vec4(0.05, 0.30, 0.52, 0.90);
-uniform vec4 u_deep_color : source_color = vec4(0.02, 0.11, 0.26, 0.97);
+uniform vec4 u_shallow_color : source_color = vec4(0.08, 0.40, 0.52, 0.72);
+uniform vec4 u_mid_color : source_color = vec4(0.04, 0.22, 0.40, 0.88);
+uniform vec4 u_deep_color : source_color = vec4(0.015, 0.08, 0.20, 0.97);
 uniform vec3 u_horizon_color : source_color = vec3(0.46, 0.68, 0.86);
 
 varying vec3 v_world_pos;
@@ -60,19 +60,22 @@ void fragment() {
 	vec3 view_dir = normalize(u_cam_pos - v_world_pos);
 	float fresnel = pow(1.0 - clamp(dot(n, view_dir), 0.0, 1.0), 3.2);
 
-	vec4 water_col = mix(u_shallow_color, u_mid_color, smoothstep(0.02, 0.32, depth_norm));
-	water_col = mix(water_col, u_deep_color, smoothstep(0.32, 0.85, depth_norm));
+	vec4 water_col = mix(u_shallow_color, u_mid_color, smoothstep(0.015, 0.30, depth_norm));
+	water_col = mix(water_col, u_deep_color, smoothstep(0.30, 0.85, depth_norm));
 
-	// Subtle shoreline foam in very shallow coastal water
-	float foam_band = (1.0 - smoothstep(0.0, 0.035, depth_norm)) * in_bounds;
-	float foam_n = noise2d(v_world_pos.xz * 0.15 + vec2(TIME * 0.12, -TIME * 0.09));
-	float foam = foam_band * smoothstep(0.45, 0.85, foam_n) * 0.35;
+	// Smooth shoreline feather & subtle foam from height-level intersection (fades out at orbit)
+	float shore_fade = smoothstep(0.0, 0.008, depth_norm);
+	float foam_dist_fade = 1.0 - smoothstep(250.0, 2200.0, cam_dist);
+	float foam_band = smoothstep(0.0, 0.004, depth_norm) * (1.0 - smoothstep(0.004, 0.022, depth_norm)) * in_bounds;
+	float foam_n = noise2d(v_world_pos.xz * 0.22 + vec2(TIME * 0.12, -TIME * 0.09));
+	float foam = foam_band * smoothstep(0.42, 0.82, foam_n) * 0.42 * foam_dist_fade;
 
-	vec3 col = mix(water_col.rgb, vec3(0.82, 0.92, 0.96), foam);
-	col = mix(col, u_horizon_color * 0.85, fresnel * 0.38);
+	vec3 col = mix(water_col.rgb, vec3(0.84, 0.91, 0.95), foam);
+	col = mix(col, u_horizon_color * 0.75, fresnel * 0.36);
 
 	ALBEDO = col;
-	ALPHA = mix(clamp(water_col.a + fresnel * 0.16, 0.72, 0.98), 1.0, 1.0 - in_bounds);
+	float final_alpha = clamp((water_col.a + fresnel * 0.14) * shore_fade + foam * 0.35, 0.0, 0.98);
+	ALPHA = mix(final_alpha, 1.0, 1.0 - in_bounds);
 	ROUGHNESS = mix(0.18, 0.06, fresnel);
 	METALLIC = 0.06;
 	SPECULAR = 0.85;

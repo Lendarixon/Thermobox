@@ -1,0 +1,98 @@
+{
+  "seed": 1,
+  "size": "small",
+  "flags": "matter_effects,modifiers,diurnal",
+  "ticks": 300,
+  "seconds": 22.389393699999346,
+  "ticks_per_s": 13.399201604999638,
+  "checkpoints": [
+    {
+      "tick": 50,
+      "hashes": {
+        "sim.a": "566f6aa7fb816027de34e4b309383107c618fea34fb3ac7744de759be8c3f456",
+        "eco": "edad9aac65b8a941a392908b218145568971645a0bf92aa449e995380ff979d3",
+        "matter": "3a717baf2fda852b3754989422e727197d92e1eb5e98e691190cf94837ad3cee",
+        "rng": "f4261e29b476a24b61011f3a8d8adb8fd436cd7c4937881cfb4c6353dae263f4",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 100,
+      "hashes": {
+        "sim.a": "f014f71fa02afc600a6f2f9ab5e44d22957be1a436c1d97bb7b6bde4f3bcdd2d",
+        "eco": "b4088a40575cee2a3cbf261676db460cee3d20ddd2347208bb9ddb7e8173d428",
+        "matter": "7e39fbbb92a4f69c8a17a8a756afc9f4e5f9d5f280c1a07a5b73e1144ecb4d45",
+        "rng": "3c0b84b31315f695998f8eb3c6d20b57acc9b4e8b0b28369af4f2cb04b6682c1",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 150,
+      "hashes": {
+        "sim.a": "265828cb1478b1cc46e823a4a40da4f34c89a0cc2ab02546f2947e5daf3c1db1",
+        "eco": "9615e21ec224b14b5fe3312ffd04b1a54d6c2549499eea88d5ba11005a5d77b5",
+        "matter": "a80a1d8b9046dfbb64272ee5ae87d736f859a63eccf230a50d570d414ca9c962",
+        "rng": "3fe9240f307ed95fc01c07b291ec8d878981522132b9e2c696021503cc8ad174",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 200,
+      "hashes": {
+        "sim.a": "ed0b01b56da268380945aec4552d7f02ebed925bb3aa4b10c2eb2225c296d70a",
+        "eco": "98e94a4603494a2975f8f03f88a57190957f5d52d8706c18e25ea44e6bfdab83",
+        "matter": "b7e233ce1a7f7cdea48a1791335962cd2714386673e8d5c348fd11cac06c261b",
+        "rng": "9cf62dda79fcf02c6f63844e33ca9d89e8d47b84c62de9a0a1879e05805901ae",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 250,
+      "hashes": {
+        "sim.a": "c0ade6f0e166394261cd89841716cf8fe878a3fe69477d860f488f44657253f0",
+        "eco": "346be9d27522d0623b2e51eb2f51b54dad341ffa8703586d6400335ef1c670bb",
+        "matter": "e9590ab16153d134a60e137eba2f7bd474113d3d5188a0202d9620e45003c0e0",
+        "rng": "7b6fd879db53e69540aec55131628aae363e02887ba8d242c5d5eaaef9bd1ac7",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 300,
+      "hashes": {
+        "sim.a": "b4e26d351747048c8034f1d0366a06b4cad25783e4183310b94a4eafaa80bd77",
+        "eco": "9e60e388f1a954ca6b00044fb38477955be202229401ae5efc7f922adf0c5307",
+        "matter": "b6832718739bb085ca0f5b3644364b6b8cd063bb4dafb4f705c5729c1eabbdf3",
+        "rng": "fae1e11cf811fcdec95da28f01926b4a57a0bb4395b57d47c744f839f5c1a3c8",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  ],
+  "final": {
+    "counters": {
+      "tick": 300,
+      "alive": 166,
+      "births": 89,
+      "deaths": 23,
+      "violent_deaths": 0,
+      "trades_total": 278,
+      "max_generation": 3,
+      "mean_generation": 0.5903614457831325,
+      "mean_energy": 122.9837646484375,
+      "ledger": {
+        "mass_drift": -4.901665044936914e-16,
+        "max_elem_rel_err": 2.949639975553213e-11,
+        "energy_balance_err": 0.00775909423828125
+      },
+      "chronicle": 209,
+      "milestones": 206,
+      "events": 5000
+    },
+    "hashes": {
+      "sim.a": "b4e26d351747048c8034f1d0366a06b4cad25783e4183310b94a4eafaa80bd77",
+      "eco": "9e60e388f1a954ca6b00044fb38477955be202229401ae5efc7f922adf0c5307",
+      "matter": "b6832718739bb085ca0f5b3644364b6b8cd063bb4dafb4f705c5729c1eabbdf3",
+      "rng": "fae1e11cf811fcdec95da28f01926b4a57a0bb4395b57d47c744f839f5c1a3c8",
+      "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

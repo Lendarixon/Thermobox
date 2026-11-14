@@ -1,0 +1,78 @@
+{
+  "seed": 1,
+  "size": "small",
+  "flags": "matter_effects,modifiers,diurnal",
+  "ticks": 100,
+  "seconds": 10.025226699999621,
+  "ticks_per_s": 9.974836778504349,
+  "checkpoints": [
+    {
+      "tick": 25,
+      "hashes": {
+        "sim.a": "fcc446b2aad47fc280172bf3d14b42752126fd787f5af79f2310f6629a856ea5",
+        "eco": "cec4ba06a36d25329718311fe82bb0c53ea888968c803b4623f66c5f80461c5e",
+        "matter": "eb621d8edc7f47e2e03760248e51154593300df1d455217711d106c3de347885",
+        "rng": "20a9a59667355ceb9f0b6cce89ddc2fdcbec1ec6fddfd6d07d0515e42f5a33a0",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 50,
+      "hashes": {
+        "sim.a": "cacade44ff318cd5eac321ce2d335a8263866fbdee3edf8121ef54d2876f946e",
+        "eco": "7013116565a8293cbb41d1cad94a5098c3dedbaac390b1bac7e26f16ec290cb1",
+        "matter": "3a717baf2fda852b3754989422e727197d92e1eb5e98e691190cf94837ad3cee",
+        "rng": "f4261e29b476a24b61011f3a8d8adb8fd436cd7c4937881cfb4c6353dae263f4",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 75,
+      "hashes": {
+        "sim.a": "214291d2a0e594de3a165538d1cd7dcb998f65184bbc5c72098f7958a4ba00cb",
+        "eco": "8e5af9e8db8336a55761e92fd381239d994b421a394b2dc5ddeaa6939da06a0d",
+        "matter": "aa96321fea42ecd8a97f989b197680cd03b50d6966b14db6493ef61db6e0da40",
+        "rng": "c4f8753302c5ee20110ff84f1116a8483d7d6a575775faab05db18efae166bdd",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "tick": 100,
+      "hashes": {
+        "sim.a": "f38e9095757d93ba9f6717a5c6ce5a2c801233cea2081b7162a2ce124b8b5e4b",
+        "eco": "87bb6bcf348e42f3c0884ff977c677fe4cf679707c5e499ce7323a19208b4ded",
+        "matter": "611df622b9d63c48fd1d899b7d20f2ddd01f81ffe54df8c97b0dc1dfc85082a0",
+        "rng": "d5461b415812dfa33e002582e6850f27043cad5858e76cf71597e4810055e5f5",
+        "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  ],
+  "final": {
+    "counters": {
+      "tick": 100,
+      "alive": 96,
+      "births": 9,
+      "deaths": 13,
+      "violent_deaths": 0,
+      "trades_total": 24,
+      "max_generation": 2,
+      "mean_generation": 0.10416666666666667,
+      "mean_energy": 142.7630615234375,
+      "ledger": {
+        "mass_drift": -2.450832522468457e-16,
+        "max_elem_rel_err": 1.0372808204070462e-11,
+        "energy_balance_err": 0.00556182861328125
+      },
+      "chronicle": 48,
+      "milestones": 46,
+      "events": 1328
+    },
+    "hashes": {
+      "sim.a": "f38e9095757d93ba9f6717a5c6ce5a2c801233cea2081b7162a2ce124b8b5e4b",
+      "eco": "87bb6bcf348e42f3c0884ff977c677fe4cf679707c5e499ce7323a19208b4ded",
+      "matter": "611df622b9d63c48fd1d899b7d20f2ddd01f81ffe54df8c97b0dc1dfc85082a0",
+      "rng": "d5461b415812dfa33e002582e6850f27043cad5858e76cf71597e4810055e5f5",
+      "terrain": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

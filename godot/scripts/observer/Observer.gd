@@ -32,6 +32,7 @@ var _selected_agent_id: int = -1
 var _follow_agent_id: int = -1
 var _last_ov: Dictionary = {}
 var _events_cursor: int = 0
+var _pause_menu: PauseMenu = null
 
 # CLI screenshot automation
 var _screenshot_path: String = ""
@@ -45,6 +46,7 @@ var _shot_timeout: float = 0.0
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	theme = ThemeHelper.build_app_theme()
+	add_to_group("observer")
 	_parse_cmdline_args()
 
 	bridge.port = 18800 + (Time.get_ticks_msec() % 300)
@@ -66,12 +68,46 @@ func _ready() -> void:
 
 	var vp_container: SubViewportContainer = $ViewportContainer
 	vp_container.gui_input.connect(_on_viewport_gui_input)
+	_subviewport.add_to_group("render_viewport")
+	var gc := _gc()
+	if gc != null:
+		gc.apply_render_scale()
 
 	if not _screenshot_path.is_empty():
 		_shot_state = "waiting_world"
 		_camera.edge_pan_enabled = false
 
+	if gc != null and gc.pending_world:
+		if not gc.load_path.is_empty():
+			bridge.auto_launch_server = true
+		else:
+			bridge.world_seed = gc.seed
+			bridge.world_size = gc.world_size
+		gc.pending_world = false
 	bridge.start_bridge()
+
+
+func _open_pause() -> void:
+	if _pause_menu != null:
+		return
+	_speed_idx = 0  # pause = stop stepping the simulation
+	_pause_menu = load("res://scenes/PauseMenu.tscn").instantiate() as PauseMenu
+	_pause_menu.bridge = bridge
+	_pause_menu.resumed.connect(_on_pause_resumed)
+	add_child(_pause_menu)
+
+
+func _on_pause_resumed() -> void:
+	_pause_menu = null
+	_speed_idx = 1
+
+
+func reload_world_from_bridge() -> void:
+	# After the `load` RPC the server has replaced its session: re-read the
+	# world exactly as on first connect.
+	_world_ready = false
+	_events_cursor = 0
+	_on_bridge_connected()
 
 
 func _exit_tree() -> void:
@@ -406,7 +442,7 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 		sun_dir = Vector3(0.0, 1.0, 0.0)
 	sun_dir = sun_dir.normalized()
 
-	var t_day: float = clampf((sun_dir.y + 0.06) / 0.28, 0.0, 1.0)
+	var t_day: float = clampf((sun_dir.y + 0.08) / 0.30, 0.0, 1.0)
 	var day_f: float = t_day * t_day * (3.0 - 2.0 * t_day)
 
 	# Sun color from bridge if provided (W12), else neutral white
@@ -420,7 +456,7 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 		var up_v: Vector3 = Vector3.FORWARD if absf(light_dir.y) > 0.98 else Vector3.UP
 		_sun.basis = Basis.looking_at(light_dir, up_v)
 		_sun.light_color = sun_col
-		_sun.light_energy = lerpf(0.0, 1.95, day_f)
+		_sun.light_energy = lerpf(0.0, 1.15, day_f)
 		_sun.visible = (sun_dir.y > -0.04)
 
 	# Sky color from bridge if provided (W12), else neutral day/night modulation
@@ -429,15 +465,16 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 		var skr: Array = st["sky_rgb"] as Array
 		day_horizon = Color(float(skr[0]), float(skr[1]), float(skr[2]), 1.0)
 	var day_top: Color = day_horizon.darkened(0.62)
-	var night_horizon := Color(0.025, 0.04, 0.085, 1.0)
-	var night_top := Color(0.008, 0.012, 0.03, 1.0)
+	var night_horizon := Color(0.035, 0.055, 0.10, 1.0)
+	var night_top := Color(0.012, 0.018, 0.04, 1.0)
 
 	var cur_horizon: Color = night_horizon.lerp(day_horizon, day_f)
 	var cur_top: Color = night_top.lerp(day_top, day_f)
 
 	if _world_env != null and _world_env.environment != null:
 		var env: Environment = _world_env.environment
-		env.ambient_light_energy = lerpf(0.05, 0.28, day_f)
+		env.ambient_light_energy = lerpf(0.11, 0.18, day_f)
+		env.tonemap_exposure = lerpf(1.25, 0.92, day_f)
 		env.fog_light_color = cur_horizon
 		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
 			var psm := env.sky.sky_material as ProceduralSkyMaterial
@@ -445,6 +482,9 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 			psm.sky_horizon_color = cur_horizon
 			psm.ground_horizon_color = cur_horizon.darkened(0.18)
 			psm.ground_bottom_color = cur_top.darkened(0.35)
+			psm.sun_angle_max = 1.2
+			psm.sun_curve = 0.04
+			psm.energy_multiplier = lerpf(0.18, 0.78, day_f)
 	_terrain.set_horizon_color(cur_horizon)
 
 
@@ -479,12 +519,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
 			if ke.keycode == KEY_ESCAPE:
-				if _camera.is_following():
+				if _pause_menu != null:
+					_pause_menu.queue_free()
+					_pause_menu = null
+					_speed_idx = 1
+				elif _camera.is_following():
 					_camera.stop_follow()
-				else:
+				elif _hud.is_modal_open():
 					_hud.hide_agent_card()
 					_selected_agent_id = -1
 					_agents.set_selected_agent(-1)
+				else:
+					_open_pause()
 			elif ke.keycode == KEY_F:
 				var target_id: int = _selected_agent_id if _selected_agent_id >= 0 else _agents.get_first_agent_id()
 				if target_id >= 0:
@@ -527,3 +573,10 @@ func _select_agent(agent_id: int) -> void:
 			if bool(resp.get("ok", false)):
 				_hud.show_agent_details(resp.get("data", {}) as Dictionary)
 		)
+
+
+## Autoload lookup at run time: headless `--script` runs have no autoloads,
+## so the GameConfig identifier must not be referenced at compile time.
+func _gc() -> Node:
+	var ml := Engine.get_main_loop() as SceneTree
+	return ml.root.get_node_or_null("GameConfig") if ml != null else null

@@ -1,0 +1,43 @@
+W16 profile: WorldSession.create(seed=1, size=small, with_player=False,
+  flags=matter_effects,modifiers,diurnal), 100 ticks after a 2-tick JIT warmup.
+wall=7.89s  rate=12.68 tick/s  build=0.57s
+python=3.12.10
+
+         10590939 function calls (10562494 primitive calls) in 7.867 seconds
+
+   Ordered by: cumulative time
+   List reduced from 923 to 30 due to restriction <30>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.002    0.002    7.886    7.886 godot_bridge.py:1307(step)
+      100    0.063    0.001    7.837    0.078 sim.py:2765(step)
+      100    0.331    0.003    3.464    0.035 world_matter.py:342(after_step)
+      100    0.002    0.000    2.449    0.024 ecology.py:877(step)
+      100    0.078    0.001    2.447    0.024 ecology.py:916(_step_formation)
+    30523    1.064    0.000    2.075    0.000 world_matter.py:119(get_believed_properties)
+      100    0.001    0.000    1.417    0.014 ecology.py:715(_react_waste)
+      100    0.185    0.002    1.416    0.014 ecology.py:771(_react_waste_formation)
+     6097    0.263    0.000    1.033    0.000 chem.py:877(candidate_reactions)
+    77098    0.177    0.000    0.921    0.000 chem.py:370(properties)
+     5220    0.040    0.000    0.760    0.000 chem.py:252(intern)
+    21947    0.075    0.000    0.753    0.000 matter_effects.py:143(effect)
+   330291    0.147    0.000    0.657    0.000 fromnumeric.py:2474(any)
+   333111    0.259    0.000    0.519    0.000 fromnumeric.py:86(_wrapreduction_any_all)
+      160    0.005    0.000    0.496    0.003 chem.py:356(_forward)
+      170    0.000    0.000    0.489    0.003 chem.py:326(exergy_value)
+      170    0.001    0.000    0.489    0.003 chem.py:860(operational_yield)
+      170    0.008    0.000    0.487    0.003 chem.py:687(contact_routes)
+     6977    0.005    0.000    0.470    0.000 ecology.py:508(weathering_retention)
+      155    0.000    0.000    0.462    0.003 ecology.py:533(_weathering_retention_uncached)
+      100    0.221    0.002    0.458    0.005 sim.py:2451(_body_assimilate)
+    21947    0.268    0.000    0.421    0.000 matter_effects.py:96(_compute_score)
+      158    0.010    0.000    0.382    0.002 chem.py:619(exchange_reactions)
+   441152    0.366    0.000    0.366    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+   126791    0.074    0.000    0.323    0.000 fromnumeric.py:48(_wrapfunc)
+    52330    0.042    0.000    0.277    0.000 fromnumeric.py:2245(clip)
+     2534    0.051    0.000    0.253    0.000 chem.py:153(_validate)
+   373097    0.076    0.000    0.219    0.000 {built-in method builtins.isinstance}
+      100    0.010    0.000    0.212    0.002 world_mod.py:133(after_step)
+     1608    0.024    0.000    0.200    0.000 canon_fast.py:8(canonical_key)
+
+

@@ -5,8 +5,10 @@ extends Node3D
 ## terrain-following walk, <300m MechanismRenderer 3D bodies, and >=300m
 ## MultiMesh element-colored badges.
 
-const BODY_LOD_DIST_M: float = 300.0
+const BODY_LOD_DIST_M: float = 220.0
+const BADGE_MIN_DIST_M: float = 65.0
 const MAX_3D_BODIES: int = 64
+const NEUTRAL_BODY_COLOR := Color(0.62, 0.62, 0.64, 1.0)
 
 var _field: TerrainField = null
 var _relief: ObserverRelief = null
@@ -119,12 +121,19 @@ func clear_agents() -> void:
 		_badge_mm.instance_count = 0
 
 
-func _element_color(sym: String) -> Color:
-	var idx: int = _element_symbols.find(sym)
-	if idx < 0:
-		idx = absi(sym.hash())
-	var hue: float = fmod(float(idx) * 0.61803398875, 1.0)
-	return Color.from_hsv(hue, 0.78, 0.95, 1.0)
+func _body_color_from_data(ad: Dictionary) -> Color:
+	var shape_v: Variant = ad.get("shape", ad.get("body_shape", null))
+	if shape_v is Dictionary:
+		var sdict: Dictionary = shape_v as Dictionary
+		if sdict.has("color_rgb") and sdict["color_rgb"] is Array:
+			var ca: Array = sdict["color_rgb"] as Array
+			if ca.size() >= 3:
+				return Color(float(ca[0]), float(ca[1]), float(ca[2]), 1.0)
+	if ad.has("color_rgb") and ad["color_rgb"] is Array:
+		var ca2: Array = ad["color_rgb"] as Array
+		if ca2.size() >= 3:
+			return Color(float(ca2[0]), float(ca2[1]), float(ca2[2]), 1.0)
+	return NEUTRAL_BODY_COLOR
 
 
 func _agent_target_xz(ad: Dictionary) -> Vector2:
@@ -168,8 +177,7 @@ func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false)
 		seen[aid] = true
 
 		var target_xz: Vector2 = _agent_target_xz(ad)
-		var lim: String = String(ad.get("limiting", ""))
-		var col: Color = _element_color(lim)
+		var col: Color = _body_color_from_data(ad)
 
 		if _agents.has(aid):
 			var rec: Dictionary = _agents[aid]
@@ -178,23 +186,30 @@ func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false)
 			rec["target_xz"] = target_xz
 			if snap:
 				rec["cur_xz"] = target_xz
+				rec["last_xz"] = target_xz
 				rec["cur_pos"] = Vector3(target_xz.x, _sample_ground_y(target_xz), target_xz.y)
 			var delta_xz: Vector2 = target_xz - prev_xz
-			if delta_xz.length_squared() > 1.0:
-				rec["yaw"] = atan2(delta_xz.x, delta_xz.y)
+			if delta_xz.length_squared() > 0.04:
+				var new_yaw: float = atan2(delta_xz.x, delta_xz.y)
+				rec["yaw"] = new_yaw
+				if snap:
+					rec["cur_yaw"] = new_yaw
 			rec["data"] = ad
 			rec["idx"] = int(ad.get("idx", rec.get("idx", 0)))
 			rec["color"] = col
 		else:
 			var y: float = _sample_ground_y(target_xz)
+			var init_yaw: float = float(absi(aid * 97) % 628) * 0.01
 			_agents[aid] = {
 				"id": aid,
 				"idx": int(ad.get("idx", 0)),
 				"prev_xz": target_xz,
 				"target_xz": target_xz,
 				"cur_xz": target_xz,
+				"last_xz": target_xz,
 				"cur_pos": Vector3(target_xz.x, y, target_xz.y),
-				"yaw": float(absi(aid * 97) % 628) * 0.01,
+				"yaw": init_yaw,
+				"cur_yaw": init_yaw,
 				"data": ad,
 				"body_node": null,
 				"color": col,
@@ -229,10 +244,16 @@ func update_visuals(delta: float, cam_pos: Vector3) -> void:
 		var prev_xz: Vector2 = rec["prev_xz"]
 		var target_xz: Vector2 = rec["target_xz"]
 		var cur_xz: Vector2 = prev_xz.lerp(target_xz, _interp_t)
+		var last_xz: Vector2 = rec.get("last_xz", cur_xz) as Vector2
+		var step_dist: float = cur_xz.distance_to(last_xz)
+		rec["last_xz"] = cur_xz
 		var y: float = _sample_ground_y(cur_xz)
 		var pos := Vector3(cur_xz.x, y, cur_xz.y)
 		rec["cur_xz"] = cur_xz
 		rec["cur_pos"] = pos
+
+		var cur_yaw: float = lerp_angle(float(rec.get("cur_yaw", rec["yaw"])), float(rec["yaw"]), clampf(delta * 10.0, 0.0, 1.0))
+		rec["cur_yaw"] = cur_yaw
 
 		var dist: float = cam_pos.distance_to(pos)
 		var bn: Node3D = rec.get("body_node", null) as Node3D
@@ -244,21 +265,24 @@ func update_visuals(delta: float, cam_pos: Vector3) -> void:
 				rec["body_node"] = bn
 			bn.visible = true
 			bn.position = pos
-			bn.rotation.y = float(rec["yaw"])
-			_animate_agent_body(rec, bn, delta)
-			_update_agent_overlays(rec, bn, int(aid_v))
+			bn.rotation.y = cur_yaw
+			_animate_agent_body(rec, bn, delta, step_dist)
+			_update_agent_overlays(rec, bn, int(aid_v), dist)
 			active_3d += 1
 		else:
 			if bn != null and is_instance_valid(bn):
 				bn.visible = false
-			badge_items.append({"pos": pos, "dist": dist, "color": rec["color"]})
+
+		if dist >= BADGE_MIN_DIST_M:
+			badge_items.append({"pos": pos, "dist": dist, "color": rec["color"], "above_body": dist < BODY_LOD_DIST_M})
 
 	_badge_mm.instance_count = badge_items.size()
 	for i: int in range(badge_items.size()):
 		var bi: Dictionary = badge_items[i]
 		var d: float = float(bi["dist"])
-		var s: float = clampf(d * 0.011, 2.0, 140.0)
-		var p: Vector3 = (bi["pos"] as Vector3) + Vector3(0.0, s * 0.8, 0.0)
+		var s: float = clampf(d * 0.013, 0.85, 450.0)
+		var y_off: float = (s * 1.1 + 2.0) if bool(bi.get("above_body", false)) else (s * 0.85)
+		var p: Vector3 = (bi["pos"] as Vector3) + Vector3(0.0, y_off, 0.0)
 		var xform := Transform3D(Basis.from_scale(Vector3(s, s, s)), p)
 		_badge_mm.set_instance_transform(i, xform)
 		_badge_mm.set_instance_color(i, bi["color"] as Color)
@@ -309,27 +333,49 @@ func _create_agent_body_node(rec: Dictionary) -> Node3D:
 	ring_inst.visible = false
 	bn.add_child(ring_inst)
 
-	# Overhead action/id label (shown on hover or selection)
+	# Overhead action/id label with dark readable backdrop
 	var head_top_y: float = float(bn.get_meta("head_top_y", 1.7))
+	var label_y: float = head_top_y + 0.55
+
+	var bg_mesh := QuadMesh.new()
+	bg_mesh.size = Vector2(2.4, 0.54)
+	var bg_mat := StandardMaterial3D.new()
+	bg_mat.albedo_color = Color(0.05, 0.07, 0.11, 0.78)
+	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	bg_mat.no_depth_test = true
+	bg_mat.render_priority = 2
+	var bg_inst := MeshInstance3D.new()
+	bg_inst.name = "OverheadBackdrop"
+	bg_inst.mesh = bg_mesh
+	bg_inst.material_override = bg_mat
+	bg_inst.position = Vector3(0.0, label_y, 0.0)
+	bg_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bg_inst.visible = false
+	bn.add_child(bg_inst)
+
 	var lbl := Label3D.new()
 	lbl.name = "OverheadLabel"
-	lbl.position = Vector3(0.0, head_top_y + 0.35, 0.0)
+	lbl.position = Vector3(0.0, label_y, 0.0)
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lbl.no_depth_test = true
-	lbl.font_size = 36
-	lbl.pixel_size = 0.008
-	lbl.outline_size = 6
-	lbl.modulate = Color(0.95, 0.98, 1.0, 1.0)
+	lbl.render_priority = 3
+	lbl.font_size = 48
+	lbl.pixel_size = 0.011
+	lbl.outline_size = 10
+	lbl.outline_modulate = Color(0.03, 0.04, 0.07, 0.95)
+	lbl.modulate = Color(0.96, 0.98, 1.0, 1.0)
 	lbl.visible = false
 	bn.add_child(lbl)
 
 	return bn
 
 
-func _animate_agent_body(rec: Dictionary, bn: Node3D, delta: float) -> void:
+func _animate_agent_body(rec: Dictionary, bn: Node3D, delta: float, step_dist: float = 0.0) -> void:
 	var prev_xz: Vector2 = rec["prev_xz"]
 	var target_xz: Vector2 = rec["target_xz"]
-	var moving: bool = prev_xz.distance_squared_to(target_xz) > 0.25 and _interp_t < 0.98
+	var moving: bool = step_dist > 0.002 or (prev_xz.distance_squared_to(target_xz) > 0.25 and _interp_t < 0.98)
 	var pivots_v: Variant = bn.get_meta("limb_pivots", [])
 	var body_pivot: Node3D = bn.get_meta("body_pivot", null) as Node3D
 	if not (pivots_v is Array):
@@ -338,9 +384,12 @@ func _animate_agent_body(rec: Dictionary, bn: Node3D, delta: float) -> void:
 	var n_sup: int = int(bn.get_meta("n_supports", 2))
 
 	if moving:
-		var phase: float = float(rec.get("walk_phase", 0.0)) + delta * 11.0
+		var limb_l: float = maxf(0.25, float(bn.get_meta("limb_length_m", 0.65)))
+		var stride_m: float = maxf(0.35, limb_l * 1.5)
+		var d_phase: float = (step_dist / stride_m) * TAU if step_dist > 0.002 else (delta * 8.0)
+		var phase: float = float(rec.get("walk_phase", 0.0)) + d_phase
 		rec["walk_phase"] = phase
-		var amp: float = 0.52
+		var amp: float = 0.56
 		if n_sup == 2 and pivots.size() >= 4:
 			# 0,1 = legs; 2,3 = arms (counter-swing)
 			(pivots[0] as Node3D).rotation.x = sin(phase) * amp
@@ -363,20 +412,27 @@ func _animate_agent_body(rec: Dictionary, bn: Node3D, delta: float) -> void:
 			body_pivot.position.y = lerpf(body_pivot.position.y, 0.0, decay)
 
 
-func _update_agent_overlays(rec: Dictionary, bn: Node3D, aid: int) -> void:
+func _update_agent_overlays(rec: Dictionary, bn: Node3D, aid: int, dist: float = 100.0) -> void:
 	var is_sel: bool = (aid == _selected_id)
 	var is_hov: bool = (aid == _hovered_id)
 	var ring: Node3D = bn.get_node_or_null("SelectRing") as Node3D
 	if ring != null:
 		ring.visible = is_sel
+	var show_lbl: bool = is_sel or is_hov or dist < 35.0
 	var lbl: Label3D = bn.get_node_or_null("OverheadLabel") as Label3D
+	var bg: MeshInstance3D = bn.get_node_or_null("OverheadBackdrop") as MeshInstance3D
 	if lbl != null:
-		lbl.visible = is_sel or is_hov
-		if lbl.visible:
+		lbl.visible = show_lbl
+		if show_lbl:
 			var ad: Dictionary = rec.get("data", {}) as Dictionary
 			var act: String = String(ad.get("act", "idle"))
-			var mass_kg: float = float(ad.get("mass_kg", 0.0))
-			lbl.text = "#%d • %s • %.1f kg" % [aid, act, mass_kg]
+			lbl.text = "#%d · %s" % [aid, act]
+			if bg != null and bg.mesh is QuadMesh:
+				var qm := bg.mesh as QuadMesh
+				qm.size = Vector2(maxf(1.4, float(lbl.text.length()) * 0.25 + 0.4), 0.58)
+				bg.visible = true
+		elif bg != null:
+			bg.visible = false
 
 
 func pick_agent_at_screen_pos(cam: Camera3D, screen_pos: Vector2, max_px: float = 28.0) -> int:

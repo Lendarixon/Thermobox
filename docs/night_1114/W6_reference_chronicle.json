@@ -1,0 +1,1719 @@
+{
+  "schema": "thermobox.chronicle.v1",
+  "world_seed": 1,
+  "final": {
+    "schema": "thermobox.status.v1",
+    "tick": 1500,
+    "hour": 12,
+    "day": 62,
+    "season_phase": 0.1298869977131117,
+    "sun_dir": [
+      -0.0,
+      0.9651276863233266,
+      0.261779581121566
+    ],
+    "star": {
+      "T_eff_K": 6072.74634274084
+    },
+    "sun_rgb": [
+      1.0,
+      0.959,
+      0.9517
+    ],
+    "sky_rgb": [
+      0.6109,
+      0.7632,
+      1.0
+    ],
+    "T_range": [
+      238.6768806882606,
+      322.61072372538337
+    ],
+    "planet": {
+      "params": {
+        "gravity_m_s2": 5.902151524778836
+      },
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ]
+    },
+    "alive": 800,
+    "births": 1227,
+    "deaths": 528,
+    "violent_deaths": 0,
+    "trades_total": 87782,
+    "max_generation": 6,
+    "mean_generation": 2.345,
+    "mean_energy": 146.79324340820312,
+    "ledger": {
+      "mass_drift": -2.3282908963450343e-15,
+      "max_elem_rel_err": 1.1406525926084516e-10,
+      "energy_balance_err": 0.0673828125
+    },
+    "recent_milestones": [
+      {
+        "tick": 139,
+        "type": "body_trade",
+        "agent": 153,
+        "detail": {
+          "tick": 139,
+          "ids": [
+            153,
+            122
+          ],
+          "cids": [
+            0,
+            8
+          ],
+          "quantities": [
+            0.053733304142951965,
+            0.01943007856607437
+          ],
+          "surplus": [
+            2.1817471040344856,
+            0.0
+          ],
+          "kin_r": 0.75,
+          "is_kin_gift": false,
+          "limiting": [
+            1,
+            1
+          ],
+          "prices": [
+            [
+              809511.781982175,
+              1.249449144682505,
+              2655.7035262114723,
+              0.0,
+              27510.288889629806,
+              0.0,
+              0.0,
+              140379.53969055574,
+              441.3915001960506,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              204528.80844951753,
+              0.34971758820618165,
+              672.5019718719163,
+              0.0,
+              13486.642788348465,
+              0.0,
+              0.0,
+              35471.11609743262,
+              335.0340295724682,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "incoming_deficit_atoms": [
+            0.006649936001082324,
+            3.6034942584506e-06
+          ]
+        }
+      },
+      {
+        "tick": 139,
+        "type": "birth",
+        "agent": 299,
+        "detail": {
+          "parent": 9,
+          "body_gene": 151
+        }
+      },
+      {
+        "tick": 139,
+        "type": "birth",
+        "agent": 300,
+        "detail": {
+          "parent": 45,
+          "body_gene": 70
+        }
+      },
+      {
+        "tick": 139,
+        "type": "birth",
+        "agent": 301,
+        "detail": {
+          "parent": 49,
+          "body_gene": 200
+        }
+      },
+      {
+        "tick": 139,
+        "type": "birth",
+        "agent": 302,
+        "detail": {
+          "parent": 53,
+          "body_gene": 84
+        }
+      },
+      {
+        "tick": 139,
+        "type": "birth",
+        "agent": 303,
+        "detail": {
+          "parent": 121,
+          "body_gene": 254
+        }
+      },
+      {
+        "tick": 139,
+        "type": "death",
+        "agent": 122,
+        "detail": {
+          "cause": "starve"
+        },
+        "cause": "starve"
+      },
+      {
+        "tick": 139,
+        "type": "death",
+        "agent": 267,
+        "detail": {
+          "cause": "starve"
+        },
+        "cause": "starve"
+      },
+      {
+        "tick": 140,
+        "type": "body_trade",
+        "agent": 252,
+        "detail": {
+          "tick": 140,
+          "ids": [
+            252,
+            150
+          ],
+          "cids": [
+            29,
+            8
+          ],
+          "quantities": [
+            2.6270222663879395,
+            3.3597989082336426
+          ],
+          "surplus": [
+            7.212983802014699,
+            -1.0024508518272714
+          ],
+          "kin_r": 0.25,
+          "is_kin_gift": false,
+          "limiting": [
+            1,
+            1
+          ],
+          "prices": [
+            [
+              944.4123245029054,
+              0.7626087831726573,
+              5.129651496004029,
+              0.0,
+              34.29872273110401,
+              0.0,
+              0.0,
+              168.10923606626548,
+              4.258488432652029,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              436127.7587519197,
+              2.577654800257941,
+              1431.7091203658892,
+              0.0,
+              14822.297590778577,
+              0.0,
+              0.0,
+              75632.0492889442,
+              711.3264644143234,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "incoming_deficit_atoms": [
+            2.029763541409284,
+            0.0
+          ]
+        }
+      },
+      {
+        "tick": 140,
+        "type": "birth",
+        "agent": 304,
+        "detail": {
+          "parent": 76,
+          "body_gene": 238
+        }
+      },
+      {
+        "tick": 140,
+        "type": "birth",
+        "agent": 305,
+        "detail": {
+          "parent": 144,
+          "body_gene": 133
+        }
+      },
+      {
+        "tick": 140,
+        "type": "birth",
+        "agent": 306,
+        "detail": {
+          "parent": 152,
+          "body_gene": 105
+        }
+      }
+    ],
+    "death_causes_window": {},
+    "mean_body_ratios": {
+      "S": 1.9949,
+      "H": 1.9216,
+      "C": 1.763,
+      "N": 1.9519,
+      "P": 1.9521,
+      "O": 1.958
+    },
+    "min_ratio_median": 1.8645
+  },
+  "snapshots": [
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 100,
+      "hour": 4,
+      "day": 4,
+      "season_phase": 0.008659133180874115,
+      "sun_dir": [
+        0.8658600342445135,
+        -0.4999045238516087,
+        0.019541446486539472
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.5663,
+        0.4256,
+        0.1107
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 161,
+      "births": 60,
+      "deaths": 0,
+      "violent_deaths": 0,
+      "trades_total": 94,
+      "max_generation": 2,
+      "mean_generation": 0.4472049689440994,
+      "mean_energy": 120.31822967529297,
+      "ledger": {
+        "mass_drift": 1.2254162612342285e-16,
+        "max_elem_rel_err": 5.717259186141529e-13,
+        "energy_balance_err": 0.00595855712890625
+      },
+      "recent_milestones": [
+        {
+          "tick": 100,
+          "type": "body_trade",
+          "agent": 136,
+          "detail": {
+            "tick": 100,
+            "ids": [
+              136,
+              58
+            ],
+            "cids": [
+              0,
+              7
+            ],
+            "quantities": [
+              0.030566856265068054,
+              0.18586458265781403
+            ],
+            "surplus": [
+              1.1936451079191173,
+              0.0
+            ],
+            "kin_r": 0.5,
+            "is_kin_gift": false,
+            "limiting": [
+              1,
+              1
+            ],
+            "prices": [
+              [
+                480889.6570461233,
+                0.5020620233382757,
+                1578.443607377798,
+                0.0,
+                16343.355109960878,
+                0.0,
+                0.0,
+                96.25938440039879,
+                3.5852830691846074,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                519722.93090357695,
+                0.582943803692812,
+                1705.7434033117054,
+                0.0,
+                17662.951584782284,
+                0.0,
+                0.0,
+                90128.0568033651,
+                3.8481396059304958,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "incoming_deficit_atoms": [
+              0.019049066368510448,
+              3.6034942584506e-06
+            ]
+          }
+        },
+        {
+          "tick": 100,
+          "type": "birth",
+          "agent": 160,
+          "detail": {
+            "parent": 84,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 100,
+          "type": "birth",
+          "agent": 161,
+          "detail": {
+            "parent": 108,
+            "body_gene": 197
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.6414,
+        "H": 1.2455,
+        "C": 1.6764,
+        "N": 1.649,
+        "P": 1.579,
+        "O": 1.6953
+      },
+      "min_ratio_median": 0.994
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 200,
+      "hour": 8,
+      "day": 8,
+      "season_phase": 0.01731826636174823,
+      "sun_dir": [
+        0.865365693440413,
+        0.49961911605528947,
+        0.03902506231288142
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6519,
+        0.8014,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 571,
+      "births": 580,
+      "deaths": 110,
+      "violent_deaths": 0,
+      "trades_total": 1430,
+      "max_generation": 6,
+      "mean_generation": 2.050788091068301,
+      "mean_energy": 83.34452056884766,
+      "ledger": {
+        "mass_drift": -4.901665044936914e-16,
+        "max_elem_rel_err": 2.3478955351837183e-11,
+        "energy_balance_err": 0.00647735595703125
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {
+        "starve": 25
+      },
+      "mean_body_ratios": {
+        "S": 1.8091,
+        "H": 1.3247,
+        "C": 1.608,
+        "N": 1.6053,
+        "P": 1.5964,
+        "O": 1.5453
+      },
+      "min_ratio_median": 0.9956
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 300,
+      "hour": 12,
+      "day": 12,
+      "season_phase": 0.025977399542622345,
+      "sun_dir": [
+        -0.0,
+        0.9982936620051406,
+        0.058393187962006536
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6095,
+        0.7618,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1090,
+      "deaths": 391,
+      "violent_deaths": 0,
+      "trades_total": 5603,
+      "max_generation": 7,
+      "mean_generation": 2.49125,
+      "mean_energy": 109.18396759033203,
+      "ledger": {
+        "mass_drift": -3.6762487837026855e-16,
+        "max_elem_rel_err": 5.655056337725301e-11,
+        "energy_balance_err": 0.0096435546875
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9749,
+        "H": 1.7534,
+        "C": 1.8887,
+        "N": 1.8808,
+        "P": 1.8549,
+        "O": 1.8631
+      },
+      "min_ratio_median": 1.9989
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 400,
+      "hour": 16,
+      "day": 16,
+      "season_phase": 0.03463653272349646,
+      "sun_dir": [
+        -0.8634147426572041,
+        0.49849273409542866,
+        0.07758850569677347
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6521,
+        0.8016,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 798,
+      "births": 1139,
+      "deaths": 442,
+      "violent_deaths": 0,
+      "trades_total": 10861,
+      "max_generation": 6,
+      "mean_generation": 2.424812030075188,
+      "mean_energy": 124.21260070800781,
+      "ledger": {
+        "mass_drift": -4.901665044936914e-16,
+        "max_elem_rel_err": 5.884643301825408e-11,
+        "energy_balance_err": 0.0157318115234375
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9744,
+        "H": 1.8256,
+        "C": 1.9239,
+        "N": 1.9029,
+        "P": 1.905,
+        "O": 1.9182
+      },
+      "min_ratio_median": 1.9914
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 500,
+      "hour": 20,
+      "day": 20,
+      "season_phase": 0.043295665904370575,
+      "sun_dir": [
+        -0.8619790969138817,
+        -0.4976638636390604,
+        0.09655420918516032
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.5663,
+        0.4256,
+        0.1107
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1166,
+      "deaths": 467,
+      "violent_deaths": 0,
+      "trades_total": 17416,
+      "max_generation": 6,
+      "mean_generation": 2.38875,
+      "mean_energy": 132.33103942871094,
+      "ledger": {
+        "mass_drift": -6.127081306171142e-16,
+        "max_elem_rel_err": 6.609070110392839e-11,
+        "energy_balance_err": 0.01741790771484375
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9946,
+        "H": 1.9094,
+        "C": 1.9592,
+        "N": 1.9484,
+        "P": 1.9566,
+        "O": 1.9629
+      },
+      "min_ratio_median": 1.9839
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 600,
+      "hour": 0,
+      "day": 25,
+      "season_phase": 0.05195479908524469,
+      "sun_dir": [
+        1.2164886357983905e-16,
+        -0.9933383540832812,
+        0.11523417161206155
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.5663,
+        0.4256,
+        0.1107
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1171,
+      "deaths": 472,
+      "violent_deaths": 0,
+      "trades_total": 24509,
+      "max_generation": 6,
+      "mean_generation": 2.3825,
+      "mean_energy": 135.89324951171875,
+      "ledger": {
+        "mass_drift": -6.127081306171142e-16,
+        "max_elem_rel_err": 6.938365608934759e-11,
+        "energy_balance_err": 0.0300750732421875
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9922,
+        "H": 1.9186,
+        "C": 1.9525,
+        "N": 1.9534,
+        "P": 1.9666,
+        "O": 1.962
+      },
+      "min_ratio_median": 1.9625
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 700,
+      "hour": 4,
+      "day": 29,
+      "season_phase": 0.0606139322661188,
+      "sun_dir": [
+        0.8582649170605944,
+        -0.4955194809009463,
+        0.13357311178013304
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.5663,
+        0.4256,
+        0.1107
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1194,
+      "deaths": 495,
+      "violent_deaths": 0,
+      "trades_total": 31714,
+      "max_generation": 6,
+      "mean_generation": 2.36,
+      "mean_energy": 140.4201202392578,
+      "ledger": {
+        "mass_drift": -7.352497567405371e-16,
+        "max_elem_rel_err": 7.883506567957004e-11,
+        "energy_balance_err": 0.032989501953125
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9844,
+        "H": 1.9021,
+        "C": 1.9309,
+        "N": 1.9532,
+        "P": 1.9602,
+        "O": 1.9549
+      },
+      "min_ratio_median": 1.9343
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 800,
+      "hour": 8,
+      "day": 33,
+      "season_phase": 0.06927306544699292,
+      "sun_dir": [
+        0.8560268711320996,
+        0.49422734448167066,
+        0.1515167577081285
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6529,
+        0.8023,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 799,
+      "births": 1210,
+      "deaths": 512,
+      "violent_deaths": 0,
+      "trades_total": 39437,
+      "max_generation": 6,
+      "mean_generation": 2.3554443053817273,
+      "mean_energy": 143.84805297851562,
+      "ledger": {
+        "mass_drift": -1.2254162612342285e-15,
+        "max_elem_rel_err": 8.663033316379469e-11,
+        "energy_balance_err": 0.03814697265625
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9865,
+        "H": 1.9405,
+        "C": 1.9244,
+        "N": 1.971,
+        "P": 1.972,
+        "O": 1.9631
+      },
+      "min_ratio_median": 1.9431
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 900,
+      "hour": 12,
+      "day": 37,
+      "season_phase": 0.07793219862786703,
+      "sun_dir": [
+        -0.0,
+        0.9856139920921553,
+        0.16901200724257726
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6101,
+        0.7623,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1214,
+      "deaths": 515,
+      "violent_deaths": 0,
+      "trades_total": 47435,
+      "max_generation": 6,
+      "mean_generation": 2.35125,
+      "mean_energy": 144.60455322265625,
+      "ledger": {
+        "mass_drift": -1.4704995134810742e-15,
+        "max_elem_rel_err": 8.910587145905678e-11,
+        "energy_balance_err": 0.048309326171875
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9947,
+        "H": 1.9514,
+        "C": 1.906,
+        "N": 1.9756,
+        "P": 1.9729,
+        "O": 1.9716
+      },
+      "min_ratio_median": 1.9437
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 1000,
+      "hour": 16,
+      "day": 41,
+      "season_phase": 0.08659133180874115,
+      "sun_dir": [
+        -0.8509118774523361,
+        0.4912742015037565,
+        0.1860070852074916
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6534,
+        0.8028,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1215,
+      "deaths": 516,
+      "violent_deaths": 0,
+      "trades_total": 54383,
+      "max_generation": 6,
+      "mean_generation": 2.35,
+      "mean_energy": 143.54029846191406,
+      "ledger": {
+        "mass_drift": -1.4704995134810742e-15,
+        "max_elem_rel_err": 9.428552197590268e-11,
+        "energy_balance_err": 0.0386505126953125
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9961,
+        "H": 1.9381,
+        "C": 1.8748,
+        "N": 1.9679,
+        "P": 1.9698,
+        "O": 1.9587
+      },
+      "min_ratio_median": 1.8892
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 1100,
+      "hour": 20,
+      "day": 45,
+      "season_phase": 0.09525046498961526,
+      "sun_dir": [
+        -0.8480919660624228,
+        -0.489646124903699,
+        0.20245169662703644
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.5663,
+        0.4256,
+        0.1107
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1215,
+      "deaths": 516,
+      "violent_deaths": 0,
+      "trades_total": 60481,
+      "max_generation": 6,
+      "mean_generation": 2.35,
+      "mean_energy": 144.92758178710938,
+      "ledger": {
+        "mass_drift": -2.0832076440981886e-15,
+        "max_elem_rel_err": 1.0136630672354559e-10,
+        "energy_balance_err": 0.0374908447265625
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9965,
+        "H": 1.9328,
+        "C": 1.8487,
+        "N": 1.9585,
+        "P": 1.9638,
+        "O": 1.9559
+      },
+      "min_ratio_median": 1.8515
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 1200,
+      "hour": 0,
+      "day": 50,
+      "season_phase": 0.10390959817048938,
+      "sun_dir": [
+        1.1951111850389471e-16,
+        -0.9758823408276004,
+        0.21829717556771822
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.5663,
+        0.4256,
+        0.1107
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1225,
+      "deaths": 526,
+      "violent_deaths": 0,
+      "trades_total": 67193,
+      "max_generation": 6,
+      "mean_generation": 2.34875,
+      "mean_energy": 145.8782958984375,
+      "ledger": {
+        "mass_drift": -1.838124391851343e-15,
+        "max_elem_rel_err": 1.0432973332817495e-10,
+        "energy_balance_err": 0.0455780029296875
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.989,
+        "H": 1.9086,
+        "C": 1.8107,
+        "N": 1.9438,
+        "P": 1.9519,
+        "O": 1.946
+      },
+      "min_ratio_median": 1.801
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 1300,
+      "hour": 4,
+      "day": 54,
+      "season_phase": 0.1125687313513635,
+      "sun_dir": [
+        0.842086392912464,
+        -0.4861788056289323,
+        0.23349662915960961
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.5663,
+        0.4256,
+        0.1107
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1227,
+      "deaths": 528,
+      "violent_deaths": 0,
+      "trades_total": 73937,
+      "max_generation": 6,
+      "mean_generation": 2.345,
+      "mean_energy": 146.87770080566406,
+      "ledger": {
+        "mass_drift": -1.9606660179747656e-15,
+        "max_elem_rel_err": 1.0826451178882861e-10,
+        "energy_balance_err": 0.062530517578125
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9963,
+        "H": 1.9194,
+        "C": 1.7985,
+        "N": 1.9533,
+        "P": 1.9586,
+        "O": 1.9563
+      },
+      "min_ratio_median": 1.8388
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 1400,
+      "hour": 8,
+      "day": 58,
+      "season_phase": 0.1212278645322376,
+      "sun_dir": [
+        0.8389696726168863,
+        0.48437936632729134,
+        0.2480050763703972
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6547,
+        0.8039,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1227,
+      "deaths": 528,
+      "violent_deaths": 0,
+      "trades_total": 80947,
+      "max_generation": 6,
+      "mean_generation": 2.345,
+      "mean_energy": 146.78440856933594,
+      "ledger": {
+        "mass_drift": -2.0832076440981886e-15,
+        "max_elem_rel_err": 1.1213268592658058e-10,
+        "energy_balance_err": 0.068511962890625
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9953,
+        "H": 1.9211,
+        "C": 1.778,
+        "N": 1.9518,
+        "P": 1.9564,
+        "O": 1.9604
+      },
+      "min_ratio_median": 1.8355
+    },
+    {
+      "schema": "thermobox.status.v1",
+      "tick": 1500,
+      "hour": 12,
+      "day": 62,
+      "season_phase": 0.1298869977131117,
+      "sun_dir": [
+        -0.0,
+        0.9651276863233266,
+        0.261779581121566
+      ],
+      "star": {
+        "T_eff_K": 6072.74634274084
+      },
+      "sun_rgb": [
+        1.0,
+        0.959,
+        0.9517
+      ],
+      "sky_rgb": [
+        0.6109,
+        0.7632,
+        1.0
+      ],
+      "T_range": [
+        238.6768806882606,
+        322.61072372538337
+      ],
+      "planet": {
+        "params": {
+          "gravity_m_s2": 5.902151524778836
+        },
+        "T_range": [
+          238.6768806882606,
+          322.61072372538337
+        ]
+      },
+      "alive": 800,
+      "births": 1227,
+      "deaths": 528,
+      "violent_deaths": 0,
+      "trades_total": 87782,
+      "max_generation": 6,
+      "mean_generation": 2.345,
+      "mean_energy": 146.79324340820312,
+      "ledger": {
+        "mass_drift": -2.3282908963450343e-15,
+        "max_elem_rel_err": 1.1406525926084516e-10,
+        "energy_balance_err": 0.0673828125
+      },
+      "recent_milestones": [
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 304,
+          "detail": {
+            "parent": 76,
+            "body_gene": 238
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 305,
+          "detail": {
+            "parent": 144,
+            "body_gene": 133
+          }
+        },
+        {
+          "tick": 140,
+          "type": "birth",
+          "agent": 306,
+          "detail": {
+            "parent": 152,
+            "body_gene": 105
+          }
+        }
+      ],
+      "death_causes_window": {},
+      "mean_body_ratios": {
+        "S": 1.9949,
+        "H": 1.9216,
+        "C": 1.763,
+        "N": 1.9519,
+        "P": 1.9521,
+        "O": 1.958
+      },
+      "min_ratio_median": 1.8645
+    }
+  ],
+  "note": "Chronicle of the W6 reference world (seed 1, size small), produced by scripts/observe.py --seed 1 --size small --ticks 1500 --every 100. observe.py does not forward --flags, so this run has no Modifiers/Matter layers: its numbers differ from the reference preset run in W6_sweep.csv (589 alive / 22501 trades at t=1500 with flags matter_effects,modifiers)."
+}
