@@ -110,6 +110,8 @@ func load_save(path: String) -> void:
 ## preset are only a label (see MainMenu._on_reference_world).
 func server_extra_args() -> PackedStringArray:
 	var out := PackedStringArray()
+	out.append("--log")
+	out.append(server_log_path())
 	if not load_path.is_empty():
 		out.append("--load")
 		out.append(load_path)
@@ -117,6 +119,11 @@ func server_extra_args() -> PackedStringArray:
 		out.append("--preset")
 		out.append(preset)
 	return out
+
+
+## Where the spawned Python server appends its stderr (absolute OS path).
+func server_log_path() -> String:
+	return ProjectSettings.globalize_path("user://logs/server.log")
 
 
 func describe_world() -> String:

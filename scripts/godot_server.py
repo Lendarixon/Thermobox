@@ -84,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Named world preset from thermobox/presets.py (overrides --seed/--size/--flags)",
     )
     p.add_argument("--no-player", action="store_true")
+    p.add_argument("--log", type=Path, default=None, help="Append stderr (tracebacks) to this file")
     p.add_argument("--mode", choices=["stdio", "tcp"], default="stdio")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
@@ -92,6 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.log is not None:
+        # Spawned by the client without pipes: send tracebacks/prints to a file the
+        # player can find (the client passes user://logs/server.log).
+        args.log.parent.mkdir(parents=True, exist_ok=True)
+        _log_fh = open(args.log, "a", encoding="utf-8", buffering=1)
+        sys.stderr = _log_fh
+        print(f"--- godot_server start argv={sys.argv[1:]}", file=_log_fh)
     if args.preset:
         from thermobox.presets import preset_args
 
