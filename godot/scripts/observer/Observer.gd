@@ -787,6 +787,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_hud.toggle_chronicle()
 			elif ke.keycode == KEY_M:
 				_hud.toggle_map()
+			elif ke.keycode == KEY_C and _weather != null:
+				# Observer instrument: the cloud sheet is physically opaque (tau ~ 10
+				# at 0.07 kg/m^2), so the observer chooses whether to look through it.
+				_weather.show_clouds = not _weather.show_clouds
 			elif ke.keycode == KEY_F:
 				var target_id: int = _selected_agent_id if _selected_agent_id >= 0 else _agents.get_first_agent_id()
 				if target_id >= 0:

@@ -13,6 +13,7 @@ var planet_mean_t_k: float = NAN
 var solvent_melt_k: float = -1.0
 var solvent_boil_k: float = -1.0
 var planet_t_span_k: float = 0.0
+var sea_level_elev: float = 0.35
 
 var _elev: PackedFloat32Array = PackedFloat32Array()
 var _river: PackedFloat32Array = PackedFloat32Array()
@@ -114,6 +115,76 @@ func set_from_overworld(ov: Dictionary) -> void:
 	_fill_bool_grid(terrain.get("water", []), _water)
 	_fill_bool_grid(terrain.get("coast", []), _coast)
 	_has_data = not terrain.is_empty()
+	sea_level_elev = _compute_sea_level_elev()
+
+
+func _compute_sea_level_elev() -> float:
+	# Derive render sea-level elevation threshold from sim terrain.water and terrain.elevation.
+	# If water and land elevations are separable (max_water <= min_land), use their midpoint.
+	# If they overlap (e.g. inland lakes/depressions), sweep all candidate thresholds in O(n log n)
+	# and pick the one minimizing misclassified cells (water >= t or land < t).
+	if not _has_data or _elev.is_empty() or _water.is_empty():
+		return 0.35
+	var n: int = mini(_elev.size(), _water.size())
+	var water_elevs := PackedFloat32Array()
+	var land_elevs := PackedFloat32Array()
+	var max_water: float = -INF
+	var min_land: float = INF
+	for i: int in range(n):
+		var e: float = _elev[i]
+		if _water[i] != 0:
+			water_elevs.append(e)
+			if e > max_water:
+				max_water = e
+		else:
+			land_elevs.append(e)
+			if e < min_land:
+				min_land = e
+	var w_cnt: int = water_elevs.size()
+	var l_cnt: int = land_elevs.size()
+	if w_cnt == 0 and l_cnt == 0:
+		return 0.35
+	if w_cnt == 0:
+		return min_land - 1e-4
+	if l_cnt == 0:
+		return max_water + 1e-4
+	if max_water <= min_land:
+		return 0.5 * (max_water + min_land)
+
+	water_elevs.sort()
+	land_elevs.sort()
+	var mid_ref: float = 0.5 * (max_water + min_land)
+	var best_err: int = w_cnt # threshold below all cells: all water misclassified, 0 land misclassified
+	var first_v: float = minf(water_elevs[0], land_elevs[0])
+	var best_t: float = first_v - 1e-4
+	var wi: int = 0
+	var li: int = 0
+	while wi < w_cnt or li < l_cnt:
+		var v: float
+		if wi < w_cnt and li < l_cnt:
+			v = minf(water_elevs[wi], land_elevs[li])
+		elif wi < w_cnt:
+			v = water_elevs[wi]
+		else:
+			v = land_elevs[li]
+		while wi < w_cnt and water_elevs[wi] <= v + 1e-7:
+			wi += 1
+		while li < l_cnt and land_elevs[li] <= v + 1e-7:
+			li += 1
+		var err: int = (w_cnt - wi) + li
+		var cand_t: float
+		if wi < w_cnt and li < l_cnt:
+			cand_t = 0.5 * (v + minf(water_elevs[wi], land_elevs[li]))
+		elif wi < w_cnt:
+			cand_t = 0.5 * (v + water_elevs[wi])
+		elif li < l_cnt:
+			cand_t = 0.5 * (v + land_elevs[li])
+		else:
+			cand_t = v + 1e-4
+		if err < best_err or (err == best_err and absf(cand_t - mid_ref) < absf(best_t - mid_ref)):
+			best_err = err
+			best_t = cand_t
+	return best_t
 
 
 func _fill_float_grid(raw: Variant, dst: PackedFloat32Array) -> void:
@@ -441,13 +512,22 @@ func height_m(x_m: float, z_m: float, octaves: int = 4) -> float:
 	var relief_amp: float = (0.85 + rough * 2.45) * (1.0 - water_f * 0.65)
 	var h_m: float = 5.0 + elev * 10.2 + fbm * relief_amp
 
-	# Ocean basin smoothly dips below WATER_SURFACE_M when elevation is coastal/oceanic or outside bounds
-	if elev < 0.27 or water_f > 0.35:
-		var basin_e: float = clampf((0.28 - elev) / 0.14, 0.0, 1.0)
-		var basin_t: float = maxf(basin_e, clampf((water_f - 0.25) / 0.55, 0.0, 1.0))
-		basin_t = basin_t * basin_t * (3.0 - 2.0 * basin_t)
+	# Shoreline strictly follows sim terrain.water without shifting interior land relief:
+	# water_f <= 0.5 stays above WATER_SURFACE_M; water_f > 0.5 dips below into sea_bed_m.
+	if water_f <= 0.5:
+		var coast_t: float = clampf(water_f * 2.0, 0.0, 1.0)
+		var s: float = coast_t * coast_t * (3.0 - 2.0 * coast_t)
+		if h_m > WATER_SURFACE_M:
+			h_m = lerpf(h_m, WATER_SURFACE_M, s)
+		var min_land_m: float = WATER_SURFACE_M + 0.15 * (1.0 - s)
+		h_m = maxf(h_m, min_land_m)
+	else:
+		var lake_t: float = clampf((water_f - 0.5) * 2.0, 0.0, 1.0)
+		var s: float = lake_t * lake_t * (3.0 - 2.0 * lake_t)
 		var sea_bed_m: float = 4.6 + fbm * 0.8
-		h_m = lerpf(h_m, sea_bed_m, basin_t)
+		var max_water_m: float = WATER_SURFACE_M - 0.25 * s
+		h_m = lerpf(WATER_SURFACE_M, minf(h_m, sea_bed_m), s)
+		h_m = minf(h_m, max_water_m)
 
 	# Deterministic meandering river channel carving
 	if river > 0.20 and water_f < 0.75:

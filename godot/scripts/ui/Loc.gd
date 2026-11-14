@@ -250,7 +250,7 @@ const STRINGS: Dictionary = {
 		"obs_map_no_agents": "No agents in this cell.",
 
 		"obs_welcome_title": "You are watching a world that runs on physics and chemistry",
-		"obs_welcome_body": "Nothing here is scripted. Agents are bodies assembled from real elements (C, H, N, O, P, S); they eat, trade matter and die when an element runs out (Liebig's law). The simulator steps one hour per tick and reports every birth, death and exchange.\n\nCamera: RMB-drag pans, MMB-drag or Q/Z orbits, wheel zooms, W A S D pans, Space pauses.\nClick an agent for its body card · [L] chronicle · [M] map with lenses · [F] follow.",
+		"obs_welcome_body": "Nothing here is scripted. Agents are bodies assembled from real elements (C, H, N, O, P, S); they eat, trade matter and die when an element runs out (Liebig's law). The simulator steps one hour per tick and reports every birth, death and exchange.\n\nCamera: RMB-drag pans, MMB-drag or Q/Z orbits, wheel zooms, W A S D pans, Space pauses.\nClick an agent for its body card · [L] chronicle · [M] map with lenses · [F] follow · [C] clouds.",
 		"obs_welcome_ok": "Start observing",
 		"obs_welcome_off": "Don't show again",
 		"obs_hints_btn": "Hints: %s",
@@ -621,7 +621,7 @@ const STRINGS: Dictionary = {
 		"obs_map_no_agents": "В этой клетке нет агентов.",
 
 		"obs_welcome_title": "Ты наблюдаешь мир, который держится на физике и химии",
-		"obs_welcome_body": "Здесь ничего не заскриптовано. Агенты — тела, собранные из реальных элементов (C, H, N, O, P, S); они едят, обмениваются веществом и гибнут, когда кончается элемент (закон Либиха). Симулятор делает шаг в один час и сообщает о каждом рождении, смерти и обмене.\n\nКамера: ПКМ-протяжка — панорама, СКМ-протяжка или Q/Z — облёт, колесо — зум, W A S D — сдвиг, Space — пауза.\nКлик по агенту — карточка тела · [L] хроника · [M] карта с линзами · [F] следить.",
+		"obs_welcome_body": "Здесь ничего не заскриптовано. Агенты — тела, собранные из реальных элементов (C, H, N, O, P, S); они едят, обмениваются веществом и гибнут, когда кончается элемент (закон Либиха). Симулятор делает шаг в один час и сообщает о каждом рождении, смерти и обмене.\n\nКамера: ПКМ-протяжка — панорама, СКМ-протяжка или Q/Z — облёт, колесо — зум, W A S D — сдвиг, Space — пауза.\nКлик по агенту — карточка тела · [L] хроника · [M] карта с линзами · [F] следить · [C] облака.",
 		"obs_welcome_ok": "Начать наблюдение",
 		"obs_welcome_off": "Больше не показывать",
 		"obs_hints_btn": "Подсказки: %s",

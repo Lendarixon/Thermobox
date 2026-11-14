@@ -176,8 +176,9 @@ def moist_lapse_K_per_m(T_K, p_Pa):
     es = np.minimum(saturation_vapour_pressure_Pa(t), 0.99 * p)
     rs = EPSILON * es / (p - es)
     lv = latent_heat_J_kg(t)
-    num = 1.0 + lv * rs / (R_GAS * t)
-    den = 1.0 + lv * lv * rs * EPSILON / (C_P_AIR * R_GAS * t * t)
+    r_d = R_GAS / M_DRY_AIR  # specific gas constant for dry air (J/kg/K)
+    num = 1.0 + lv * rs / (r_d * t)
+    den = 1.0 + lv * lv * rs * EPSILON / (C_P_AIR * r_d * t * t)
     # The dry adiabat of the same air: g/c_p, with the local gravity supplied
     # by the caller's planet (9.80665 m/s^2 is the ISO reference).
     return (9.80665 / C_P_AIR) * (num / den)
@@ -627,6 +628,70 @@ def evaporate(state, dt_s, area_m2, humidity_scale=None):
     return kg, kg * lv
 
 
+def _cloud_layer_air_kg_m2(state, gravity_m_s2, area_m2, p_surf=None,
+                             lapse_env_K_per_m=None):
+    """Air column mass (rho_air * H_cloud, kg/m^2) of the condensation layer.
+
+    Derives the cloud layer thickness H_cloud = max(z_top - z_lcl, dz) from
+    parcel ascent: z_lcl is the lifting condensation level from dew point
+    (Bolton 1980, eq. 15), and z_top is where the moist adiabat meets the
+    environmental lapse profile (equilibrium level) or the scale height
+    ``column_height_m`` (tropopause). Evaluates air density at the layer
+    midpoint using the hydrostatic pressure profile p(z) = p0 * exp(-z/H).
+    """
+    g = float(gravity_m_s2)
+    p0 = (state.surface_pressure_Pa(g, area_m2) if p_surf is None
+          else np.asarray(p_surf, dtype=np.float64))
+    depth = np.maximum(state.column_height_m(g), 1.0)
+    n = 24
+    dz = depth / n
+    gamma_d = dry_lapse_K_per_m(g)
+    if lapse_env_K_per_m is not None:
+        gamma_env = float(lapse_env_K_per_m)
+    else:
+        planet = getattr(state, "planet", None)
+        if planet is not None and "params" in planet and "lapse_K_per_km" in planet["params"]:
+            gamma_env = float(planet["params"]["lapse_K_per_km"]) / 1000.0
+        else:
+            gamma_env = gamma_d
+
+    t_surf = np.asarray(state.T_air_K, dtype=np.float64)
+    rh = relative_humidity(state, g, area_m2)
+    td = np.minimum(dew_point_K(t_surf, rh), t_surf)
+    gamma_dew = 1.7e-3
+    z_lcl = np.maximum(0.0, (t_surf - td) / max(gamma_d - gamma_dew, 1e-6))
+
+    t_par = t_surf.copy()
+    t_env = t_surf.copy()
+    z = np.zeros_like(t_par)
+    z_top = z_lcl + dz
+    still_buoyant = np.ones_like(t_par, dtype=bool)
+    for _ in range(n):
+        z += dz
+        t_env -= gamma_env * dz
+        dry = z < z_lcl
+        if dry.all():
+            t_par -= gamma_d * dz
+        elif not dry.any():
+            p_z = p0 * np.exp(-z / depth)
+            t_par -= moist_lapse_K_per_m(t_par, p_z) * dz
+        else:
+            moist = ~dry
+            t_par[dry] -= gamma_d * dz[dry]
+            p_m = p0[moist] * np.exp(-z[moist] / depth[moist])
+            t_par[moist] -= moist_lapse_K_per_m(t_par[moist], p_m) * dz[moist]
+        above_lcl = ~dry
+        still_buoyant &= (~above_lcl) | (t_par > t_env)
+        z_top = np.where(above_lcl & still_buoyant, z, z_top)
+
+    h_cloud = np.maximum(z_top - z_lcl, dz)
+    z_mid = np.minimum(z_lcl + 0.5 * h_cloud, depth)
+    p_mid = p0 * np.exp(-z_mid / depth)
+    t_mid = np.maximum(t_surf - gamma_env * z_mid, 1.0)
+    rho_air = p_mid * M_DRY_AIR / (R_GAS * t_mid)
+    return np.maximum(rho_air * h_cloud, 1e-30)
+
+
 def condense(state, dt_s, area_m2, gravity_m_s2):
     """Condensation/cloud-evaporation at saturation and Kessler autoconversion.
 
@@ -634,7 +699,9 @@ def condense(state, dt_s, area_m2, gravity_m_s2):
       (``state.q_cloud``, kg/m^2).
     * Existing cloud water in subsaturated air evaporates back into vapour up
       to saturation (Clausius-Clapeyron).
-    * Precipitation forms via Kessler (1969) warm-rain autoconversion:
+    * Precipitation forms via Kessler (1969) warm-rain autoconversion acting on
+      the specific cloud water content in the condensation layer
+      ``q_c = LWP / (rho_air * H_cloud)``:
       rate = k * max(0, q_c - q_c0), with k = 1e-3 s^-1 and q_c0 = 0.5 g/kg
       (integrated analytically over dt_s so q_c never overshoots below q_c0).
     * Returns (net_cond_kg, precip_kg) in kg per cell.
@@ -649,12 +716,13 @@ def condense(state, dt_s, area_m2, gravity_m_s2):
     state.q_vap = np.maximum(state.q_vap - net_cond_kg / dry_kg, 0.0)
     cloud_kg = np.maximum(cloud_kg + net_cond_kg, 0.0)
 
-    # Kessler (1969) autoconversion: dq_c/dt = -k * max(0, q_c - q_c0).
-    q_c = cloud_kg / dry_kg
+    # Kessler (1969) autoconversion in the cloud layer: dq_c/dt = -k * max(0, q_c - q_c0).
+    layer_air_kg = _cloud_layer_air_kg_m2(state, gravity_m_s2, area_m2, p_surf=p) * area_m2
+    q_c = cloud_kg / layer_air_kg
     dq_precip = np.maximum(q_c - KESSLER_AUTOCONV_THRESH, 0.0) * (
         1.0 - np.exp(-KESSLER_AUTOCONV_RATE_S * max(float(dt_s), 0.0))
     )
-    precip_kg = np.minimum(dq_precip * dry_kg, cloud_kg)
+    precip_kg = np.minimum(dq_precip * layer_air_kg, cloud_kg)
     cloud_kg = np.maximum(cloud_kg - precip_kg, 0.0)
 
     state.q_cloud = cloud_kg / area_m2

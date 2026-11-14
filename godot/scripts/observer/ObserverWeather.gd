@@ -59,10 +59,9 @@ var _seen_lightning: Dictionary = {}
 var _backfill_done: bool = false
 var _max_flash_energy_J: float = 0.0
 var _last_tick: int = -1
-## Cloud sheet is off in this build: the climate keeps whole-column condensate
-## (q_cloud up to ~6 kg/m^2, tau ~ 900), so every cloudy cell is an opaque slab
-## that hides the surface. Re-enable once condensate is resolved per layer.
-var show_clouds: bool = false
+## Cloud sheet (per-layer Kessler, H22) is physically opaque from above; off by default,
+## the observer toggles it with key C so the surface stays visible.
+var show_clouds: bool = false  # toggled by the observer (key C)
 
 
 func configure(field: TerrainField, bridge: BridgeClient, relief: ObserverRelief = null, ov: Dictionary = {}) -> void:

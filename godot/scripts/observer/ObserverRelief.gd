@@ -36,8 +36,8 @@ func configure(tf: TerrainField, ov_data: Dictionary = {}) -> void:
 	macro_scale = clampf((relief_m * 0.22) / 10.0, 95.0, 190.0)
 	detail_scale = 12.0
 
-	min_y_m = TerrainField.WATER_SURFACE_M + (-0.35 * 12.0) * macro_scale - 40.0
-	max_y_m = TerrainField.WATER_SURFACE_M + (0.65 * 12.0) * macro_scale + 40.0
+	min_y_m = minf(TerrainField.WATER_SURFACE_M + ((0.0 - tf.sea_level_elev) * 12.0) * macro_scale - 40.0, TerrainField.WATER_SURFACE_M - 40.0)
+	max_y_m = maxf(TerrainField.WATER_SURFACE_M + ((1.0 - tf.sea_level_elev) * 12.0) * macro_scale + 40.0, TerrainField.WATER_SURFACE_M + 40.0)
 
 	_base_mineral_img = Image.create(tf.world_w, tf.world_h, false, Image.FORMAT_RGBA8)
 	_base_mineral_img.fill(Color(0.5, 0.5, 0.5, 0.0))
@@ -162,11 +162,15 @@ func height_m(x_m: float, z_m: float, octaves: int = 4) -> float:
 	var r11: float = field._cell_rough(ix + 1, iz + 1)
 	var rough: float = lerpf(lerpf(r00, r10, ux), lerpf(r01, r11, ux), uz)
 
-	# Smooth macro elevation from sim data: sea level is elevation == 0.35 in planet_gen.
-	# Never force-sink cells via binary water_f (which caused staircase coasts & inland craters);
-	# shoreline is the natural smooth intersection of bicubic elevation with WATER_SURFACE_M.
-	const SEA_LEVEL_ELEV: float = 0.35
-	var h_m: float = TerrainField.WATER_SURFACE_M + (elev - SEA_LEVEL_ELEV) * 12.0 * macro_scale
+	var w00: float = field._cell_water(ix, iz)
+	var w10: float = field._cell_water(ix + 1, iz)
+	var w01: float = field._cell_water(ix, iz + 1)
+	var w11: float = field._cell_water(ix + 1, iz + 1)
+	var water_f: float = lerpf(lerpf(w00, w10, ux), lerpf(w01, w11, ux), uz)
+
+	# Smooth macro elevation from sim data using sea_level_elev derived from terrain.water/elevation.
+	var sea_elev: float = field.sea_level_elev
+	var h_m: float = TerrainField.WATER_SURFACE_M + (elev - sea_elev) * 12.0 * macro_scale
 
 	# Sub-cell detail noise only below cell scale (< 1000 m), small amplitude, zero-mean
 	if octaves > 1:
@@ -181,11 +185,33 @@ func height_m(x_m: float, z_m: float, octaves: int = 4) -> float:
 			freq *= 2.35
 			amp *= 0.48
 		var detail_n: float = detail_sum / maxf(norm, 1e-6)
-		var lf_t: float = clampf((elev - 0.32) / 0.14, 0.0, 1.0)
+		var lf_t: float = clampf((elev - (sea_elev - 0.03)) / 0.14, 0.0, 1.0)
 		var land_f: float = lf_t * lf_t * (3.0 - 2.0 * lf_t)
-		var shore_calm: float = clampf(absf(elev - SEA_LEVEL_ELEV) / 0.035, 0.25, 1.0)
+		var shore_calm: float = clampf(absf(elev - sea_elev) / 0.035, 0.25, 1.0)
+		var wf_calm: float = clampf(absf(water_f - 0.5) / 0.25, 0.25, 1.0)
+		shore_calm = minf(shore_calm, wf_calm)
 		var detail_amp_m: float = (3.5 + rough * 14.0) * lerpf(0.20, 1.0, land_f) * shore_calm
 		h_m += detail_n * detail_amp_m
+
+	# Enforce sim terrain.water shoreline without shifting interior land or deep ocean relief:
+	# water_f <= 0.5 (land side) stays strictly above WATER_SURFACE_M;
+	# water_f > 0.5 (water side, including inland lakes) stays strictly below WATER_SURFACE_M.
+	if water_f <= 0.5:
+		var coast_t: float = clampf(water_f * 2.0, 0.0, 1.0)
+		var s: float = coast_t * coast_t * (3.0 - 2.0 * coast_t)
+		if h_m > TerrainField.WATER_SURFACE_M:
+			h_m = lerpf(h_m, TerrainField.WATER_SURFACE_M, s)
+		var min_land_m: float = TerrainField.WATER_SURFACE_M + 0.01 * macro_scale * (1.0 - s)
+		h_m = maxf(h_m, min_land_m)
+	else:
+		var lake_t: float = clampf((water_f - 0.5) * 2.0, 0.0, 1.0)
+		var s: float = lake_t * lake_t * (3.0 - 2.0 * lake_t)
+		var max_water_m: float = TerrainField.WATER_SURFACE_M - 0.02 * macro_scale * s
+		if h_m < TerrainField.WATER_SURFACE_M:
+			h_m = lerpf(TerrainField.WATER_SURFACE_M, h_m, s)
+		else:
+			h_m = max_water_m
+		h_m = minf(h_m, max_water_m)
 
 	return h_m
 

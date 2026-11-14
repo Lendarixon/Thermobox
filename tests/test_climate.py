@@ -362,19 +362,23 @@ def test_condense_supersaturation_forms_cloud_and_kessler_precip(world):
     es = np.minimum(C.saturation_vapour_pressure_Pa(st.T_air_K), 0.99 * p_surf)
     q_sat = C.EPSILON * es / np.maximum(p_surf - es, 1.0)
 
-    # Small supersaturation (< q_c0): forms cloud, no Kessler autoconversion yet.
-    st.q_vap = q_sat + 0.25 * C.KESSLER_AUTOCONV_THRESH
+    # Small supersaturation (< q_c0 in the cloud layer): forms cloud, no Kessler autoconversion yet.
+    st.q_vap = q_sat.copy()
+    layer_air_kg = C._cloud_layer_air_kg_m2(st, g, area) * area
+    dq_small = 0.25 * C.KESSLER_AUTOCONV_THRESH * (layer_air_kg / dry_kg)
+    st.q_vap = q_sat + dq_small
     st.q_cloud[:] = 0.0
     water_before = st.q_vap * dry_kg + st.q_cloud * area
     net_cond, precip = C.condense(st, 3600.0, area, g)
     water_after = st.q_vap * dry_kg + st.q_cloud * area + precip
     assert np.all(st.q_cloud > 0.0)
     assert np.allclose(precip, 0.0)
-    assert np.allclose(net_cond, 0.25 * C.KESSLER_AUTOCONV_THRESH * dry_kg)
+    assert np.allclose(net_cond, dq_small * dry_kg)
     assert np.allclose(water_after, water_before, rtol=1e-12)
 
-    # Large supersaturation (> q_c0): forms cloud AND triggers Kessler precip.
-    st.q_vap = q_sat + 2.0 * C.KESSLER_AUTOCONV_THRESH
+    # Large supersaturation (> q_c0 in the cloud layer): forms cloud AND triggers Kessler precip.
+    dq_large = 2.0 * C.KESSLER_AUTOCONV_THRESH * (layer_air_kg / dry_kg)
+    st.q_vap = q_sat + dq_large
     st.q_cloud[:] = 0.0
     water_before = st.q_vap * dry_kg + st.q_cloud * area
     net_cond, precip = C.condense(st, 3600.0, area, g)
@@ -382,6 +386,27 @@ def test_condense_supersaturation_forms_cloud_and_kessler_precip(world):
     assert np.all(st.q_cloud > 0.0)
     assert np.all(precip > 0.0)
     assert np.allclose(water_after, water_before, rtol=1e-12)
+
+
+def test_kessler_layer_depth_keeps_lwp_realistic():
+    """H22: 40 steps on reference-like world (seed=1) keep LWP < 2 kg/m^2 and precipitate when q_c > 0.5 g/kg."""
+    t = generate_planet(16, 16, 9, rng=1)
+    p = planet_for(1, 16, 16, t["elevation"], t["water"], t["river"], t["coast"])
+    st = C.from_planet(p, water=t["water"], seed=1)
+    g = float(p["params"]["gravity_m_s2"])
+    area = st.cell_area_m2
+    dry_per_m2 = st.dry_air_mol() * C.M_DRY_AIR / area
+    layer_air = C._cloud_layer_air_kg_m2(st, g, area)
+    assert np.all(layer_air > 0.0)
+    assert np.any(layer_air < dry_per_m2)
+
+    total_precip = 0.0
+    for tick in range(40):
+        C.step_climate(st, {"water": t["water"]}, None, p, tick)
+        total_precip += float(st.precip_kg.sum())
+    max_lwp = float(st.q_cloud.max())
+    assert 0.0 < max_lwp < 2.0
+    assert total_precip > 0.0
 
 
 def test_cloud_evaporates_in_subsaturated_air_and_conserves_mass(world):
