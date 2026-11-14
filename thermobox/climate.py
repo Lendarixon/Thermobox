@@ -435,31 +435,49 @@ def update_wind(state, gravity_m_s2, dt_s, drag=True):
     * the **column weight** p = n M g / A, whose horizontal variation is the
       mass redistribution the transport itself produces (a cell that gains
       gas is heavier and pushes air outward);
-    * the **thermal wind** of the shallow-air layer: a column warmer than its
-      surroundings is less dense, so the surface pressure it exerts is lower
-      by p * dT/T (the hypsometric relation, Holton 2004 ch. 1). This is what
-      makes a hot cell a low-pressure centre and drives the sea breeze.
+    * the **thermal wind** of the surface boundary layer (depth Z_REF): a
+      column warmer than its surroundings is less dense, so the surface
+      pressure it exerts across the layer is lower by
+      -rho * g * Z_REF * dT / T (hypsometric relation, Holton 2004 ch. 1).
+      This is what makes a hot cell a low-pressure centre and drives the sea
+      breeze. When ``state.planet`` provides ``radius_m``, the planetary
+      grid spacing (2*pi*R/width, pi*R/height) is used for the planetary
+      temperature gradient so the global pole-to-equator T field is not
+      compressed onto 1 km patch edges.
 
-    The gradient is the central difference over the cell size; the drag is
+    The gradient is the central difference over the grid; the drag is
     the bulk transfer coefficient times the wind speed (quadratic drag,
     Garratt 1992). The integration is explicit and the result is capped by
     the CFL condition of the advection that follows, so a tick can never move
-    more than half a cell of gas.
+    more than one cell of gas.
     """
     w, h = state.width, state.height
     edge = np.sqrt(state.cell_area_m2)
+    dx_grad = edge
+    dy_grad = edge
+    planet = getattr(state, "planet", None)
+    if isinstance(planet, dict):
+        params = planet.get("params")
+        if isinstance(params, dict) and "radius_m" in params:
+            radius_m = float(params["radius_m"])
+            if radius_m > 0.0:
+                dx_grad = 2.0 * np.pi * radius_m / max(w, 1)
+                dy_grad = np.pi * radius_m / max(h, 1)
+
     p_weight = state.surface_pressure_Pa(gravity_m_s2, state.cell_area_m2)
+    # Ideal-gas surface air density consistent with hydrostatic p_weight:
+    # rho = p M / (R T). Using the hydrostatic density avoids division-by-zero
+    # singularities if advection depletes a cell's column mass.
+    rho = p_weight * M_DRY_AIR / (R_GAS * np.maximum(state.T_air_K, 1.0))
     t_ref = float(np.mean(state.T_air_K))
-    # Hypsometric (thermal) pressure: a warmer column is less dense and exerts
-    # a lower surface pressure, p_th = p * (T - T_ref)/T (Holton 2004, ch. 1).
-    # The temperature contrast is measured against the cell's own mean, so the
-    # latitude-mean radiative field alone exerts no force.
-    p_therm = p_weight * (state.T_air_K - t_ref) / np.maximum(state.T_air_K, 1.0)
+    # Hypsometric (thermal) surface-layer pressure: a warmer column is less
+    # dense and exerts a lower pressure across the boundary layer Z_REF,
+    # p_th = -rho * g * Z_REF * (T - T_ref) / T (Holton 2004, ch. 1).
+    p_therm = -(rho * float(gravity_m_s2) * Z_REF) * (state.T_air_K - t_ref) / np.maximum(state.T_air_K, 1.0)
     p = p_weight + p_therm
     pad = np.pad(p.reshape(h, w), 1, mode="edge")
-    dpdx = (pad[1:-1, 2:] - pad[1:-1, :-2]) / (2.0 * edge)
-    dpdy = (pad[2:, 1:-1] - pad[:-2, 1:-1]) / (2.0 * edge)
-    rho = state.total_mol() * M_DRY_AIR / (state.cell_area_m2 * state.column_height_m(gravity_m_s2))
+    dpdx = (pad[1:-1, 2:] - pad[1:-1, :-2]) / (2.0 * dx_grad)
+    dpdy = (pad[2:, 1:-1] - pad[:-2, 1:-1]) / (2.0 * dy_grad)
     # Momentum tendency (m/s^2) from the pressure gradient.
     ax = -dpdx.reshape(-1) / np.maximum(rho, 1e-6)
     ay = -dpdy.reshape(-1) / np.maximum(rho, 1e-6)
