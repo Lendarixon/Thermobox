@@ -24,6 +24,7 @@ var seed: int = 1
 var world_size: String = "small"
 var preset: String = ""
 var load_path: String = ""
+var blocks_mode: bool = false
 
 ## Presentation settings (defaults are the values the client ran with before W15).
 var language: String = "en"
@@ -87,17 +88,19 @@ func server_script_path() -> String:
 
 # ---------------------------------------------------------------- world args
 
-func new_world(p_seed: int, p_size: String, p_preset: String = "") -> void:
+func new_world(p_seed: int, p_size: String, p_preset: String = "", p_blocks: bool = false) -> void:
 	seed = p_seed
 	world_size = p_size
 	preset = p_preset
 	load_path = ""
+	blocks_mode = p_blocks
 	pending_world = true
 
 
 func load_save(path: String) -> void:
 	load_path = path
 	preset = ""
+	blocks_mode = false
 	pending_world = true
 
 
@@ -115,9 +118,13 @@ func server_extra_args() -> PackedStringArray:
 	if not load_path.is_empty():
 		out.append("--load")
 		out.append(load_path)
-	elif not preset.is_empty():
-		out.append("--preset")
-		out.append(preset)
+	else:
+		if not preset.is_empty():
+			out.append("--preset")
+			out.append(preset)
+		if blocks_mode:
+			out.append("--flags")
+			out.append("matter_effects,modifiers,blocks")
 	return out
 
 
@@ -131,6 +138,8 @@ func describe_world() -> String:
 		return "save: " + load_path.get_file()
 	if not preset.is_empty():
 		return "preset «%s» (seed %d, %s)" % [preset, seed, world_size]
+	if blocks_mode:
+		return "seed %d, %s, blocks" % [seed, world_size]
 	return "seed %d, %s" % [seed, world_size]
 
 

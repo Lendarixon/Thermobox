@@ -654,43 +654,71 @@ def program_hash(prog: np.ndarray) -> str:
 def build_founder_programs() -> dict[str, np.ndarray]:
     """Build the 5 founder action programs + EVAL portfolio program in physical blocks.
 
-    Founders correspond to the 5 body-mode actions:
-    - idle (ждать)
-    - consume (есть)
-    - harvest (собирать)
-    - move (идти)
-    - offer (предлагать обмен)
+    Founders correspond to the 5 body-mode behavioral archetypes plus EVAL,
+    each with a complete survival loop (eat if carrying, harvest if biomass is
+    available, otherwise perform its archetype action):
+    - idle (ждать / экономить энергию)
+    - consume (есть при наличии запаса, иначе собирать/искать)
+    - harvest (собирать биомассу, есть при наличии запаса)
+    - move (искать биомассу по градиенту, собирать и есть)
+    - offer (предлагать обмен соседям, иначе собирать/есть/искать)
     - eval_body (EVAL portfolio block + HALT)
     """
     O = B_OPS
     return {
         "idle": make_block_program([
-            (O["SENSE"], 0, SENSE_ENERGY, 0),
+            (O["SENSE"], 0, SENSE_CARRIED_MASS, 0),
+            (O["IF"], 0, 0, 6),            # if carrying > 0 goto CONSUME
+            (O["SENSE"], 0, SENSE_CELL_BIO, 0),
+            (O["IF"], 0, 0, 5),            # if cell_bio > 0 goto TAKE
+            (O["HALT"], 0, 0, 0),          # else rest (A_IDLE)
+            (O["TAKE"], 0, 4, 0),
+            (O["CONSUME"], 0, 8, 0),
             (O["HALT"], 0, 0, 0),
         ]),
         "consume": make_block_program([
-            (O["SENSE"], 0, SENSE_ENERGY, 0),
+            (O["SENSE"], 0, SENSE_CARRIED_MASS, 0),
+            (O["IF"], 0, 0, 6),            # if carrying > 0 goto CONSUME
+            (O["SENSE"], 0, SENSE_CELL_BIO, 0),
+            (O["IF"], 0, 0, 5),            # if cell_bio > 0 goto TAKE
+            (O["MOVE"], 1, 0, 0),          # else move east
+            (O["TAKE"], 0, 4, 0),
             (O["CONSUME"], 0, 8, 0),
             (O["HALT"], 0, 0, 0),
         ]),
         "harvest": make_block_program([
+            (O["SENSE"], 0, SENSE_CARRIED_MASS, 0),
+            (O["IF"], 0, 0, 6),            # if carrying > 0 goto CONSUME
             (O["SENSE"], 0, SENSE_CELL_BIO, 0),
-            (O["IF"], 0, 0, 3),            # if cell_bio > 0 goto 3
-            (O["MOVE"], 1, 0, 0),           # else move dir 1
-            (O["TAKE"], 0, 4, 0),           # take bio/matter
+            (O["IF"], 0, 0, 5),            # if cell_bio > 0 goto TAKE
+            (O["MOVE"], 4, 0, 0),          # else move north
+            (O["TAKE"], 0, 6, 0),
+            (O["CONSUME"], 0, 8, 0),
             (O["HALT"], 0, 0, 0),
         ]),
         "move": make_block_program([
+            (O["SENSE"], 0, SENSE_CARRIED_MASS, 0),
+            (O["IF"], 0, 0, 8),            # if carrying > 0 goto CONSUME
+            (O["SENSE"], 0, SENSE_CELL_BIO, 0),
+            (O["IF"], 0, 0, 7),            # if cell_bio > 0 goto TAKE
             (O["SENSE"], 0, SENSE_CELL_BIO, 1),
-            (O["IF"], 0, 0, 3),            # if bio east > 0 goto 3
-            (O["MOVE"], 3, 0, 0),           # else move south
-            (O["MOVE"], 1, 0, 0),           # move east
+            (O["IF"], 0, 0, 9),            # if bio east > 0 goto MOVE east
+            (O["MOVE"], 3, 0, 0),          # else move south
+            (O["TAKE"], 0, 4, 0),
+            (O["CONSUME"], 0, 8, 0),
+            (O["MOVE"], 1, 0, 0),
             (O["HALT"], 0, 0, 0),
         ]),
         "offer": make_block_program([
+            (O["SENSE"], 0, SENSE_CARRIED_MASS, 0),
+            (O["IF"], 0, 0, 8),            # if carrying > 0 goto CONSUME
+            (O["SENSE"], 0, SENSE_CELL_BIO, 0),
+            (O["IF"], 0, 0, 7),            # if cell_bio > 0 goto TAKE
             (O["SENSE"], 0, SENSE_NEIGH_AGENTS, 0),
-            (O["IF"], 0, 0, 3),            # if neighbor present goto 3
-            (O["MOVE"], 2, 0, 0),           # else move west
+            (O["IF"], 0, 0, 9),            # if neighbor present goto OFFER
+            (O["MOVE"], 2, 0, 0),          # else move west
+            (O["TAKE"], 0, 4, 0),
+            (O["CONSUME"], 0, 8, 0),
             (O["OFFER"], 0, 0, 0),
             (O["HALT"], 0, 0, 0),
         ]),
@@ -842,6 +870,7 @@ class BlockVM:
         ret_pc = np.zeros(n, dtype=np.int32)
         planned: list[dict[str, Any] | None] = [None] * n
         step_cost = np.zeros(n, dtype=np.float32)
+        batch_heat = 0.0
 
         # Charge subroutine storage overhead once per decision
         for k in range(n):
@@ -854,6 +883,7 @@ class BlockVM:
                 paid = min(float(a["energy"][i]), sc)
                 a["energy"][i] -= np.float32(paid)
                 step_cost[k] += np.float32(paid)
+                batch_heat += float(paid)
 
         for _ in range(self.budget):
             active_k = np.flatnonzero(~halted)
@@ -896,6 +926,7 @@ class BlockVM:
                     if float(a["energy"][i]) >= cost:
                         a["energy"][i] -= np.float32(cost)
                         step_cost[k] += np.float32(cost)
+                        batch_heat += float(cost)
                         dst_reg = int(args[sp, 0]) % NUM_REGS
                         state.regs[i, dst_reg] = np.float32(val)
                     else:
@@ -932,6 +963,7 @@ class BlockVM:
                         continue
                     a["energy"][i] -= np.float32(cost)
                     step_cost[k] += np.float32(cost)
+                    batch_heat += float(cost)
                     rval = float(state.regs[i, pa % NUM_REGS])
                     mode = pb % 4
                     cond = (
@@ -956,6 +988,7 @@ class BlockVM:
                         continue
                     a["energy"][i] -= np.float32(cost)
                     step_cost[k] += np.float32(cost)
+                    batch_heat += float(cost)
                     state.mem[i, pa % NUM_MEM_SLOTS] = state.regs[i, pb % NUM_REGS]
                     if in_sub[k]:
                         sub_pc[k] += 1
@@ -970,6 +1003,7 @@ class BlockVM:
                         continue
                     a["energy"][i] -= np.float32(cost)
                     step_cost[k] += np.float32(cost)
+                    batch_heat += float(cost)
                     state.regs[i, pb % NUM_REGS] = state.mem[i, pa % NUM_MEM_SLOTS]
                     if in_sub[k]:
                         sub_pc[k] += 1
@@ -988,6 +1022,7 @@ class BlockVM:
                         continue
                     a["energy"][i] -= np.float32(cost)
                     step_cost[k] += np.float32(cost)
+                    batch_heat += float(cost)
                     in_sub[k] = True
                     sub_id[k] = sid
                     sub_pc[k] = 0
@@ -1001,6 +1036,7 @@ class BlockVM:
                         continue
                     a["energy"][i] -= np.float32(cost)
                     step_cost[k] += np.float32(cost)
+                    batch_heat += float(cost)
                     sig = int(pa) if pa != 0 else 1
                     matter.cell_signal[cell] = sig
                     # Broadcast a motif slice from the agent's program
@@ -1022,6 +1058,7 @@ class BlockVM:
                         continue
                     a["energy"][i] -= np.float32(cost)
                     step_cost[k] += np.float32(cost)
+                    batch_heat += float(cost)
                     state.total_eval_calls += 1
                     if eval_fn is not None:
                         res_dict = eval_fn(sim, np.array([i], dtype=np.int32))
@@ -1045,6 +1082,7 @@ class BlockVM:
                         if float(a["energy"][i]) >= cost and qty > 0.0:
                             a["energy"][i] -= np.float32(cost)
                             step_cost[k] += np.float32(cost)
+                            batch_heat += float(cost)
                             # Find temperature of carried cid
                             slot_mask = a["inv_cid"][i] == cid
                             t_car = float(np.mean(matter.inv_temp[i][slot_mask])) if np.any(slot_mask) else float(matter.cell_temp[cell])
@@ -1056,6 +1094,9 @@ class BlockVM:
                                     inv.add(a, i, cid, removed - deposited)
                                 else:
                                     state.total_release_calls += 1
+                                if deposited > 0.0 and matter.matter_layer is not None and hasattr(sim, "body_boundary"):
+                                    atoms_cid = np.bincount(sim.chem.graph(int(cid))[0], minlength=sim.cfg.n_elements).astype(np.float64)
+                                    sim.body_boundary[:sim.cfg.n_elements] -= atoms_cid * float(deposited)
                     if in_sub[k]:
                         sub_pc[k] += 1
                     else:
@@ -1080,6 +1121,7 @@ class BlockVM:
                             dT = dE / max(qty * cp, 1e-6)
                             a["energy"][i] -= np.float32(dE)
                             step_cost[k] += np.float32(dE)
+                            batch_heat += float(dE)
                             matter.cm_temp[cell, s0] = np.float32(float(matter.cm_temp[cell, s0]) + dT)
                             state.total_heat_calls += 1
                     else:
@@ -1094,6 +1136,7 @@ class BlockVM:
                                     dT = dE / max(qty * cp, 1e-6)
                                     a["energy"][i] -= np.float32(dE)
                                     step_cost[k] += np.float32(dE)
+                                    batch_heat += float(dE)
                                     matter.inv_temp[i, s] = np.float32(float(matter.inv_temp[i, s]) + dT)
                                     state.total_heat_calls += 1
                                 break
@@ -1118,6 +1161,7 @@ class BlockVM:
                                     a["energy"][i] -= np.float32(cost + e_in)
                                     a["energy"][i] += np.float32(res.released)
                                     step_cost[k] += np.float32(cost + e_in)
+                                    batch_heat += float(cost) + float(res.heat)
                                     for rc, rq in rxn.consumes.items():
                                         inv.remove(a, i, rc, float(rq))
                                     for pc_id, pq in res.produced.items():
@@ -1150,6 +1194,10 @@ class BlockVM:
                                 if added > 0.0:
                                     a["energy"][i] -= np.float32(cost)
                                     step_cost[k] += np.float32(cost)
+                                    batch_heat += float(cost)
+                                    if matter.matter_layer is not None and hasattr(sim, "body_boundary"):
+                                        atoms_cid = np.bincount(sim.chem.graph(int(cid))[0], minlength=sim.cfg.n_elements).astype(np.float64)
+                                        sim.body_boundary[:sim.cfg.n_elements] += atoms_cid * float(added)
                                     slot_mask = a["inv_cid"][i] == cid
                                     if np.any(slot_mask):
                                         matter.inv_temp[i, slot_mask] = np.float32(t_taken)
@@ -1193,6 +1241,7 @@ class BlockVM:
                     halted[k] = True
                     continue
 
+        self.last_batch_heat = float(batch_heat)
         for k in range(n):
             i = int(idx[k])
             state.last_costs[i] = step_cost[k]

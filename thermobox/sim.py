@@ -566,8 +566,9 @@ class Sim:
         # Instruction energy leaves the body as heat. It is already inside the
         # energy_boundary (which is the initial store), so it is booked as heat
         # exactly once -- the same convention as every other paid action.
-        self.block_heat_export += max(0.0, energy_before - energy_after)
-        self.energy_heat += max(0.0, energy_before - energy_after)
+        heat = float(getattr(self.block_vm, "last_batch_heat", max(0.0, energy_before - energy_after)))
+        self.block_heat_export += heat
+        self.energy_heat += heat
         for i in idx.tolist():
             prog = self.block_state.programs[i]
             for op in np.asarray(prog)[: B.active_length(prog), 0]:
@@ -624,13 +625,13 @@ class Sim:
                 name = B.sequence_name(seq)
                 sequences[name] = sequences.get(name, 0) + 1
         mask = (self.matter_state.cm_cid >= 0) & (self.matter_state.cm_qty > 0.0)
-        # Deposits leave the agent census and live in the deposit state (or the
-        # engine's MatterLayer when one is attached); the ledger must see them, so
-        # their total is booked here as an explicit boundary, exactly like the
-        # ecology's mineral boundary.
-        mass = float(self.matter_state.total_deposited_mass(self.chem))
-        self._block_deposit_boundary += mass - float(getattr(self, "_block_deposit_booked", 0.0))
-        self._block_deposit_booked = mass
+        # When MatterLayer is attached it is already in self.layers (counted by
+        # _mass_total and balanced by the ecology); only an unattached
+        # MatterDepositState holds mass outside _mass_total().
+        if self.matter_state.matter_layer is None:
+            mass = float(self.matter_state.total_deposited_mass(self.chem))
+            self._block_deposit_boundary -= mass - float(getattr(self, "_block_deposit_booked", 0.0))
+            self._block_deposit_booked = mass
         cells = np.unique(np.nonzero(mask)[0]) if mask.any() else np.zeros(0, dtype=np.int64)
         temps = np.array([self.matter_state.cell_mean_temp(int(c)) for c in cells], dtype=np.float64) if cells.size else np.zeros(0)
         air = self.matter_state.cell_temp[cells] if cells.size else np.zeros(0)

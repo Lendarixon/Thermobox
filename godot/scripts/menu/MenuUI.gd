@@ -58,6 +58,17 @@ static func make_button(text: String, min_w: float = 260.0, accent: Color = Colo
 	return b
 
 
+static func make_option_button(items: Array[String], min_w: float = 260.0, tooltip: String = "") -> OptionButton:
+	var opt := OptionButton.new()
+	opt.custom_minimum_size = Vector2(min_w, 34)
+	opt.focus_mode = Control.FOCUS_ALL
+	if not tooltip.is_empty():
+		opt.tooltip_text = tooltip
+	for item: String in items:
+		opt.add_item(item)
+	return opt
+
+
 static func make_section(title: String) -> VBoxContainer:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)

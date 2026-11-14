@@ -14,12 +14,14 @@ const DEFAULT_DAY_TICKS: int = 24
 const ObserverExposureScript := preload("res://scripts/observer/ObserverExposure.gd")
 const ObserverDawnOverlayScript := preload("res://scripts/ui/ObserverDawnOverlay.gd")
 const ObserverWeatherScript := preload("res://scripts/observer/ObserverWeather.gd")
+const ObserverDepositsScript := preload("res://scripts/observer/ObserverDeposits.gd")
 
 var bridge: BridgeClient = BridgeClient.new()
 var field: TerrainField = TerrainField.new()
 var relief: ObserverRelief = ObserverRelief.new()
 var _exposure: ObserverExposureScript = ObserverExposureScript.new()
 var _weather: ObserverWeatherScript = null
+var _deposits: ObserverDepositsScript = null
 
 @onready var _subviewport: SubViewport = $ViewportContainer/SubViewport
 @onready var _world_env: WorldEnvironment = $ViewportContainer/SubViewport/World3D/WorldEnvironment
@@ -70,6 +72,8 @@ func _ready() -> void:
 	_exposure.configure_camera(_camera)
 	_weather = ObserverWeatherScript.new()
 	$ViewportContainer/SubViewport/World3D.add_child(_weather)
+	_deposits = ObserverDepositsScript.new()
+	$ViewportContainer/SubViewport/World3D.add_child(_deposits)
 
 	bridge.port = 18800 + (Time.get_ticks_msec() % 300)
 	add_child(bridge)
@@ -199,6 +203,8 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 	_mechanisms.configure(field, bridge, relief, _terrain)
 	if _weather != null:
 		_weather.configure(field, bridge, relief, ov)
+	if _deposits != null:
+		_deposits.configure(field, bridge, relief, ov)
 	_exposure.reset()
 	_update_sun_and_sky(ov)
 	_exposure.snap()
@@ -511,7 +517,7 @@ func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
 
 func _on_bridge_error(msg: String) -> void:
 	# Silently degrade when optional W2 RPCs are not yet present on the server
-	if msg.begins_with("agents_all failed:") or msg.begins_with("mechanisms_patch failed:") or msg.begins_with("climate_overlay failed:"):
+	if msg.begins_with("agents_all failed:") or msg.begins_with("mechanisms_patch failed:") or msg.begins_with("climate_overlay failed:") or msg.begins_with("deposits failed:"):
 		return
 	push_warning("Observer Bridge Error: " + msg)
 
@@ -594,6 +600,8 @@ func _do_sim_step(ticks: int, interval_s: float) -> void:
 			var sdata: Dictionary = resp.get("data", {}) as Dictionary
 			_hud.update_status(sdata)
 			_update_sun_and_sky(sdata)
+			if _deposits != null:
+				_deposits.on_sim_tick(int(sdata.get("tick", 0)))
 		_refresh_agents_after_step(func() -> void:
 			_busy_step = false
 		, interval_s)

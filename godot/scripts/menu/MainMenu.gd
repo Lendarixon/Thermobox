@@ -19,6 +19,7 @@ const SIZES: Array[String] = ["small", "medium"]
 
 var _seed_edit: LineEdit
 var _size_opt: OptionButton
+var _agents_opt: OptionButton
 var _ref_btn: Button
 var _load_btn: Button
 var _saves_panel: PanelContainer
@@ -65,6 +66,7 @@ func _start_world_from_args() -> void:
 	var p_seed := _read_seed()
 	var p_size := SIZES[maxi(0, _size_opt.selected)]
 	var p_preset := ""
+	var p_blocks := _agents_opt.selected == 1
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--seed=") and arg.substr(7).is_valid_int():
 			p_seed = int(arg.substr(7))
@@ -74,7 +76,9 @@ func _start_world_from_args() -> void:
 			p_preset = arg.substr(9)
 		elif arg.begins_with("--world="):
 			p_preset = arg.substr(8)
-	GameConfig.new_world(p_seed, p_size, p_preset)
+		elif arg == "--blocks":
+			p_blocks = true
+	GameConfig.new_world(p_seed, p_size, p_preset, p_blocks)
 	_go()
 
 
@@ -88,6 +92,8 @@ func _parse_cmdline() -> void:
 			for i in SIZES.size():
 				if SIZES[i] == s:
 					_size_opt.select(i)
+		elif arg == "--blocks":
+			_agents_opt.select(1)
 		elif arg.begins_with("--screenshot="):
 			_shot_path = arg.substr(13)
 
@@ -147,6 +153,18 @@ func _build() -> void:
 		_size_opt.add_item(MenuStrings.t("size_" + s))
 	left.add_child(size_row)
 	size_row.add_child(_size_opt)
+
+	# Agents mode row (fixed actions vs evolving blocks programs)
+	var agents_box := VBoxContainer.new()
+	agents_box.add_theme_constant_override("separation", 4)
+	agents_box.add_child(MenuUI.make_label(MenuStrings.t("agents_mode"), 13, Color("#cfe3f0")))
+	_agents_opt = MenuUI.make_option_button(
+		[MenuStrings.t("agents_fixed"), MenuStrings.t("agents_blocks")],
+		260.0,
+		MenuStrings.t("agents_mode_tip")
+	)
+	agents_box.add_child(_agents_opt)
+	left.add_child(agents_box)
 
 	var new_btn := MenuUI.make_button(MenuStrings.t("new_world"), 260.0, Color("#1d4d4a"))
 	new_btn.pressed.connect(_on_new_world)
@@ -259,7 +277,7 @@ func _read_seed() -> int:
 func _on_new_world() -> void:
 	if _busy:
 		return
-	GameConfig.new_world(_read_seed(), SIZES[maxi(0, _size_opt.selected)])
+	GameConfig.new_world(_read_seed(), SIZES[maxi(0, _size_opt.selected)], "", _agents_opt.selected == 1)
 	_go()
 
 

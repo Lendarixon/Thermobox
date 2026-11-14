@@ -75,7 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--flags",
         default="matter_effects,modifiers",
-        help="Comma-separated simulation feature flags (default: matter_effects,modifiers)",
+        help="Comma-separated simulation feature flags, e.g. matter_effects,modifiers,blocks (default: matter_effects,modifiers)",
     )
     p.add_argument("--load", type=Path, default=None, help="Load checkpoint .npz instead of creating new world")
     p.add_argument(
@@ -106,7 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         pa = preset_args(args.preset)
         args.seed = int(pa["seed"])
         args.size = str(pa["size"])
-        args.flags = ",".join(pa["flags"])
+        # A preset fixes the world; the agent mode (blocks) is the observer's choice on top.
+        extra = [t for t in str(args.flags or "").split(",") if t.strip() == "blocks"]
+        args.flags = ",".join(list(pa["flags"]) + extra)
     if args.load is not None:
         session = WorldSession.load(args.load)
     else:

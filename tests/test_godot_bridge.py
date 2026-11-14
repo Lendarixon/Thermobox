@@ -428,3 +428,61 @@ def test_godot_server_default_flags_and_save_load(tmp_path):
     assert abs(ledger["mass_drift"]) < 1e-10
     assert max(abs(x) for x in ledger["element_relative_error"]) < 1e-11
 
+
+def test_blocks_flag_deposits_rpc_and_block_stats():
+    from scripts.godot_server import build_parser
+    from thermobox.world_geo import parcel_moles
+
+    default_args = build_parser().parse_args([])
+    assert "blocks" not in default_args.flags.split(",")
+    blocks_args = build_parser().parse_args(["--flags", "matter_effects,modifiers,blocks"])
+    assert "blocks" in blocks_args.flags.split(",")
+
+    session = WorldSession.create(
+        seed=1,
+        size="small",
+        with_player=False,
+        flags="matter_effects,modifiers,diurnal,climate,blocks",
+    )
+    assert session.sim.cfg.blocks is True
+    assert getattr(session.sim, "matter_state", None) is not None
+    assert getattr(session.sim, "block_vm", None) is not None
+
+    session.step(40)
+
+    dep_resp = session.rpc({"cmd": "deposits"})
+    assert dep_resp["ok"] is True
+    dep_data = dep_resp["data"]
+    assert dep_data["schema"] == "thermobox.deposits.v1"
+    deposits = dep_data["deposits"]
+    assert len(deposits) > 0
+
+    required_keys = {
+        "cx", "cy", "cid", "formula", "qty_mol",
+        "mass_kg", "T_K", "cohesion", "density_kg_m3", "color_rgb",
+    }
+    for rec in deposits:
+        assert required_keys.issubset(rec.keys())
+        assert rec["qty_mol"] > 0.0
+        assert rec["mass_kg"] > 0.0
+        assert rec["density_kg_m3"] > 0.0
+        assert rec["T_K"] is not None and rec["T_K"] > 0.0
+        assert len(rec["color_rgb"]) == 3
+
+    pm = float(getattr(session.sim.eco, "parcel_moles", 0.0) or parcel_moles())
+    expected_mass_kg = float(session.sim.matter_state.total_deposited_mass(session.sim.chem)) * (pm / 1000.0)
+    total_mass_kg = sum(float(rec["mass_kg"]) for rec in deposits)
+    assert total_mass_kg == pytest.approx(expected_mass_kg, rel=1e-9, abs=1e-9)
+
+    for cmd in ("status", "overworld"):
+        resp = session.rpc({"cmd": cmd})
+        assert resp["ok"] is True
+        bs = resp["data"]["block_stats"]
+        assert bs is not None
+        assert bs["enabled"] is True
+        for k in ("deposited_mass", "deposited_cells", "hot_cells", "opcodes"):
+            assert k in bs
+        assert bs["deposited_mass_kg"] == pytest.approx(expected_mass_kg, rel=1e-9, abs=1e-9)
+        assert bs["deposited_cells"] > 0
+        assert sum(bs["opcodes"].values()) > 0
+

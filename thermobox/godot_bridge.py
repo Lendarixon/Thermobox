@@ -291,6 +291,10 @@ def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
         sim.cfg.climate = True
         if getattr(sim, "climate_state", None) is None:
             sim._init_climate()
+    if "blocks" in flag_tokens:
+        sim.cfg.blocks = True
+        if getattr(sim, "matter_state", None) is None or getattr(sim, "block_vm", None) is None:
+            sim._init_blocks()
 
 
 def _compound_roles(props: np.ndarray) -> tuple[dict[str, float], str]:
@@ -951,7 +955,7 @@ class WorldSession:
 
         flag_tokens = _parse_flags(flags)
         is_legacy = bool(extra_args and "--legacy" in extra_args)
-        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter", "diurnal", "sexes", "climate")
+        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter", "diurnal", "sexes", "climate", "blocks")
         post_tokens = [t for t in flag_tokens if t in post_flags]
         other_tokens = [t for t in flag_tokens if t not in post_flags]
 
@@ -1444,6 +1448,36 @@ class WorldSession:
             "sky_rgb": optics.sky_rgb(elev_deg, T_eff_K=t_eff, tau_550=tau_550),
         }
 
+    def _block_stats_summary(self) -> dict[str, Any] | None:
+        s = self.sim
+        bs = getattr(s, "block_stats", None)
+        ms = getattr(s, "matter_state", None)
+        if not bool(getattr(s.cfg, "blocks", False)) and bs is None:
+            return None
+        bs_dict = bs if isinstance(bs, dict) else {}
+        if ms is not None:
+            mask = (ms.cm_cid >= 0) & (ms.cm_qty > 0.0)
+            cells = np.unique(np.nonzero(mask)[0]) if mask.any() else np.zeros(0, dtype=np.int64)
+            temps = np.array([ms.cell_mean_temp(int(c)) for c in cells], dtype=np.float64) if cells.size else np.zeros(0)
+            air = ms.cell_temp[cells] if cells.size else np.zeros(0)
+            hot = (temps > air + 1e-6) if temps.size else np.zeros(0, dtype=bool)
+            dep_mass = float(ms.total_deposited_mass(s.chem))
+            dep_cells = int(cells.size)
+            hot_cells = int(hot.sum()) if hot.size else 0
+        else:
+            dep_mass = float(bs_dict.get("deposited_mass", 0.0))
+            dep_cells = int(bs_dict.get("deposited_cells", 0))
+            hot_cells = int(bs_dict.get("hot_cells", 0))
+        pm = float(getattr(s.eco, "parcel_moles", 0.0) or parcel_moles())
+        return {
+            "enabled": bool(getattr(s.cfg, "blocks", False)),
+            "deposited_mass": dep_mass,
+            "deposited_mass_kg": dep_mass * (pm / 1000.0),
+            "deposited_cells": dep_cells,
+            "hot_cells": hot_cells,
+            "opcodes": {str(k): int(v) for k, v in dict(bs_dict.get("opcodes", {})).items()},
+        }
+
     def status_summary(self) -> dict[str, Any]:
         a = self.sim.a
         alive = np.flatnonzero(a["alive"])
@@ -1483,6 +1517,7 @@ class WorldSession:
                 "energy_turnover": float(abs(led.get("energy_in", 0.0)) + abs(led.get("energy_heat", 0.0))),
             },
             "recent_milestones": _json_scalar(self.milestones[-12:]),
+            "block_stats": self._block_stats_summary(),
         }
 
     def overworld_snapshot(self) -> dict[str, Any]:
@@ -1597,6 +1632,7 @@ class WorldSession:
             "producer_rgb": [float(c) for c in prod_rgb],
             "agent_density": density.tolist(),
             "agents": agents,
+            "block_stats": self._block_stats_summary(),
         }
 
     def cell_snapshot(self, cx: int, cy: int) -> dict[str, Any]:
@@ -2815,6 +2851,86 @@ class WorldSession:
                 }
         return out
 
+    def deposits_snapshot(self) -> dict[str, Any]:
+        """Return all non-empty matter deposits across the world in SI units."""
+        s = self.sim
+        w, _h = int(s.cfg.width), int(s.cfg.height)
+        ms = getattr(s, "matter_state", None)
+        ml = _find_matter_layer(s)
+        if ms is not None:
+            cm_cid = np.asarray(ms.cm_cid)
+            cm_qty = np.asarray(ms.cm_qty)
+            cm_temp = np.asarray(ms.cm_temp)
+            cm_coh = np.asarray(ms.cm_cohesion)
+            cell_temp = np.asarray(ms.cell_temp)
+        elif ml is not None:
+            cm_cid = np.asarray(ml.cm_cid)
+            cm_qty = np.asarray(ml.cm_qty)
+            cm_temp = None
+            cm_coh = None
+            cell_temp = None
+        else:
+            return {"schema": "thermobox.deposits.v1", "tick": int(s.tick), "deposits": []}
+
+        pm = float(getattr(s.eco, "parcel_moles", 0.0) or parcel_moles())
+        t_eff = self._star_T_eff_K()
+        geo = self._geo_layer()
+        pl = getattr(geo, "planet", None) if geo is not None else None
+        t_ref = float(pl["T_ref_K"]) if isinstance(pl, dict) and pl.get("T_ref_K") is not None else None
+
+        mask = (cm_cid >= 0) & (cm_qty > 0.0)
+        cells_idx, slots_idx = np.nonzero(mask)
+        records: list[dict[str, Any]] = []
+        rgb_cache: dict[int, list[float]] = {}
+        mass_cache: dict[int, float] = {}
+        temp_cache: dict[tuple[int, int], float | None] = {}
+
+        for cell_raw, slot_raw in zip(cells_idx.tolist(), slots_idx.tolist()):
+            cell = int(cell_raw)
+            slot = int(slot_raw)
+            cid = int(cm_cid[cell, slot])
+            qty = float(cm_qty[cell, slot])
+            if cid < 0 or qty <= 0.0:
+                continue
+            cx = cell % w
+            cy = cell // w
+            if (cx, cy) not in temp_cache:
+                temp_cache[(cx, cy)] = self._cell_temp_K(cx, cy)
+            cell_T = temp_cache[(cx, cy)]
+            if cell_T is None:
+                T_K: float | None = None
+            elif cm_temp is not None and cell_temp is not None:
+                dT_sim = float(cm_temp[cell, slot]) - float(cell_temp[cell])
+                scale_K = t_ref if t_ref is not None else cell_T
+                T_K = float(max(1.0, cell_T + dT_sim * scale_K))
+            else:
+                T_K = float(cell_T)
+
+            summ = self._compound_summary_cached(cid)
+            if cid not in mass_cache:
+                mass_cache[cid] = float(s.chem.mass(cid))
+            if cid not in rgb_cache:
+                rgb_cache[cid] = [float(c) for c in optics.compound_rgb(cid, chem=s.chem, T_eff_K=t_eff)]
+
+            cohesion = float(cm_coh[cell, slot]) if cm_coh is not None else 0.0
+            records.append({
+                "cx": cx,
+                "cy": cy,
+                "cid": cid,
+                "formula": str(summ["formula"]),
+                "qty_mol": qty * pm,
+                "mass_kg": qty * mass_cache[cid] * (pm / 1000.0),
+                "T_K": T_K,
+                "cohesion": cohesion,
+                "density_kg_m3": float(summ["density_kg_m3"]),
+                "color_rgb": list(rgb_cache[cid]),
+            })
+        return {
+            "schema": "thermobox.deposits.v1",
+            "tick": int(s.tick),
+            "deposits": records,
+        }
+
     def rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         """Handle a single JSON RPC command from Godot."""
         cmd = str(req.get("cmd", "")).strip().lower()
@@ -2832,6 +2948,8 @@ class WorldSession:
             return {"ok": True, "data": self.events_since(int(req.get("tick", 0)))}
         if cmd == "climate_overlay":
             return {"ok": True, "data": self.climate_overlay()}
+        if cmd == "deposits":
+            return {"ok": True, "data": self.deposits_snapshot()}
         if cmd == "mechanisms_patch":
             return {
                 "ok": True,

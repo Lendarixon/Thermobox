@@ -8,10 +8,13 @@ extends Node3D
 ## minerals render in a handful of draw calls.
 
 static var _shared_material: StandardMaterial3D = null
+static var _leaf_material: StandardMaterial3D = null
+static var _leaf_texture: ImageTexture = null
 static var _shadow_mat: StandardMaterial3D = null
 static var _shadow_mesh: QuadMesh = null
 static var _mesh_cache: Dictionary = {}
 const NEUTRAL_NO_DATA_COLOR := Color(0.5, 0.5, 0.5, 1.0) # нет данных (нейтральный серый)
+const LEAF_CARDS_PER_CLUSTER: int = 4 # observer: 4 перекрёстных квада на кластер кроны
 var _multimesh_nodes: Array[MultiMeshInstance3D] = []
 var _body_nodes: Array[Node3D] = []
 
@@ -25,6 +28,82 @@ func _ensure_material() -> StandardMaterial3D:
 		_shared_material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 		_shared_material.cull_mode = BaseMaterial3D.CULL_BACK
 	return _shared_material
+
+
+func _ensure_leaf_texture() -> ImageTexture:
+	if _leaf_texture != null:
+		return _leaf_texture
+	var res: int = 128 # observer: процедурная текстура кластера листьев (128x128)
+	var img := Image.create(res, res, false, Image.FORMAT_RGBA8)
+	# 7 overlapping lanceolate leaves on a central twiglet: [base, tip, half_width]
+	var leaves: Array = [
+		[Vector2(0.50, 0.32), Vector2(0.50, 0.04), 0.14],
+		[Vector2(0.50, 0.44), Vector2(0.16, 0.16), 0.135],
+		[Vector2(0.50, 0.42), Vector2(0.84, 0.16), 0.135],
+		[Vector2(0.50, 0.62), Vector2(0.08, 0.42), 0.145],
+		[Vector2(0.50, 0.60), Vector2(0.92, 0.40), 0.145],
+		[Vector2(0.50, 0.80), Vector2(0.15, 0.70), 0.135],
+		[Vector2(0.50, 0.78), Vector2(0.85, 0.68), 0.135],
+	]
+	for py in range(res):
+		var v_y: float = (float(py) + 0.5) / float(res)
+		for px in range(res):
+			var u_x: float = (float(px) + 0.5) / float(res)
+			var p := Vector2(u_x, v_y)
+			var alpha: float = 0.0
+			var shade: float = 0.92
+
+			# Central twiglet
+			if p.y >= 0.24 and p.y <= 0.95 and absf(p.x - 0.50) <= 0.020:
+				alpha = 1.0
+				shade = 0.74
+
+			for leaf in leaves:
+				var base: Vector2 = leaf[0]
+				var tip: Vector2 = leaf[1]
+				var hw: float = float(leaf[2])
+				var axis: Vector2 = tip - base
+				var length: float = axis.length()
+				if length < 1e-5:
+					continue
+				var dir: Vector2 = axis / length
+				var perp := Vector2(-dir.y, dir.x)
+				var rel: Vector2 = p - base
+				var lu: float = rel.dot(dir) / length
+				if lu < 0.0 or lu > 1.0:
+					continue
+				var lv: float = rel.dot(perp)
+				var w_u: float = hw * pow(maxf(0.0, sin(PI * lu)), 0.72) * (1.0 - 0.16 * lu)
+				if w_u < 1e-4:
+					continue
+				var d: float = absf(lv) / w_u
+				var a_l: float = clampf(1.0 - smoothstep(0.86, 1.04, d), 0.0, 1.0)
+				if a_l > alpha:
+					alpha = a_l
+					# Neutral grayscale variation (midrib/tip) so INSTANCE_COLOR hue is preserved
+					shade = clampf(0.86 + 0.14 * lu - 0.07 * minf(d, 1.0), 0.76, 1.0)
+
+			img.set_pixel(px, py, Color(shade, shade, shade, alpha))
+	img.generate_mipmaps()
+	_leaf_texture = ImageTexture.create_from_image(img)
+	return _leaf_texture
+
+
+func _ensure_leaf_material() -> StandardMaterial3D:
+	if _leaf_material == null:
+		_leaf_material = StandardMaterial3D.new()
+		_leaf_material.vertex_color_use_as_albedo = true
+		_leaf_material.albedo_texture = _ensure_leaf_texture()
+		_leaf_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		_leaf_material.alpha_scissor_threshold = 0.45
+		_leaf_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_leaf_material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		_leaf_material.roughness = 0.78
+		_leaf_material.metallic = 0.02
+		_leaf_material.backlight_enabled = true
+		_leaf_material.backlight = Color(0.32, 0.32, 0.32, 1.0) # нейтральное просвечивание листвы
+		_leaf_material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	return _leaf_material
 
 
 func clear() -> void:
@@ -116,7 +195,8 @@ func _emit_multimesh_bucket(
 
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
-	mmi.material_override = _ensure_material()
+	if not is_producer:
+		mmi.material_override = _ensure_material()
 	add_child(mmi)
 	_multimesh_nodes.append(mmi)
 
@@ -201,7 +281,7 @@ func _get_or_build_mineral_unit_mesh(mkey: String, sample: Dictionary) -> ArrayM
 
 
 func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMesh:
-	"""Build smooth-shaded tapered trunk + branches + clustered icosphere canopy."""
+	"""Build smooth-shaded tapered trunk + branches + crossed leaf-card canopy."""
 	var pm := _producer_metrics(rec, unit_height)
 	var h: float = float(pm["h"])
 	var stem_r: float = float(pm["stem_r"])
@@ -212,6 +292,11 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
+
+	var leaf_verts := PackedVector3Array()
+	var leaf_norms := PackedVector3Array()
+	var leaf_cols := PackedColorArray()
+	var leaf_uvs := PackedVector2Array()
 
 	# Stem color: from record if provided; otherwise darker same hue via neutral AO multiplier
 	# multiplied by INSTANCE_COLOR (color_rgb).
@@ -225,13 +310,14 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 	var crown_col := Color(1.0, 1.0, 1.0, 1.0)
 
 	if br == 0:
-		# Low herb / shrub: tapered stem (stem_radius at base) + smooth icosphere rosette
+		# Low herb / shrub: tapered stem + leaf-card rosette
+		var crown_center0 := Vector3(0.0, trunk_h * 0.58, 0.0)
 		_append_smooth_tapered_cylinder(
 			verts, norms, cols,
 			Vector3.ZERO,
 			Vector3(0.0, trunk_h * 0.68, 0.0),
 			stem_r,
-			stem_r * 0.52,
+			stem_r * 0.42,
 			10, # observer: разрешение ствола
 			trunk_base_col,
 			trunk_top_col
@@ -239,51 +325,51 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 		for fi in range(3):
 			var fang: float = float(fi) * (TAU / 3.0) + 0.4
 			var f_pos := Vector3(cos(fang) * crown_r * 0.36, trunk_h * 0.48, sin(fang) * crown_r * 0.36)
-			_append_smooth_icosphere(verts, norms, cols, f_pos, Vector3.ONE * (crown_r * 0.52), 1, crown_col, true)
-		var apex_pos0 := Vector3(0.0, trunk_h * 0.74, 0.0)
-		_append_smooth_icosphere(verts, norms, cols, apex_pos0, Vector3.ONE * (crown_r * 0.68), 1, crown_col, true)
-		return _finalize_array_mesh(verts, norms, cols)
+			_append_leaf_cluster(leaf_verts, leaf_norms, leaf_cols, leaf_uvs, f_pos, crown_center0, crown_r * 0.56, fang, crown_col)
+		var apex_pos0 := Vector3(0.0, trunk_h * 0.72, 0.0)
+		_append_leaf_cluster(leaf_verts, leaf_norms, leaf_cols, leaf_uvs, apex_pos0, crown_center0, crown_r * 0.68, 1.1, crown_col)
+		return _finalize_producer_mesh(verts, norms, cols, leaf_verts, leaf_norms, leaf_cols, leaf_uvs)
 
 	# Main tapered trunk cylinder: stem_radius at base, tapering toward apex
 	_append_smooth_tapered_cylinder(
 		verts, norms, cols,
 		Vector3.ZERO,
-		Vector3(0.0, trunk_h * 0.80, 0.0),
+		Vector3(0.0, trunk_h * 0.84, 0.0),
 		stem_r,
-		stem_r * 0.38,
+		stem_r * 0.30,
 		10, # observer: разрешение ствола
 		trunk_base_col,
 		trunk_top_col
 	)
 
-	# Branches + cluster of min(branching, MAX_CROWN_CLUSTERS) smooth icospheres distributed by height
+	# Branches (tapered cylinders) + leaf-card clusters (min(branching, MAX_CROWN_CLUSTERS))
+	var crown_center := Vector3(0.0, trunk_h * 0.68, 0.0)
 	var n_clusters: int = mini(br, MAX_CROWN_CLUSTERS)
 	for bi in range(n_clusters):
 		var t_h: float = 0.5 if n_clusters == 1 else float(bi) / float(n_clusters - 1)
 		var frac: float = 0.36 + 0.44 * t_h
 		var ang: float = float(bi) * 2.399963 # golden angle
 		var b_start := Vector3(0.0, trunk_h * frac, 0.0)
-		var reach: float = crown_r * (0.68 - 0.24 * t_h)
-		var b_end := b_start + Vector3(cos(ang) * reach, reach * 0.38 + trunk_h * 0.07, sin(ang) * reach)
+		var reach: float = crown_r * (0.72 - 0.24 * t_h)
+		var b_end := b_start + Vector3(cos(ang) * reach, reach * 0.36 + trunk_h * 0.07, sin(ang) * reach)
 		_append_smooth_tapered_cylinder(
 			verts, norms, cols,
 			b_start, b_end,
-			stem_r * (0.50 - 0.16 * t_h),
-			stem_r * (0.20 - 0.06 * t_h),
+			stem_r * (0.44 - 0.14 * t_h),
+			stem_r * (0.14 - 0.04 * t_h),
 			7, # observer: разрешение ветви
 			trunk_top_col,
 			trunk_top_col
 		)
-		var lobe_r: float = crown_r * (0.48 + 0.10 * sin(float(bi) * 1.9))
-		var lobe_scale := Vector3(lobe_r, lobe_r * 0.84, lobe_r)
-		_append_smooth_icosphere(verts, norms, cols, b_end, lobe_scale, 1, crown_col, true)
+		var lobe_r: float = crown_r * (0.50 + 0.10 * sin(float(bi) * 1.9))
+		_append_leaf_cluster(leaf_verts, leaf_norms, leaf_cols, leaf_uvs, b_end, crown_center, lobe_r, ang, crown_col)
 
-	# Apex canopy cluster
-	var apex_pos := Vector3(0.0, trunk_h * 0.82 + crown_r * 0.12, 0.0)
-	var apex_r: float = crown_r * 0.58
-	_append_smooth_icosphere(verts, norms, cols, apex_pos, Vector3(apex_r, apex_r * 0.88, apex_r), 1, crown_col, true)
+	# Apex canopy leaf-card cluster
+	var apex_pos := Vector3(0.0, trunk_h * 0.84 + crown_r * 0.10, 0.0)
+	var apex_r: float = crown_r * 0.60
+	_append_leaf_cluster(leaf_verts, leaf_norms, leaf_cols, leaf_uvs, apex_pos, crown_center, apex_r, 0.75, crown_col)
 
-	return _finalize_array_mesh(verts, norms, cols)
+	return _finalize_producer_mesh(verts, norms, cols, leaf_verts, leaf_norms, leaf_cols, leaf_uvs)
 
 
 func build_mineral_mesh(rec: Dictionary, unit_size: bool = false) -> ArrayMesh:
@@ -538,6 +624,114 @@ func _finalize_array_mesh(verts: PackedVector3Array, norms: PackedVector3Array, 
 	if verts.size() > 0:
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	return mesh
+
+
+func _finalize_producer_mesh(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	leaf_verts: PackedVector3Array,
+	leaf_norms: PackedVector3Array,
+	leaf_cols: PackedColorArray,
+	leaf_uvs: PackedVector2Array
+) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	if verts.size() > 0:
+		var arr_wood: Array = []
+		arr_wood.resize(Mesh.ARRAY_MAX)
+		arr_wood[Mesh.ARRAY_VERTEX] = verts
+		arr_wood[Mesh.ARRAY_NORMAL] = norms
+		arr_wood[Mesh.ARRAY_COLOR] = cols
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr_wood)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, _ensure_material())
+	if leaf_verts.size() > 0:
+		var arr_leaf: Array = []
+		arr_leaf.resize(Mesh.ARRAY_MAX)
+		arr_leaf[Mesh.ARRAY_VERTEX] = leaf_verts
+		arr_leaf[Mesh.ARRAY_NORMAL] = leaf_norms
+		arr_leaf[Mesh.ARRAY_COLOR] = leaf_cols
+		arr_leaf[Mesh.ARRAY_TEX_UV] = leaf_uvs
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr_leaf)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, _ensure_leaf_material())
+	return mesh
+
+
+func _append_leaf_cluster(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	uvs: PackedVector2Array,
+	cluster_center: Vector3,
+	crown_center: Vector3,
+	lobe_r: float,
+	seed_ang: float,
+	col: Color
+) -> void:
+	var hw: float = lobe_r * 1.05
+	var hh: float = lobe_r * 0.92
+	# 4 crossed quads at varied yaw/pitch so the foliage cluster has 3D volume from every angle
+	var yaws: Array[float] = [seed_ang, seed_ang + PI * 0.5, seed_ang + PI * 0.25, seed_ang + PI * 0.75]
+	var tilts: Array[float] = [0.16, -0.18, 0.64, -0.58]
+	for qi in range(LEAF_CARDS_PER_CLUSTER):
+		var rot := Basis(Vector3.UP, yaws[qi]) * Basis(Vector3.RIGHT, tilts[qi])
+		var offset: Vector3 = rot.z * (lobe_r * 0.06 * (1.0 if (qi % 2) == 0 else -1.0))
+		_append_leaf_quad(verts, norms, cols, uvs, cluster_center + offset, crown_center, cluster_center, rot, hw, hh, col)
+
+
+func _append_leaf_quad(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	uvs: PackedVector2Array,
+	center: Vector3,
+	crown_center: Vector3,
+	cluster_center: Vector3,
+	rot: Basis,
+	hw: float,
+	hh: float,
+	col: Color
+) -> void:
+	var right: Vector3 = rot.x * hw
+	var up: Vector3 = rot.y * hh
+	# Quad corners: BL, BR, TR, TL (UV y=1 at bottom, y=0 at top of leaf sprig)
+	var p0: Vector3 = center - right - up
+	var p1: Vector3 = center + right - up
+	var p2: Vector3 = center + right + up
+	var p3: Vector3 = center - right + up
+	var uv0 := Vector2(0.0, 1.0)
+	var uv1 := Vector2(1.0, 1.0)
+	var uv2 := Vector2(1.0, 0.0)
+	var uv3 := Vector2(0.0, 0.0)
+
+	var pts: Array[Vector3] = [p0, p1, p2, p3]
+	var q_norms: Array[Vector3] = []
+	var q_cols: Array[Color] = []
+	q_norms.resize(4)
+	q_cols.resize(4)
+	var ref_span: float = maxf(hw, 1e-4)
+	for i in range(4):
+		var p: Vector3 = pts[i]
+		# Outward normal from crown center (blended with cluster center) for soft volumetric lighting
+		var out_v: Vector3 = (p - crown_center) * 0.65 + (p - cluster_center) * 0.35
+		if out_v.length_squared() < 1e-8:
+			out_v = Vector3.UP
+		var n: Vector3 = out_v.normalized()
+		q_norms[i] = n
+		# Subtle neutral AO from vertical/outward position (preserves INSTANCE_COLOR hue)
+		var ao: float = lerpf(0.78, 1.0, clampf(n.y * 0.5 + 0.5, 0.0, 1.0))
+		ao *= lerpf(0.90, 1.0, clampf((p - cluster_center).length() / (ref_span * 1.4), 0.0, 1.0))
+		q_cols[i] = Color(col.r * ao, col.g * ao, col.b * ao, col.a)
+
+	# Triangle 1: p0, p1, p2
+	verts.append(p0); verts.append(p1); verts.append(p2)
+	norms.append(q_norms[0]); norms.append(q_norms[1]); norms.append(q_norms[2])
+	cols.append(q_cols[0]); cols.append(q_cols[1]); cols.append(q_cols[2])
+	uvs.append(uv0); uvs.append(uv1); uvs.append(uv2)
+	# Triangle 2: p0, p2, p3
+	verts.append(p0); verts.append(p2); verts.append(p3)
+	norms.append(q_norms[0]); norms.append(q_norms[2]); norms.append(q_norms[3])
+	cols.append(q_cols[0]); cols.append(q_cols[2]); cols.append(q_cols[3])
+	uvs.append(uv0); uvs.append(uv2); uvs.append(uv3)
 
 
 func _push_flat_tri(
