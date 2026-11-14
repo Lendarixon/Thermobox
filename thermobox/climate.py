@@ -73,6 +73,8 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 # World data (class P) - every constant with its source
 # ---------------------------------------------------------------------------
 R_GAS = 8.314462618          # J/mol/K, CODATA 2018 exact
+K_BOLTZMANN = 1.380649e-23   # J/K, CODATA 2018 exact
+H_PLANCK = 6.62607015e-34    # J s, CODATA 2018 exact
 M_DRY_AIR = 0.0289647        # kg/mol, ISO 2533 dry air
 C_P_AIR = 1004.0             # J/kg/K, ISO 2533 dry air at 288 K
 L_VAP_H2O = 2.257e6          # J/kg, IAPWS: latent heat of vaporisation at 373 K
@@ -785,11 +787,18 @@ _FIRE_CACHE = {}
 
 
 def arrhenius_rate(T_K, Ea_J_mol):
-    """Rate constant k = exp(-Ea/(R T)) (s^-1); 0 for a non-positive Ea."""
-    t = np.asarray(T_K, dtype=np.float64)
+    """Rate constant k = (k_B T / h) exp(-Ea/(R T)) in s^-1.
+
+    The prefactor is the Eyring transition-state attempt frequency k_B T / h
+    (Eyring 1935, J. Chem. Phys. 3:107), built from CODATA constants only, so
+    the rate has units of s^-1 and no fitted pre-exponential is introduced.
+    A non-positive Ea is barrierless: k = k_B T / h.
+    """
+    t = np.maximum(np.asarray(T_K, dtype=np.float64), 1.0)
+    attempt = K_BOLTZMANN * t / H_PLANCK
     if Ea_J_mol <= 0.0:
-        return np.ones_like(t)
-    return np.exp(-float(Ea_J_mol) / (R_GAS * np.maximum(t, 1.0)))
+        return attempt
+    return attempt * np.exp(-float(Ea_J_mol) / (R_GAS * t))
 
 
 def _gas_name_to_cid(chem, gas_name):
