@@ -10,6 +10,9 @@ var world_w: int = 16
 var world_h: int = 16
 var world_seed: int = 1
 var planet_mean_t_k: float = 288.15
+var solvent_melt_k: float = -1.0
+var solvent_boil_k: float = -1.0
+var planet_t_span_k: float = 0.0
 
 var _elev: PackedFloat32Array = PackedFloat32Array()
 var _river: PackedFloat32Array = PackedFloat32Array()
@@ -18,6 +21,13 @@ var _liquid: PackedFloat32Array = PackedFloat32Array()
 var _temp_k: PackedFloat32Array = PackedFloat32Array()
 var _moist: PackedFloat32Array = PackedFloat32Array()
 var _bio: PackedFloat32Array = PackedFloat32Array()
+var _bio_kg: PackedFloat32Array = PackedFloat32Array()
+var _has_bio_kg: bool = false
+var _mineral_rgb: PackedColorArray = PackedColorArray()
+var _producer_col: Color = Color(0.5, 0.5, 0.5, 1.0)
+var _has_producer_col: bool = false
+var _solvent_ice_col: Color = Color(0.5, 0.5, 0.5, 1.0)
+var _has_solvent_ice_col: bool = false
 var _water: PackedByteArray = PackedByteArray()
 var _coast: PackedByteArray = PackedByteArray()
 var _has_data: bool = false
@@ -30,6 +40,38 @@ func set_from_overworld(ov: Dictionary) -> void:
 	var planet: Dictionary = ov.get("planet", {}) as Dictionary
 	planet_mean_t_k = float(planet.get("mean_T_K", 288.15))
 
+	solvent_melt_k = -1.0
+	solvent_boil_k = -1.0
+	_has_solvent_ice_col = false
+	_solvent_ice_col = Color(0.5, 0.5, 0.5, 1.0)
+	var solv_outer: Variant = planet.get("solvent", {})
+	if solv_outer is Dictionary:
+		var sd: Dictionary = solv_outer as Dictionary
+		var solv_inner: Dictionary = sd.get("solvent", {}) as Dictionary if sd.get("solvent", null) is Dictionary else sd
+		solvent_melt_k = float(solv_inner.get("mp_K", solv_inner.get("melt_K", sd.get("mp_K", sd.get("melt_K", -1.0)))))
+		solvent_boil_k = float(solv_inner.get("bp_K", solv_inner.get("boil_K", sd.get("bp_K", sd.get("boil_K", -1.0)))))
+		var ice_v: Variant = solv_inner.get("ice_rgb", solv_inner.get("solid_rgb", solv_inner.get("color_rgb", sd.get("ice_rgb", ov.get("solvent_ice_rgb", null)))))
+		if ice_v is Array and (ice_v as Array).size() >= 3:
+			var ia: Array = ice_v as Array
+			_solvent_ice_col = Color(clampf(float(ia[0]), 0.0, 1.0), clampf(float(ia[1]), 0.0, 1.0), clampf(float(ia[2]), 0.0, 1.0), 1.0)
+			_has_solvent_ice_col = true
+
+	planet_t_span_k = 0.0
+	var t_range_v: Variant = ov.get("T_range", planet.get("T_range", null))
+	if t_range_v is Array and (t_range_v as Array).size() >= 2:
+		var tr: Array = t_range_v as Array
+		planet_t_span_k = maxf(0.0, float(tr[1]) - float(tr[0]))
+	elif planet.has("T_max_K") and planet.has("T_min_K"):
+		planet_t_span_k = maxf(0.0, float(planet["T_max_K"]) - float(planet["T_min_K"]))
+
+	_has_producer_col = false
+	_producer_col = Color(0.5, 0.5, 0.5, 1.0)
+	var prod_v: Variant = ov.get("producer_rgb", null)
+	if prod_v is Array and (prod_v as Array).size() >= 3:
+		var pr: Array = prod_v as Array
+		_producer_col = Color(clampf(float(pr[0]), 0.0, 1.0), clampf(float(pr[1]), 0.0, 1.0), clampf(float(pr[2]), 0.0, 1.0), 1.0)
+		_has_producer_col = true
+
 	var n: int = world_w * world_h
 	_elev.resize(n)
 	_river.resize(n)
@@ -38,6 +80,8 @@ func set_from_overworld(ov: Dictionary) -> void:
 	_temp_k.resize(n)
 	_moist.resize(n)
 	_bio.resize(n)
+	_bio_kg.resize(n)
+	_mineral_rgb.resize(n)
 	_water.resize(n)
 	_coast.resize(n)
 
@@ -48,6 +92,8 @@ func set_from_overworld(ov: Dictionary) -> void:
 	_temp_k.fill(planet_mean_t_k)
 	_moist.fill(0.45)
 	_bio.fill(0.0)
+	_bio_kg.fill(0.0)
+	_mineral_rgb.fill(Color(0.5, 0.5, 0.5, 1.0))
 	_water.fill(0)
 	_coast.fill(0)
 
@@ -59,6 +105,11 @@ func set_from_overworld(ov: Dictionary) -> void:
 	_fill_float_grid(terrain.get("temperature_K", []), _temp_k)
 	_fill_float_grid(terrain.get("moisture", []), _moist)
 	_fill_float_grid(ov.get("bio_total", []), _bio)
+	var bio_kg_raw: Variant = ov.get("bio_kg", null)
+	_has_bio_kg = bio_kg_raw is Array
+	if _has_bio_kg:
+		_fill_float_grid(bio_kg_raw, _bio_kg)
+	_fill_color_grid(terrain.get("mineral_rgb", null), _mineral_rgb)
 	_fill_bool_grid(terrain.get("water", []), _water)
 	_fill_bool_grid(terrain.get("coast", []), _coast)
 	_has_data = not terrain.is_empty()
@@ -92,6 +143,92 @@ func _fill_bool_grid(raw: Variant, dst: PackedByteArray) -> void:
 			var base: int = y * world_w
 			for x: int in range(max_x):
 				dst[base + x] = 1 if bool(row[x]) else 0
+
+
+func _fill_color_grid(raw: Variant, dst: PackedColorArray) -> void:
+	if not (raw is Array):
+		return
+	var rows: Array = raw as Array
+	var max_y: int = mini(world_h, rows.size())
+	for y: int in range(max_y):
+		var row_v: Variant = rows[y]
+		if row_v is Array:
+			var row: Array = row_v as Array
+			var max_x: int = mini(world_w, row.size())
+			var base: int = y * world_w
+			for x: int in range(max_x):
+				var cv: Variant = row[x]
+				if cv is Array and (cv as Array).size() >= 3:
+					var ca: Array = cv as Array
+					dst[base + x] = Color(clampf(float(ca[0]), 0.0, 1.0), clampf(float(ca[1]), 0.0, 1.0), clampf(float(ca[2]), 0.0, 1.0), 1.0)
+
+
+func set_cell_mineral_color(cx: int, cy: int, col: Color) -> void:
+	if cx < 0 or cx >= world_w or cy < 0 or cy >= world_h or _mineral_rgb.is_empty():
+		return
+	_mineral_rgb[cy * world_w + cx] = Color(col.r, col.g, col.b, 1.0)
+
+
+func sample_mineral_color(x_m: float, z_m: float) -> Color:
+	if _mineral_rgb.is_empty():
+		return Color(0.5, 0.5, 0.5, 1.0)
+	var gx: float = clampf(x_m / CELL_SIZE_M - 0.5, 0.0, float(world_w - 1))
+	var gz: float = clampf(z_m / CELL_SIZE_M - 0.5, 0.0, float(world_h - 1))
+	var ix0: int = clampi(floori(gx), 0, world_w - 1)
+	var iz0: int = clampi(floori(gz), 0, world_h - 1)
+	var ix1: int = mini(ix0 + 1, world_w - 1)
+	var iz1: int = mini(iz0 + 1, world_h - 1)
+	var fx: float = gx - float(ix0)
+	var fz: float = gz - float(iz0)
+	var c00: Color = _mineral_rgb[iz0 * world_w + ix0]
+	var c10: Color = _mineral_rgb[iz0 * world_w + ix1]
+	var c01: Color = _mineral_rgb[iz1 * world_w + ix0]
+	var c11: Color = _mineral_rgb[iz1 * world_w + ix1]
+	return c00.lerp(c10, fx).lerp(c01.lerp(c11, fx), fz)
+
+
+func sample_bio_kg(x_m: float, z_m: float) -> float:
+	if not _has_bio_kg or _bio_kg.is_empty():
+		return 0.0
+	var gx: float = clampf(x_m / CELL_SIZE_M - 0.5, 0.0, float(world_w - 1))
+	var gz: float = clampf(z_m / CELL_SIZE_M - 0.5, 0.0, float(world_h - 1))
+	var ix0: int = clampi(floori(gx), 0, world_w - 1)
+	var iz0: int = clampi(floori(gz), 0, world_h - 1)
+	var ix1: int = mini(ix0 + 1, world_w - 1)
+	var iz1: int = mini(iz0 + 1, world_h - 1)
+	var fx: float = gx - float(ix0)
+	var fz: float = gz - float(iz0)
+	var b00: float = _bio_kg[iz0 * world_w + ix0]
+	var b10: float = _bio_kg[iz0 * world_w + ix1]
+	var b01: float = _bio_kg[iz1 * world_w + ix0]
+	var b11: float = _bio_kg[iz1 * world_w + ix1]
+	return lerpf(lerpf(b00, b10, fx), lerpf(b01, b11, fx), fz)
+
+
+static func canopy_cover_from_bio_kg(bio_kg: float) -> float:
+	# Physical canopy cover fraction from cell biomass (`eco.bio` in kg):
+	#   cell_area = CELL_SIZE_M^2 = 1e6 m^2
+	#   sigma_bio = bio_kg / cell_area  (kg/m^2)
+	#   From mechanisms.producer_individuals (Greenhill buckling + Yoda self-thinning),
+	#   a mature ~8 m tree has M_tree ~ 1500 kg and crown_r ~ 3.0 m -> A_crown = pi * r^2 ~ 28.3 m^2,
+	#   giving woody crown areal mass sigma_crown = M_tree / A_crown ~ 53.0 kg/m^2.
+	#   Photosynthetic foliage + understory mat is ~1% of woody stand mass
+	#   (sigma_foliage ~ 0.55 kg/m^2 at closed canopy, LAI ~ 2.5); by Beer-Lambert:
+	#   f_cover = 1.0 - exp(-sigma_bio / sigma_foliage).
+	if bio_kg <= 0.0:
+		return 0.0
+	var cell_area_m2: float = CELL_SIZE_M * CELL_SIZE_M
+	var sigma_bio: float = bio_kg / cell_area_m2
+	const SIGMA_FOLIAGE_KG_M2: float = 0.55
+	return clampf(1.0 - exp(-sigma_bio / SIGMA_FOLIAGE_KG_M2), 0.0, 0.92)
+
+
+func frost_scale_k() -> float:
+	if planet_t_span_k > 0.0:
+		return maxf(planet_t_span_k * 0.25, 1.0)
+	if solvent_melt_k > 0.0 and solvent_boil_k > solvent_melt_k:
+		return maxf((solvent_boil_k - solvent_melt_k) * 0.25, 1.0)
+	return 1.0
 
 
 func sim_cell_raw(pos_m: Vector3) -> Vector2i:
@@ -355,38 +492,23 @@ func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 	var f: Dictionary = sample_fields(x_m, z_m)
 	var temp_k: float = float(f["temp_K"])
 	var moist: float = clampf(float(f["moisture"]), 0.0, 1.0)
-	var bio: float = float(f["bio_total"])
-	var elev: float = float(f["elev"])
 
-	# Derive color strictly from physical fields (temperature, moisture, biomass, slope, elevation)
-	var arid_col := Color(0.68, 0.56, 0.41)
-	var moist_soil := Color(0.38, 0.34, 0.27)
-	var rock_col := Color(0.46, 0.45, 0.47)
-	var sand_col := Color(0.74, 0.68, 0.52)
-	var bio_col := Color(0.24, 0.52, 0.28)
-	var frost_col := Color(0.84, 0.91, 0.96)
-	var hot_col := Color(0.56, 0.30, 0.22)
+	# Derive surface color strictly from world data (mineral_rgb, producer_rgb, bio_kg,
+	# moisture darkening, and solvent melting point) without hardcoded Earth palettes.
+	var mineral_col: Color = sample_mineral_color(x_m, z_m)
+	var wet_f: float = 1.0 if h_m < WATER_SURFACE_M else moist * clampf(1.0 - slope, 0.0, 1.0)
+	var col: Color = mineral_col * lerpf(1.0, 0.62, wet_f)
 
-	var col: Color = arid_col.lerp(moist_soil, moist)
-	var bio_factor: float = clampf(bio / 18.0, 0.0, 1.0) * clampf(moist * 1.4, 0.15, 1.0)
-	col = col.lerp(bio_col, bio_factor * 0.85)
+	var f_cover: float = canopy_cover_from_bio_kg(sample_bio_kg(x_m, z_m))
+	var cliff_mask: float = 1.0 - clampf((slope - 0.22) / 0.26, 0.0, 1.0)
+	if h_m >= WATER_SURFACE_M and _has_producer_col and f_cover > 0.0:
+		col = col.lerp(_producer_col, f_cover * cliff_mask)
 
-	# Shorelines & underwater seabed
-	if h_m < WATER_SURFACE_M + 0.55:
-		var shore_t: float = clampf((WATER_SURFACE_M + 0.55 - h_m) / 1.4, 0.0, 1.0)
-		col = col.lerp(sand_col, shore_t * 0.78)
-
-	# Steep slopes and high ridges expose mineral rock
-	var rock_t: float = clampf(maxf((slope - 0.18) * 2.2, (elev - 0.68) * 2.1), 0.0, 1.0)
-	col = col.lerp(rock_col, rock_t * 0.88)
-
-	# Thermal tinting
-	if temp_k < 273.15:
-		var cold_t: float = clampf((273.15 - temp_k) / 35.0, 0.15, 0.92)
+	if solvent_melt_k > 0.0 and temp_k < solvent_melt_k and h_m >= WATER_SURFACE_M:
+		var frost_col: Color = _solvent_ice_col if _has_solvent_ice_col else mineral_col
+		var cold_t: float = clampf((solvent_melt_k - temp_k) / frost_scale_k(), 0.0, 0.92)
+		cold_t *= clampf(1.0 - slope * 1.5, 0.25, 1.0)
 		col = col.lerp(frost_col, cold_t)
-	elif temp_k > 325.0:
-		var heat_t: float = clampf((temp_k - 325.0) / 90.0, 0.0, 0.75)
-		col = col.lerp(hot_col, heat_t)
 
 	return col
 

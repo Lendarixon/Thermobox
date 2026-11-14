@@ -20,7 +20,8 @@ var _mineral_tex: ImageTexture = null
 var _mineral_dirty: bool = false
 var _bio_kg: PackedFloat32Array = PackedFloat32Array()
 var _has_bio_kg: bool = false
-var _producer_col: Color = Color(0.28, 0.48, 0.28)
+var _producer_col: Color = Color(0.5, 0.5, 0.5, 1.0)
+var _has_producer_col: bool = false
 
 
 func configure(tf: TerrainField, ov_data: Dictionary = {}) -> void:
@@ -73,6 +74,7 @@ func update_bio_from_overworld(ov_data: Dictionary) -> bool:
 	if prod_rgb is Array and (prod_rgb as Array).size() >= 3:
 		var pr: Array = prod_rgb as Array
 		_producer_col = Color(clampf(float(pr[0]), 0.0, 1.0), clampf(float(pr[1]), 0.0, 1.0), clampf(float(pr[2]), 0.0, 1.0), 1.0)
+		_has_producer_col = true
 	var bio_kg_grid: Variant = ov_data.get("bio_kg", null)
 	if not (bio_kg_grid is Array):
 		return false
@@ -90,28 +92,14 @@ func update_bio_from_overworld(ov_data: Dictionary) -> bool:
 
 
 func _cell_canopy_cover(bio_kg: float) -> float:
-	# Physical canopy cover fraction from cell biomass (`eco.bio` in kg):
-	#   cell_area = CELL_SIZE_M^2 = 1e6 m^2
-	#   sigma_bio = bio_kg / cell_area  (kg/m^2)
-	#   From mechanisms.producer_individuals (Greenhill buckling + Yoda self-thinning),
-	#   a mature ~8 m tree has M_tree ~ 1500 kg and crown_r ~ 3.0 m -> A_crown = pi * r^2 ~ 28.3 m^2,
-	#   giving woody crown areal mass sigma_crown = M_tree / A_crown ~ 53.0 kg/m^2.
-	#   Photosynthetic foliage + understory mat is ~1% of woody stand mass
-	#   (sigma_foliage ~ 0.55 kg/m^2 at closed canopy, LAI ~ 2.5); by Beer-Lambert:
-	#   f_cover = 1.0 - exp(-sigma_bio / sigma_foliage).
-	if bio_kg <= 0.0:
-		return 0.0
-	var cell_area_m2: float = TerrainField.CELL_SIZE_M * TerrainField.CELL_SIZE_M
-	var sigma_bio: float = bio_kg / cell_area_m2
-	const SIGMA_FOLIAGE_KG_M2: float = 0.55
-	return clampf(1.0 - exp(-sigma_bio / SIGMA_FOLIAGE_KG_M2), 0.0, 0.92)
+	return TerrainField.canopy_cover_from_bio_kg(bio_kg)
 
 
 func _update_composite_pixel(cx: int, cy: int) -> void:
 	if field == null or _base_mineral_img == null or _mineral_img == null:
 		return
 	var f_cover: float = _cell_canopy_cover(_bio_kg[cy * field.world_w + cx]) if _has_bio_kg else 0.0
-	if f_cover > 0.005:
+	if _has_producer_col and f_cover > 0.005:
 		# Encode canopy cover in alpha (0.5, 1.0] with producer_rgb so observer_terrain.gdshader
 		# updates orbital vegetation tint live without rebuilding LOD meshes.
 		_mineral_img.set_pixel(cx, cy, Color(_producer_col.r, _producer_col.g, _producer_col.b, 0.5 + 0.5 * f_cover))
@@ -137,6 +125,7 @@ func set_cell_mineral_color(cx: int, cy: int, col: Color) -> void:
 	if _base_mineral_img.get_pixel(cx, cy).is_equal_approx(target):
 		return
 	_base_mineral_img.set_pixel(cx, cy, target)
+	field.set_cell_mineral_color(cx, cy, target)
 	_update_composite_pixel(cx, cy)
 	_mineral_dirty = true
 
@@ -222,67 +211,28 @@ func _sample_bio_kg(x_m: float, z_m: float) -> float:
 
 func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 	if field == null:
-		return Color(0.45, 0.45, 0.42)
+		return Color(0.5, 0.5, 0.5, 1.0)
 	var f: Dictionary = field.sample_fields(x_m, z_m)
 	var temp_k: float = float(f["temp_K"])
 	var moist: float = clampf(float(f["moisture"]), 0.0, 1.0)
-	var bio: float = float(f["bio_total"])
-	var elev: float = float(f["elev"])
-	var river: float = float(f["river"])
 
-	# Rich physical-field color derivation (no hardcoded zone names):
-	# - Moisture controls arid ochre vs dark fertile loam
-	# - Biomass adds producer canopy tint derived from `eco.bio` & `optics.producer_rgb`
-	# - Temperature shifts cold toward alpine snow/ice and hot toward iron-oxide/basalt
-	# - Slope & elevation expose mineral rock strata
-	# - Depth below WATER_SURFACE_M transitions to sandy shore & seabed
-	var arid_col := Color(0.66, 0.50, 0.32)
-	var moist_soil := Color(0.32, 0.28, 0.20)
-	var rock_col := Color(0.38, 0.37, 0.39)
-	var dark_cliff := Color(0.24, 0.23, 0.25)
-	var sand_col := Color(0.76, 0.69, 0.50)
-	var seabed_col := Color(0.18, 0.26, 0.30)
-	var bio_col: Color = _producer_col
-	var lush_col: Color = _producer_col.darkened(0.22)
-	var frost_col := Color(0.90, 0.94, 0.98)
-	var hot_col := Color(0.54, 0.24, 0.15)
+	# Derive surface color strictly from world data (mineral_rgb, producer_rgb, bio_kg,
+	# moisture darkening, and solvent melting point) without hardcoded Earth palettes.
+	var mineral_col: Color = field.sample_mineral_color(x_m, z_m)
+	var wet_f: float = 1.0 if h_m < TerrainField.WATER_SURFACE_M else moist * clampf(1.0 - slope, 0.0, 1.0)
+	var col: Color = mineral_col * lerpf(1.0, 0.62, wet_f)
 
-	var col: Color = arid_col.lerp(moist_soil, moist)
-
-	# Canopy cover tinting from `eco.bio` & `optics.producer_rgb` is applied live via
-	# `u_mineral_tex` in `observer_terrain.gdshader` (see `_cell_canopy_cover`), so
-	# already-built orbit LOD meshes update immediately as simulation ticks advance.
-	var bio_kg: float = _sample_bio_kg(x_m, z_m) if _has_bio_kg else (bio * 600.0)
+	var bio_kg: float = _sample_bio_kg(x_m, z_m) if _has_bio_kg else field.sample_bio_kg(x_m, z_m)
 	var f_cover: float = _cell_canopy_cover(bio_kg)
-	# River valley fertility (only where producers actually exist)
-	if river > 0.20 and h_m >= TerrainField.WATER_SURFACE_M and f_cover > 0.01:
-		col = col.lerp(lush_col, clampf((river - 0.20) * 1.2, 0.0, 0.45))
+	var cliff_mask: float = 1.0 - clampf((slope - 0.22) / 0.26, 0.0, 1.0)
+	if h_m >= TerrainField.WATER_SURFACE_M and _has_producer_col and f_cover > 0.0:
+		col = col.lerp(_producer_col, f_cover * cliff_mask)
 
-	# Shorelines & underwater seabed (scaled to planetary meters, smoothstep to avoid vertex stair-steps)
-	var rel_h: float = h_m - TerrainField.WATER_SURFACE_M
-	if rel_h < 24.0:
-		var st_u: float = clampf((24.0 - rel_h) / 38.0, 0.0, 1.0)
-		var shore_t: float = st_u * st_u * (3.0 - 2.0 * st_u)
-		col = col.lerp(sand_col, shore_t * 0.72)
-	if rel_h < -8.0:
-		var dt_u: float = clampf((-8.0 - rel_h) / 180.0, 0.0, 1.0)
-		var deep_t: float = dt_u * dt_u * (3.0 - 2.0 * dt_u)
-		col = col.lerp(seabed_col, deep_t * 0.85)
-
-	# Steep slopes & high ridges expose mineral rock
-	var rock_t: float = clampf(maxf((slope - 0.14) * 2.4, (elev - 0.64) * 2.2), 0.0, 1.0)
-	var mineral: Color = rock_col.lerp(dark_cliff, clampf((slope - 0.22) * 2.5, 0.0, 1.0))
-	col = col.lerp(mineral, rock_t * 0.90)
-
-	# Thermal tinting (frost only where genuinely below freezing, weighted by altitude/cold)
-	if temp_k < 271.5 and rel_h > 0.0:
-		var cold_t: float = clampf((271.5 - temp_k) / 28.0, 0.0, 0.92)
-		# Steep cliffs shed snow
-		cold_t *= clampf(1.0 - (slope - 0.28) * 2.2, 0.25, 1.0)
+	if field.solvent_melt_k > 0.0 and temp_k < field.solvent_melt_k and h_m >= TerrainField.WATER_SURFACE_M:
+		var frost_col: Color = field._solvent_ice_col if field._has_solvent_ice_col else mineral_col
+		var cold_t: float = clampf((field.solvent_melt_k - temp_k) / field.frost_scale_k(), 0.0, 0.92)
+		cold_t *= clampf(1.0 - slope * 1.5, 0.25, 1.0)
 		col = col.lerp(frost_col, cold_t)
-	elif temp_k > 318.0:
-		var heat_t: float = clampf((temp_k - 318.0) / 70.0, 0.0, 0.78)
-		col = col.lerp(hot_col, heat_t)
 
 	return col
 

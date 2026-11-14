@@ -1499,6 +1499,7 @@ class WorldSession:
             for key in ("biome", "zone_label"):
                 if key in t:
                     terrain_payload[key] = np.asarray(t[key], dtype=np.int32).tolist()
+            terrain_payload["mineral_rgb"] = self._cell_mineral_rgb_grid()
             pl = geo.planet
             planet_payload = {
                 "solvent": _json_scalar(pl.get("solvent", {})),
@@ -2415,6 +2416,26 @@ class WorldSession:
             else:
                 out.append(e)
         return out
+
+    def _cell_mineral_rgb_grid(self) -> list[list[list[float]]]:
+        """Per-cell ground colour seen from orbit: the mass-weighted mean of the
+        optical colour (optics.compound_rgb under this star) of the cell's
+        mineral stock - the same stock mechanisms_patch splits into rock pieces.
+        Cells without mineral stock get the stock-weighted planet mean."""
+        s = self.sim
+        w, h = int(s.cfg.width), int(s.cfg.height)
+        elems = self._mineral_element_indices()
+        if not elems:
+            return []
+        t_eff = self._star_T_eff_K()
+        rgb = np.array([optics.compound_rgb(int(e), chem=s.chem, T_eff_K=t_eff) for e in elems], dtype=np.float64)
+        elem_mass = np.asarray(s.chem.elem_mass, dtype=np.float64)[elems]
+        kg = np.asarray(s.eco.stock, dtype=np.float64)[:, elems] * elem_mass[None, :]
+        tot = kg.sum(axis=1)
+        mean_all = (kg.sum(axis=0) @ rgb) / max(float(kg.sum()), 1e-30)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            cell = np.where(tot[:, None] > 0, (kg @ rgb) / np.maximum(tot[:, None], 1e-30), mean_all[None, :])
+        return np.round(cell, 4).reshape(h, w, 3).tolist()
 
     def agents_all(self) -> dict[str, Any]:
         """Fast vectorized snapshot of all living agents with cached body_shape."""
