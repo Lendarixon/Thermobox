@@ -156,7 +156,7 @@ func set_terrain_field(field: TerrainField, ov_data: Dictionary = {}, relief: Ob
 
 	# Water depth lookup only (shader reads .g). 250 m texels resolve the 1 km sim cells;
 	# 512² cost 13.8 s of GDScript on every world load.
-	_field_tex = _relief.build_field_texture(128)
+	_field_tex = _relief.build_field_texture(128, _lake_levels(TerrainField.CELL_SIZE_M))
 	_build_soil_texture(field, ov_data)
 	var min_tex: ImageTexture = _relief.flush_mineral_texture()
 	if min_tex != null:
@@ -267,6 +267,27 @@ func _rebuild_water_mesh() -> void:
 			indices.append(i00)
 			indices.append(i11)
 			indices.append(i01)
+	# Lakes (sim water cells not connected to the sea). A closed basin fills to its
+	# spill point: the surface of each connected lake is the lowest relief height on
+	# its shore (centres of the land cells bordering it), so the lake sits in its
+	# basin instead of a pit down to sea level.
+	if _field != null and _relief != null:
+		var cs: float = TerrainField.CELL_SIZE_M
+		# One surface per lake over its bounding box grown by one cell: any ground in
+		# that box lower than the spill level is under water (as it would be), and the
+		# higher shore hides the surface edge.
+		for lake: Dictionary in _lake_components(cs):
+			var r: Rect2i = lake["bbox"] as Rect2i
+			var ly_m: float = float(lake["level"])
+			var x0: float = float(r.position.x - 1) * cs
+			var z0: float = float(r.position.y - 1) * cs
+			var x1: float = float(r.end.x + 1) * cs
+			var z1: float = float(r.end.y + 1) * cs
+			var base: int = verts.size()
+			for c: Vector2 in [Vector2(x0, z0), Vector2(x1, z0), Vector2(x1, z1), Vector2(x0, z1)]:
+				verts.append(Vector3(c.x, ly_m, c.y))
+				norms.append(Vector3.UP)
+			indices.append_array(PackedInt32Array([base, base + 1, base + 2, base, base + 2, base + 3]))
 	var arr: Array = []
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = verts
@@ -620,3 +641,48 @@ func _reap_tasks() -> void:
 		else:
 			live.append(t)
 	_task_ids = live
+
+
+## Spill level (m) per lake cell: flood-fill each lake, level = min relief height of
+## the land cells on its shore (a basin overflows at its lowest rim).
+func _lake_levels(cs: float) -> Dictionary:
+	var out: Dictionary = {}
+	for lake: Dictionary in _lake_components(cs):
+		for c: Vector2i in lake["cells"]:
+			out[c] = float(lake["level"])
+	return out
+
+
+func _lake_components(cs: float) -> Array:
+	var lakes: Array = []
+	var out: Dictionary = {}
+	var seen: Dictionary = {}
+	for y0: int in range(_field.world_h):
+		for x0: int in range(_field.world_w):
+			var k0 := Vector2i(x0, y0)
+			if seen.has(k0) or not _field.is_lake_cell(x0, y0):
+				continue
+			var comp: Array[Vector2i] = []
+			var stack: Array[Vector2i] = [k0]
+			seen[k0] = true
+			var rim: float = INF
+			while not stack.is_empty():
+				var c: Vector2i = stack.pop_back()
+				comp.append(c)
+				for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var n: Vector2i = c + d
+					if n.x < 0 or n.y < 0 or n.x >= _field.world_w or n.y >= _field.world_h:
+						continue
+					if _field.is_lake_cell(n.x, n.y):
+						if not seen.has(n):
+							seen[n] = true
+							stack.append(n)
+					elif _field._cell_water(n.x, n.y) < 0.5:
+						rim = minf(rim, _relief.height_m((float(n.x) + 0.5) * cs, (float(n.y) + 0.5) * cs, 1))
+			if rim == INF:
+				continue
+			var bb := Rect2i(comp[0], Vector2i.ONE)
+			for c: Vector2i in comp:
+				bb = bb.expand(c).expand(c + Vector2i.ONE)
+			lakes.append({"cells": comp, "level": rim, "bbox": bb})
+	return lakes

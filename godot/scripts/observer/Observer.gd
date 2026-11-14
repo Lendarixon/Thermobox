@@ -505,6 +505,18 @@ func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
 			sum_mass += m
 		if sum_mass > 0.0:
 			var com: Vector3 = sum_pos / sum_mass
+			# Frame a real body, not the empty centroid of a 1 km cell: the agent of
+			# this cell nearest to the mass centre.
+			var best_d: float = INF
+			for rec_v2: Variant in arr:
+				var ad2: Dictionary = (rec_v2 as Dictionary).get("data", {}) as Dictionary
+				if not (ad2.has("x_m") and ad2.has("z_m")):
+					continue
+				var p2 := Vector3(float(ad2["x_m"]), 0.0, float(ad2["z_m"]))
+				var d2: float = p2.distance_squared_to(com)
+				if d2 < best_d and relief.height_m(p2.x, p2.z, 4) > TerrainField.WATER_SURFACE_M:
+					best_d = d2
+					com = p2
 			com.y = relief.height_m(com.x, com.z, 4)
 			if com.y > TerrainField.WATER_SURFACE_M:
 				return com

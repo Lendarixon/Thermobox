@@ -30,6 +30,8 @@ var _has_producer_col: bool = false
 var _solvent_ice_col: Color = Color(0.5, 0.5, 0.5, 1.0)
 var _has_solvent_ice_col: bool = false
 var _water: PackedByteArray = PackedByteArray()
+## Water cells connected to the map edge (the sea); the rest are lakes with their own level.
+var _ocean: PackedByteArray = PackedByteArray()
 var _coast: PackedByteArray = PackedByteArray()
 var _has_data: bool = false
 
@@ -115,6 +117,7 @@ func set_from_overworld(ov: Dictionary) -> void:
 	_fill_bool_grid(terrain.get("water", []), _water)
 	_fill_bool_grid(terrain.get("coast", []), _coast)
 	_has_data = not terrain.is_empty()
+	_compute_ocean_mask()
 	sea_level_elev = _compute_sea_level_elev()
 
 
@@ -604,3 +607,44 @@ func prop_world_pos(sim_cx: int, sim_cy: int, lx: int, ly: int, grid_size: int, 
 	var wz_m: float = float(sim_cy) * CELL_SIZE_M + (float(ly) + 0.5) * cell_step_m + jz
 	var wy_m: float = height_m(wx_m, wz_m, 4)
 	return Vector3(wx_m, wy_m, wz_m)
+
+
+## Flood fill over sim `terrain.water` from the map edge (outside the map is sea).
+## A water cell not reached is a lake: its surface is at its own elevation, not sea level.
+func _compute_ocean_mask() -> void:
+	var n: int = world_w * world_h
+	_ocean = PackedByteArray()
+	_ocean.resize(n)
+	if _water.size() < n:
+		return
+	var stack: Array[int] = []
+	for cy: int in range(world_h):
+		for cx: int in range(world_w):
+			if (cx == 0 or cy == 0 or cx == world_w - 1 or cy == world_h - 1) and _water[cy * world_w + cx] != 0:
+				_ocean[cy * world_w + cx] = 1
+				stack.append(cy * world_w + cx)
+	while not stack.is_empty():
+		var i: int = stack.pop_back()
+		var x: int = i % world_w
+		var y: int = i / world_w
+		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var nx: int = x + d.x
+			var ny: int = y + d.y
+			if nx < 0 or ny < 0 or nx >= world_w or ny >= world_h:
+				continue
+			var j: int = ny * world_w + nx
+			if _water[j] != 0 and _ocean[j] == 0:
+				_ocean[j] = 1
+				stack.append(j)
+
+
+func _cell_ocean(cx: int, cy: int) -> float:
+	if cx < 0 or cx >= world_w or cy < 0 or cy >= world_h:
+		return 1.0
+	if not _has_data or _ocean.is_empty():
+		return _cell_water(cx, cy)
+	return float(_ocean[cy * world_w + cx])
+
+
+func is_lake_cell(cx: int, cy: int) -> bool:
+	return _cell_water(cx, cy) > 0.5 and _cell_ocean(cx, cy) < 0.5

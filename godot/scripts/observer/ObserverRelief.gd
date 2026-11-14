@@ -162,10 +162,12 @@ func height_m(x_m: float, z_m: float, octaves: int = 4) -> float:
 	var r11: float = field._cell_rough(ix + 1, iz + 1)
 	var rough: float = lerpf(lerpf(r00, r10, ux), lerpf(r01, r11, ux), uz)
 
-	var w00: float = field._cell_water(ix, iz)
-	var w10: float = field._cell_water(ix + 1, iz)
-	var w01: float = field._cell_water(ix, iz + 1)
-	var w11: float = field._cell_water(ix + 1, iz + 1)
+	# Sea-level shoreline only for sea cells; a lake keeps its own elevation
+	# (its surface is drawn at that height by PlanetQuadtreeTerrain).
+	var w00: float = field._cell_ocean(ix, iz)
+	var w10: float = field._cell_ocean(ix + 1, iz)
+	var w01: float = field._cell_ocean(ix, iz + 1)
+	var w11: float = field._cell_ocean(ix + 1, iz + 1)
 	var water_f: float = lerpf(lerpf(w00, w10, ux), lerpf(w01, w11, ux), uz)
 
 	# Smooth macro elevation from sim data using sea_level_elev derived from terrain.water/elevation.
@@ -263,7 +265,9 @@ func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 	return col
 
 
-func build_field_texture(res: int = 256) -> ImageTexture:
+## `lake_levels`: Vector2i cell -> lake surface height (m); depth there is measured
+## from the lake surface instead of sea level.
+func build_field_texture(res: int = 256, lake_levels: Dictionary = {}) -> ImageTexture:
 	var img := Image.create(res, res, false, Image.FORMAT_RGBA8)
 	if field == null:
 		img.fill(Color(0.5, 0.0, 0.5, 0.0))
@@ -277,7 +281,12 @@ func build_field_texture(res: int = 256) -> ImageTexture:
 			var h: float = height_m(wx, wz, 2)
 			var f: Dictionary = field.sample_fields(wx, wz)
 			var h_norm: float = clampf((h - TerrainField.WATER_SURFACE_M) / 1400.0 * 0.5 + 0.5, 0.0, 1.0)
-			var depth_norm: float = clampf((TerrainField.WATER_SURFACE_M - h) / 420.0, 0.0, 1.0)
+			var surf_m: float = TerrainField.WATER_SURFACE_M
+			if not lake_levels.is_empty():
+				var lk := Vector2i(clampi(int(wx / TerrainField.CELL_SIZE_M), 0, field.world_w - 1), clampi(int(wz / TerrainField.CELL_SIZE_M), 0, field.world_h - 1))
+				if lake_levels.has(lk):
+					surf_m = float(lake_levels[lk])
+			var depth_norm: float = clampf((surf_m - h) / 420.0, 0.0, 1.0)
 			var temp_norm: float = clampf((float(f["temp_K"]) - 230.0) / 110.0, 0.0, 1.0)
 			var bio_norm: float = clampf(float(f["bio_total"]) / 16.0, 0.0, 1.0)
 			img.set_pixel(px, pz, Color(h_norm, depth_norm, temp_norm, bio_norm))
