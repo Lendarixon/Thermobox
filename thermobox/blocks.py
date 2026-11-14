@@ -51,6 +51,7 @@ from thermobox.contracts import (
     A_IDLE,
     A_MOVE,
     A_OFFER,
+    G_CARRY,
     G_METAB,
     G_SPEED,
     INV_SLOTS,
@@ -63,9 +64,13 @@ from thermobox.contracts import (
     P_STABILITY,
     P_TOXICITY,
 )
+from thermobox import genetics
 from thermobox import inventory as inv
 from thermobox import matter_effects
+from thermobox.climate import _compound_gas_name, _gas_name_to_cid, fire_route
+from thermobox.fire import cp_from_atoms, eyring_rate, parcel_ignition
 from thermobox.physics.thermo import K_B
+from thermobox.planet_gen import T_REF_K
 
 
 # ---------------- Physical Constants (Reduced Units) ----------------
@@ -573,48 +578,117 @@ class MatterDepositState:
             env_temp_K=env_temp_K,
         )
 
-    def step_combustion_and_cooling(self, chem: Any, rng: np.random.Generator) -> int:
-        """Advance exothermic reactions (fire/combustion) in cells with hot deposits, plus passive cooling.
+    def step_combustion_and_cooling(self, chem: Any, rng: np.random.Generator, sim: Any = None) -> int:
+        """Advance exothermic oxidation (fire/combustion) via Eyring kinetics, plus passive cooling.
 
-        A reaction runs if:
-        1. Cell has deposited compounds that form a valid exothermic reaction in `chem`.
-        2. Temperature T >= activation proxy (barrier / (3 * K_B)) or Arrhenius rate_factor > 0.1.
-        3. `chem.react` succeeds (strictly conserving mass & energy).
-        Returns count of reactions fired.
+        Reuses ``thermobox.fire`` (Eyring rate ``k_B*T/h * exp(-Ea/(R*T))``, Dulong-Petit
+        ``cp_from_atoms``) and ``thermobox.climate.fire_route`` with the cell's atmospheric
+        oxidizer (``chem.ox_cid`` / ``climate_state.gas_mol``). Combustion heat warms the
+        products; products and unburned fuel remain in the cell.
+        Returns count of combustion events fired.
         """
         fired = 0
+        sim_ref = sim if sim is not None else getattr(self, "_sim", None)
+        climate_state = getattr(sim_ref, "climate_state", None) if sim_ref is not None else None
+        ox_cid = getattr(chem, "ox_cid", None)
+        if ox_cid is None and climate_state is not None:
+            ox_cid = _gas_name_to_cid(chem, "O2")
+        ox_i = None
+        if climate_state is not None and "O2" in getattr(climate_state, "species", ()):
+            ox_i = climate_state.index("O2")
+
+        pm = float(getattr(getattr(sim_ref, "eco", None), "parcel_moles", 0.0) or 0.0)
+        if pm <= 0.0:
+            pm = 1.0
+        tpd = max(1, int(getattr(getattr(sim_ref, "cfg", None), "ticks_per_day", TICKS_PER_DAY)))
+        dt_s = 86400.0 / float(tpd)
+        t_ref_k = float(T_REF_K)
+
         active_cells = np.flatnonzero(np.any((self.cm_cid >= 0) & (self.cm_qty > 0.0), axis=1))
         for cell in active_cells:
             cell = int(cell)
-            mask = (self.cm_cid[cell] >= 0) & (self.cm_qty[cell] > 0.0)
-            cids = [int(c) for c in self.cm_cid[cell][mask]]
-            qtys = {int(c): float(q) for c, q in zip(self.cm_cid[cell][mask], self.cm_qty[cell][mask])}
-            t_mean = self.cell_mean_temp(cell)
-            if len(cids) >= 1 and t_mean > self.cell_temp[cell]:
-                rxns = chem.candidate_reactions(cids, rng, join_trials=2, exchange=True)
-                for rxn in rxns:
-                    if rxn.dG >= 0.0:
+            t_air_k = float(climate_state.T_air_K[cell]) if climate_state is not None else t_ref_k
+            if ox_cid is not None and int(ox_cid) >= 0:
+                for s in range(4):
+                    cid_s = int(self.cm_cid[cell, s])
+                    qty_s = float(self.cm_qty[cell, s])
+                    if cid_s < 0 or qty_s <= 0.0 or cid_s == int(ox_cid):
                         continue
-                    # Thermal activation: the deposit's own Dulong-Petit thermal energy
-                    # (3 k_B per atom) must cover the reaction barrier; no separate proxy.
-                    if t_mean * K_B * 3.0 < rxn.barrier:
+                    t_slot_sim = float(self.cm_temp[cell, s])
+                    dT_sim = t_slot_sim - float(self.cell_temp[cell])
+                    t_slot_k = max(1.0, t_air_k + dT_sim * t_ref_k)
+                    if t_slot_sim <= float(self.cell_temp[cell]) and t_slot_k <= t_air_k:
                         continue
-                    if all(qtys.get(rc, 0.0) >= rq for rc, rq in rxn.consumes.items()):
-                        e_in = float(rxn.barrier)
-                        res = chem.react(qtys, rxn, e_in, T=t_mean)
-                        if res.ok:
-                            for rc, rq in rxn.consumes.items():
-                                self.pickup(cell, rc, float(rq))
-                            heat_total = float(res.heat) + float(res.released)
-                            prod_cp = sum(
-                                compound_heat_capacity(chem, pc) * float(pq)
-                                for pc, pq in res.produced.items()
-                            )
-                            new_t = t_mean + heat_total / max(prod_cp, 1e-6)
-                            for pc, pq in res.produced.items():
-                                self.deposit(cell, pc, float(pq), new_t, chem)
-                            fired += 1
-                            break
+                    route = fire_route(chem, cid_s, int(ox_cid))
+                    if route is None:
+                        continue
+                    ea = float(route["Ea_J_mol"])
+                    dh = float(route["dH_J_mol"])
+                    stoich = route["stoich"]
+                    ox_need = float(stoich["ox"])
+                    if climate_state is not None and ox_i is not None:
+                        ox_avail_mol = float(climate_state.gas_mol[cell, ox_i])
+                    else:
+                        ox_avail_mol = sum(
+                            float(self.cm_qty[cell, j]) * pm
+                            for j in range(4)
+                            if int(self.cm_cid[cell, j]) == int(ox_cid) and float(self.cm_qty[cell, j]) > 0.0
+                        )
+                    if ox_need > 0.0 and ox_avail_mol <= 0.0:
+                        continue
+                    fuel_mol = qty_s * pm
+                    k_rate = eyring_rate(t_slot_k, ea)
+                    burn_mol = min(fuel_mol, fuel_mol * k_rate * dt_s)
+                    if ox_need > 0.0:
+                        burn_mol = min(burn_mol, ox_avail_mol / ox_need)
+                    # Same kinetics floor as climate.ignite_and_burn: >= 1 mol per tick.
+                    if burn_mol < 1.0:
+                        continue
+                    burn_parcels = min(qty_s, burn_mol / pm)
+                    if burn_parcels <= 0.0:
+                        continue
+                    ox_consumed_mol = ox_need * burn_mol
+                    ox_consumed_parcels = ox_consumed_mol / pm
+
+                    # Consume fuel from this specific slot (not pickup(), which picks first matching slot)
+                    rem = qty_s - burn_parcels
+                    if rem <= 1e-9:
+                        self.cm_qty[cell, s] = 0.0
+                        self.cm_cid[cell, s] = -1
+                        self.cm_temp[cell, s] = np.float32(self.cell_temp[cell])
+                        self.cm_cohesion[cell, s] = 0.0
+                    else:
+                        self.cm_qty[cell, s] = np.float32(rem)
+
+                    # Consume atmospheric oxidant (and keep body_boundary consistent with MatterLayer)
+                    if climate_state is not None and ox_i is not None:
+                        climate_state.gas_mol[cell, ox_i] = max(0.0, float(climate_state.gas_mol[cell, ox_i]) - ox_consumed_mol)
+                        if self.matter_layer is not None and sim_ref is not None and hasattr(sim_ref, "body_boundary"):
+                            ox_atoms = np.bincount(chem.graph(int(ox_cid))[0], minlength=sim_ref.cfg.n_elements).astype(np.float64)
+                            sim_ref.body_boundary[:sim_ref.cfg.n_elements] -= ox_atoms * ox_consumed_parcels
+                    elif ox_consumed_parcels > 0.0:
+                        self.pickup(cell, int(ox_cid), ox_consumed_parcels)
+
+                    heat_j = max(0.0, -dh * burn_mol)
+                    prod_cp_j_k = 0.0
+                    for pc_id, coef in stoich["products"].items():
+                        p_atoms, _ = chem.graph(int(pc_id))
+                        prod_cp_j_k += cp_from_atoms(len(p_atoms)) * (float(coef) * burn_mol)
+                    new_t_k = t_slot_k + heat_j / max(prod_cp_j_k, 1e-6)
+                    new_t_sim = float(self.cell_temp[cell]) + (new_t_k - t_air_k) / t_ref_k
+                    for pc_id, coef in stoich["products"].items():
+                        pq_parcels = float(coef) * burn_parcels
+                        dep = self.deposit(cell, int(pc_id), pq_parcels, new_t_sim, chem)
+                        rem_p = pq_parcels - dep
+                        if rem_p > 1e-12 and climate_state is not None:
+                            gname = _compound_gas_name(chem, int(pc_id))
+                            if gname is not None and gname in getattr(climate_state, "species", ()):
+                                climate_state.gas_mol[cell, climate_state.index(gname)] += rem_p * pm
+                                if self.matter_layer is not None and sim_ref is not None and hasattr(sim_ref, "body_boundary"):
+                                    p_atoms = np.bincount(chem.graph(int(pc_id))[0], minlength=sim_ref.cfg.n_elements).astype(np.float64)
+                                    sim_ref.body_boundary[:sim_ref.cfg.n_elements] += p_atoms * rem_p
+                    fired += 1
+
             # Passive lumped-capacitance cooling toward the cell's air temperature:
             # dT/dt = -(T - T_air) / (m*c_p*R_conv); the fraction closed in one tick is
             # 1 - exp(-dt/tau), computed from the deposit's own mass and heat capacity.
@@ -853,6 +927,7 @@ class BlockVM:
         Returns {agent_idx: action_dict} compatible with Sim.step().
         """
         idx = np.asarray(idx, dtype=np.int32)
+        matter._sim = sim
         n = len(idx)
         actions: dict[int, dict[str, Any]] = {}
         if n == 0:
@@ -1104,25 +1179,78 @@ class BlockVM:
                     continue
 
                 if op == B_OPS["APPLY_HEAT"]:
-                    # Transfer thermal energy from agent store to deposited or carried matter
-                    # The instruction's argument is the energy it transfers per unit mass
-                    # (in energy units); the transfer itself is what the body pays.
+                    # Transfer thermal energy from agent store to a liftable/ignitable hot parcel
+                    # (split off into its own slot with its own temperature, conserving mass & energy).
                     req_e_per_m = max(0.0, float(abs(pb) if pb != 0 else 1))
+                    pm = float(getattr(getattr(sim, "eco", None), "parcel_moles", 0.0) or 0.0)
+                    if pm <= 0.0:
+                        pm = 1.0
+                    climate_state = getattr(sim, "climate_state", None)
+                    tpd = max(1, int(getattr(sim.cfg, "ticks_per_day", TICKS_PER_DAY)))
+                    dt_s = 86400.0 / float(tpd)
+                    ox_cid = getattr(sim.chem, "ox_cid", None)
                     # Prefer deposited matter in cell; fallback to carried slot 0
                     c_mask = (matter.cm_cid[cell] >= 0) & (matter.cm_qty[cell] > 0.0)
                     if np.any(c_mask):
-                        s0 = int(np.flatnonzero(c_mask)[0])
+                        active_slots = np.flatnonzero(c_mask)
+                        s0 = int(active_slots[pa % len(active_slots)])
                         cid = int(matter.cm_cid[cell, s0])
                         qty = float(matter.cm_qty[cell, s0])
-                        m_tot = qty * float(sim.chem.mass(cid))
-                        dE = min(float(a["energy"][i]) * 0.5, req_e_per_m * m_tot)
-                        if dE > 0.0:
+                        carry_cap = float(genetics.trait(a["genome"][i], G_CARRY))
+                        if pm > 1.0:
+                            mass_per_parcel_kg = max(1e-9, float(sim.chem.mass(cid)) * (pm / 1000.0))
+                            max_handle_qty = min(carry_cap, BODY_MASS_KG / mass_per_parcel_kg)
+                        else:
+                            max_handle_qty = carry_cap
+                        handled_qty = min(qty, max_handle_qty)
+                        m_handled = handled_qty * float(sim.chem.mass(cid))
+                        dE = min(float(a["energy"][i]) * 0.5, req_e_per_m * m_handled)
+                        if dE > 0.0 and handled_qty > 0.0:
+                            qty_heat = handled_qty
+                            route = fire_route(sim.chem, cid, int(ox_cid)) if (ox_cid is not None and int(ox_cid) >= 0 and cid != int(ox_cid)) else None
+                            if route is not None and (pm > 1.0 or climate_state is not None):
+                                e_j = dE * joules_per_energy_unit(bm)
+                                t_air_k = float(climate_state.T_air_K[cell]) if climate_state is not None else float(T_REF_K)
+                                atoms_f, _ = sim.chem.graph(cid)
+                                cp_mol = cp_from_atoms(len(atoms_f))
+                                # Use 1.0 s (SI unit of Eyring rate s^-1) as the ignition pulse so the
+                                # heated parcel reaches self-sustaining combustion within the tick.
+                                ig = parcel_ignition(
+                                    e_j,
+                                    handled_qty * pm,
+                                    t_air_k,
+                                    float(route["Ea_J_mol"]),
+                                    float(route["dH_J_mol"]),
+                                    cp_mol,
+                                    1.0,
+                                )
+                                if float(ig["n_p_mol"]) > 0.0:
+                                    qty_heat = min(handled_qty, float(ig["n_p_mol"]) / pm)
+
                             cp = compound_heat_capacity(sim.chem, cid)
-                            dT = dE / max(qty * cp, 1e-6)
+                            free_slots = [s for s in range(4) if matter.cm_cid[cell, s] < 0 or matter.cm_qty[cell, s] <= 0.0]
+                            if qty_heat < qty - 1e-9 and free_slots:
+                                rem_f32 = float(np.float32(qty - qty_heat))
+                                split_qty = qty - rem_f32
+                                if split_qty > 0.0 and rem_f32 > 1e-9:
+                                    s_hot = free_slots[0]
+                                    t_old = float(matter.cm_temp[cell, s0])
+                                    coh_old = float(matter.cm_cohesion[cell, s0])
+                                    matter.cm_qty[cell, s0] = np.float32(rem_f32)
+                                    matter.cm_cid[cell, s_hot] = cid
+                                    matter.cm_qty[cell, s_hot] = np.float32(split_qty)
+                                    matter.cm_cohesion[cell, s_hot] = np.float32(coh_old)
+                                    dT = dE / max(split_qty * cp, 1e-6)
+                                    matter.cm_temp[cell, s_hot] = np.float32(t_old + dT)
+                                else:
+                                    dT = dE / max(qty * cp, 1e-6)
+                                    matter.cm_temp[cell, s0] = np.float32(float(matter.cm_temp[cell, s0]) + dT)
+                            else:
+                                dT = dE / max(qty * cp, 1e-6)
+                                matter.cm_temp[cell, s0] = np.float32(float(matter.cm_temp[cell, s0]) + dT)
                             a["energy"][i] -= np.float32(dE)
                             step_cost[k] += np.float32(dE)
                             batch_heat += float(dE)
-                            matter.cm_temp[cell, s0] = np.float32(float(matter.cm_temp[cell, s0]) + dT)
                             state.total_heat_calls += 1
                     else:
                         for s in range(INV_SLOTS):

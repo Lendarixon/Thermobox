@@ -188,3 +188,85 @@ def test_journal_is_one_line_per_call():
     assert "\n" not in line
     assert payload["tick"] == sim.tick
     assert "sequences" in payload and "programs" in payload and "by_generation" in payload
+
+
+# ---------------- agent-made fire (B6) ----------------
+
+def test_hot_parcel_split_conserves_mass_and_energy():
+    """APPLY_HEAT on a large combustible deposit splits off a hot parcel into its own slot."""
+    from thermobox.godot_bridge import WorldSession
+
+    s = WorldSession.create(seed=1, size="small", with_player=False, flags="matter_effects,modifiers,diurnal,climate")
+    sim = s.sim
+    sim.cfg.blocks = True
+    sim._init_blocks()
+
+    alive = np.flatnonzero(sim.a["alive"])
+    i = int(alive[0])
+    cell = int(sim.a["y"][i]) * int(sim.cfg.width) + int(sim.a["x"][i])
+    fuel_cid = int(sim.food_cid)
+    sim.matter_state.deposit(cell, fuel_cid, 10.0, float(sim.matter_state.cell_temp[cell]), sim.chem)
+    m_before = sim.matter_state.cell_total_mass(cell, sim.chem)
+    sim.a["energy"][i] = 20.0
+    e_before = float(sim.a["energy"][i])
+
+    sim.block_state.programs[i] = B.make_block_program([
+        (B.B_OPS["APPLY_HEAT"], 0, 5, 0),
+        (B.B_OPS["HALT"], 0, 0, 0),
+    ])
+    sim.block_vm.run_batch(sim, sim.block_state, sim.matter_state, np.array([i], dtype=np.int32))
+
+    m_after = sim.matter_state.cell_total_mass(cell, sim.chem)
+    dE = e_before - float(sim.a["energy"][i])
+    assert dE > 0.0
+    assert m_after == pytest.approx(m_before, rel=1e-5, abs=1e-5)
+
+    # A separate hot parcel slot was split off with elevated temperature
+    slots = [s_idx for s_idx in range(4) if sim.matter_state.cm_cid[cell, s_idx] == fuel_cid and sim.matter_state.cm_qty[cell, s_idx] > 0.0]
+    assert len(slots) == 2
+    temps = [float(sim.matter_state.cm_temp[cell, s_idx]) for s_idx in slots]
+    assert max(temps) > float(sim.matter_state.cell_temp[cell]) + 1.0
+
+
+def test_agent_made_fire_via_eyring_and_oxidant():
+    """Agent heating deposited fuel ignites via Eyring kinetics + atmospheric O2; without heat -> 0."""
+    from thermobox.godot_bridge import WorldSession
+
+    def _run_case(with_heat: bool):
+        s = WorldSession.create(seed=1, size="small", with_player=False, flags="matter_effects,modifiers,diurnal,climate")
+        sim = s.sim
+        sim.cfg.blocks = True
+        sim._init_blocks()
+        alive = np.flatnonzero(sim.a["alive"])
+        i = int(alive[0])
+        sim.a["id"][i] = sim.decide_period - 1
+        cell = int(sim.a["y"][i]) * int(sim.cfg.width) + int(sim.a["x"][i])
+        for j in alive.tolist():
+            if j != i:
+                sim.block_state.programs[j] = B.make_block_program([(B.B_OPS["HALT"], 0, 0, 0)])
+        fuel_cid = int(sim.food_cid)
+        dep = sim.matter_state.deposit(cell, fuel_cid, 25.0, float(sim.matter_state.cell_temp[cell]), sim.chem)
+        sim._mass_initial += dep * float(sim.chem.mass(fuel_cid))
+        old_e = float(sim.a["energy"][i])
+        sim.a["energy"][i] = 20.0
+        sim._energy_boundary += 20.0 - old_e
+        if with_heat:
+            sim.block_state.programs[i] = B.make_block_program([
+                (B.B_OPS["APPLY_HEAT"], 0, 5, 0),
+                (B.B_OPS["HALT"], 0, 0, 0),
+            ])
+        else:
+            sim.block_state.programs[i] = B.make_block_program([
+                (B.B_OPS["HALT"], 0, 0, 0),
+            ])
+        for _ in range(5):
+            sim.step()
+        return sim
+
+    sim_heat = _run_case(True)
+    sim_cold = _run_case(False)
+    assert sim_heat.block_stats.get("combustions", 0) > 0
+    assert sim_heat.block_state.total_heat_calls > 0
+    assert sim_cold.block_stats.get("combustions", 0) == 0
+    assert abs(sim_heat.ledger()["mass_drift"]) < 1e-9
+    assert abs(sim_cold.ledger()["mass_drift"]) < 1e-9
