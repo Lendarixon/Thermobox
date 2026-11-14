@@ -1,4 +1,5 @@
 # START HERE — Thermobox, for an AI agent continuing the work (written 2026-10-29 by the lead, Claude)
+**Сначала: [NEXT_AGENT_PLAN.md](NEXT_AGENT_PLAN.md) (что делать по порядку) и [ENGINE_HANDOFF.md](ENGINE_HANDOFF.md) (цель и состояние). Всё ниже может быть устаревшим.**
 
 Owner: Russian-speaking, wants dense honest reports, parallel work, nothing pushed to any remote, everything inside `C:\Users\ninja\Desktop\Thermobox`. Language of owner-facing text: Russian. Never claim more than was measured; label every result as MEASURED (you ran it), WORKER-CLAIMED (someone else said so), or HYPOTHESIS.
 

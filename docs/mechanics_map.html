@@ -1,0 +1,396 @@
+<title>Карта механик Thermobox</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a working board. Sticky toolbar, table or graph on one board, annotation layer drawn over it. */
+:root{
+  --bg:#eef1f6;--panel:#fff;--panel2:#f6f8fb;--ink:#141a26;--muted:#5a6578;--line:#d6dce6;
+  --accent:#2448c9;--accent-soft:#e3e9fb;--note:#b3261e;--note-soft:#fde9e7;
+  --live:#12784a;--live-soft:#dcf3e7;--flag:#946200;--flag-soft:#fbefd2;--exp:#6b3fc4;--exp-soft:#ece4fb;--idea:#55617a;--idea-soft:#e6e9f0;
+  --body:"Onest",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#10141c;--panel:#191f2b;--panel2:#202735;--ink:#e9edf5;--muted:#9aa6ba;--line:#333c4d;
+  --accent:#8aa6ff;--accent-soft:#25305a;--note:#ff8f85;--note-soft:#47211f;
+  --live:#5fd39c;--live-soft:#16382a;--flag:#e5b54d;--flag-soft:#3b2f12;--exp:#b79bf5;--exp-soft:#2f2650;--idea:#a9b4c8;--idea-soft:#2b3342;color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#10141c;--panel:#191f2b;--panel2:#202735;--ink:#e9edf5;--muted:#9aa6ba;--line:#333c4d;
+  --accent:#8aa6ff;--accent-soft:#25305a;--note:#ff8f85;--note-soft:#47211f;
+  --live:#5fd39c;--live-soft:#16382a;--flag:#e5b54d;--flag-soft:#3b2f12;--exp:#b79bf5;--exp-soft:#2f2650;--idea:#a9b4c8;--idea-soft:#2b3342;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:14px;line-height:1.45}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:30;background:var(--panel)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;min-height:34px}
+button:hover{border-color:var(--accent)}
+button:focus-visible,textarea:focus-visible,[data-a]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button.on{background:var(--accent);border-color:var(--accent);color:var(--panel);font-weight:600}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:var(--panel);border-bottom:1px solid var(--line);padding-block:8px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:6px}
+.row{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+.grp{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.lbl{font-size:12px;color:var(--muted)}
+h1{font-size:15px;margin:0;font-weight:700;text-wrap:balance}
+.hint{font-size:13px;color:var(--muted)}
+.hint b{color:var(--ink)}
+.chip{border-radius:99px;font-size:12px;padding:3px 10px;min-height:28px}
+.chip.off{opacity:.45;text-decoration:line-through}
+.s-live{background:var(--live-soft);color:var(--live);border-color:transparent}
+.s-flag{background:var(--flag-soft);color:var(--flag);border-color:transparent}
+.s-exp{background:var(--exp-soft);color:var(--exp);border-color:transparent}
+.s-idea{background:var(--idea-soft);color:var(--idea);border-color:transparent}
+main{padding-block:12px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+#board{position:relative;max-width:1500px;margin:0 auto}
+#ink{position:absolute;left:0;top:0;pointer-events:none;z-index:5;overflow:visible}
+#ink .hit{pointer-events:stroke;cursor:pointer}
+#ink text{pointer-events:auto;cursor:pointer;font-size:12px;font-weight:600;fill:var(--note);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.sec{margin-bottom:18px}
+.sec h2{font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 6px;font-weight:600}
+.m{display:grid;grid-template-columns:minmax(150px,1.1fr) minmax(0,2.4fr) minmax(0,1.2fr) minmax(0,2fr);gap:0;background:var(--panel);border:1px solid var(--line);border-bottom-width:0}
+.m:last-child{border-bottom-width:1px}
+.m>div{padding:8px 10px;min-width:0;border-right:1px solid var(--line);overflow-wrap:anywhere}
+.m>div:last-child{border-right:0}
+.head{background:var(--panel2);font-size:12px;color:var(--muted);font-weight:600}
+.name{font-weight:600;display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+.pill{font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;white-space:nowrap}
+.files{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.gap{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+.gap b{color:var(--ink);font-weight:600}
+.lk{display:block;font-size:13px;padding:2px 4px;margin:0 -4px;border-radius:4px}
+.lk i{font-style:normal;color:var(--muted)}
+.lk.plan{color:var(--muted)}
+.lk.plan::before{content:"план · ";color:var(--idea);font-size:11px}
+[data-a]{position:relative;border-radius:4px}
+body.m-note [data-a],body.m-arrow [data-a]{cursor:crosshair}
+body.m-note [data-a]:hover,body.m-arrow [data-a]:hover{box-shadow:inset 0 0 0 2px var(--note)}
+[data-a].src{box-shadow:inset 0 0 0 2px var(--note);background:var(--note-soft)}
+.pin{position:absolute;top:2px;right:2px;z-index:6;background:var(--note);color:var(--panel);font-size:11px;font-weight:700;border-radius:99px;min-width:18px;height:18px;line-height:18px;padding:0 5px;text-align:center;border:0;cursor:pointer}
+.hl{outline:2px solid var(--accent);outline-offset:-2px}
+#graph{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:34px 26px;position:relative;align-items:start}
+.col h2{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 8px;font-weight:600}
+.col{display:flex;flex-direction:column;gap:8px;min-width:0}
+.node{background:var(--panel);border:1px solid var(--line);border-left-width:4px;padding:6px 8px;font-size:13px;font-weight:500;cursor:pointer;z-index:2}
+.node.live{border-left-color:var(--live)}.node.flag{border-left-color:var(--flag)}.node.exp{border-left-color:var(--exp)}.node.idea{border-left-color:var(--idea)}
+.node.dim{opacity:.3}.node.sel{box-shadow:0 0 0 2px var(--accent)}
+#edges{position:absolute;left:0;top:0;pointer-events:none;z-index:1;overflow:visible}
+#edges path{fill:none;stroke:var(--muted);stroke-width:1.2;opacity:.45}
+#edges path.plan{stroke-dasharray:4 4;opacity:.3}
+#edges path.dim{opacity:.05}
+#edges path.sel{stroke:var(--accent);opacity:1;stroke-width:2}
+.dec{background:var(--panel);border:1px solid var(--line);padding:10px 12px;margin-bottom:14px}
+.dec h2{margin:0 0 6px;font-size:15px}
+.dq{padding:6px 8px;margin:0 -8px;border-top:1px solid var(--line)}
+.dq b{font-weight:600}
+.dq span{display:block;color:var(--muted);font-size:13px}
+#mx{overflow-x:auto;background:var(--panel);border:1px solid var(--line);max-height:75vh;overflow-y:auto}
+#mx table{border-collapse:separate;border-spacing:0;font-size:13px}
+#mx th,#mx td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:0}
+#mx thead th{position:sticky;top:0;z-index:4;background:var(--panel2);font-weight:600;font-size:12px;padding:6px 4px;min-width:66px;cursor:pointer}
+#mx .mn{position:sticky;left:0;z-index:3;background:var(--panel);text-align:left;padding:5px 8px;font-weight:500;min-width:170px;max-width:210px;border-left:4px solid var(--line)}
+#mx thead th.mn{z-index:5;background:var(--panel2);cursor:default}
+#mx .mn.live{border-left-color:var(--live)}#mx .mn.flag{border-left-color:var(--flag)}#mx .mn.exp{border-left-color:var(--exp)}#mx .mn.idea{border-left-color:var(--idea)}
+#mx .gh{position:sticky;left:0;background:var(--panel2);text-align:left;padding:5px 8px;font-size:12px;color:var(--muted);font-weight:600}
+#mx td.c{text-align:center;height:30px;min-width:66px;cursor:pointer}
+#mx td.now{background:var(--live-soft);color:var(--live);font-weight:700}
+#mx td.need{background:var(--idea-soft);color:var(--idea)}
+#mx td.none{color:var(--line)}
+#mx .qsel{box-shadow:inset 2px 0 0 var(--accent),inset -2px 0 0 var(--accent)}
+#mx .msel td.c,#mx .msel .mn{box-shadow:inset 0 2px 0 var(--accent),inset 0 -2px 0 var(--accent)}
+#mdet{background:var(--panel);border:1px solid var(--line);padding:10px 12px;margin-bottom:12px}
+#det{background:var(--panel);border:1px solid var(--line);padding:10px 12px;margin-bottom:12px}
+#det h3{margin:0 0 4px;font-size:15px}
+#notes{margin-top:18px;background:var(--panel);border:1px solid var(--line);padding:10px 12px}
+#notes h2{margin:0 0 6px;font-size:14px}
+.nt{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.nt>div{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.nt small{display:block;color:var(--muted);font-size:12px}
+#cmp{position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--panel);border-top:2px solid var(--note);padding-block:10px calc(10px + env(safe-area-inset-bottom,0px));padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+#cmp .in{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:6px}
+#cmpT{width:100%;min-height:72px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical}
+#xp{width:100%;min-height:120px;font-family:var(--mono);font-size:12px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px}
+#toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:7px 12px;border-radius:6px;z-index:50;font-size:13px;max-width:90%}
+@media (max-width:820px){
+  .m{grid-template-columns:minmax(0,1fr)}
+  .m>div{border-right:0;border-bottom:1px solid var(--line)}
+  .m>div:last-child{border-bottom:0}
+  .m.hdr{display:none}
+  #graph{grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 14px}
+}
+</style>
+
+<div class="bar">
+  <div class="row">
+    <h1>Карта механик Thermobox</h1>
+    <div class="grp" role="group" aria-label="Вид">
+      <button id="vMatrix">Матрица</button><button id="vTable">Таблица</button><button id="vGraph">Связи</button>
+    </div>
+    <div class="grp" role="group" aria-label="Режим">
+      <span class="lbl">Режим:</span>
+      <button id="mView">Смотреть</button><button id="mNote">Комментарий</button><button id="mArrow">Стрелка</button>
+    </div>
+    <div class="grp">
+      <button id="gen">Общий комментарий</button>
+      <button id="exp">Экспорт файла</button><button id="cpy">Копировать</button>
+      <label class="lbl" for="imp">Импорт:</label><input id="imp" type="file" accept=".json,application/json" style="max-width:150px">
+    </div>
+  </div>
+  <div class="row">
+    <div class="grp" id="flt"></div>
+    <span class="hint" id="hint"></span>
+  </div>
+</div>
+
+<main>
+  <div id="board">
+    <div id="matrixV">
+      <div class="dec" id="dec"></div>
+      <div id="mdet" class="hint"></div>
+      <div id="mx"></div>
+    </div>
+    <div id="tableV" hidden></div>
+    <div id="graphV" hidden>
+      <div id="det" class="hint">Нажми на механику, чтобы увидеть её связи. Сплошная линия работает сейчас, пунктир надо построить. Твои стрелки красные.</div>
+      <div id="graph"><svg id="edges"></svg></div>
+    </div>
+    <svg id="ink" aria-hidden="true"></svg>
+  </div>
+  <section id="notes"></section>
+</main>
+
+<div id="cmp" hidden>
+  <div class="in">
+    <strong id="cmpH"></strong>
+    <textarea id="cmpT" placeholder="Что не так, что и как должно быть"></textarea>
+    <div class="grp"><button id="cmpS" class="on">Сохранить</button><button id="cmpC">Отмена</button><button id="cmpD" hidden>Удалить</button></div>
+  </div>
+</div>
+<div id="toast" hidden></div>
+
+<script>
+const ST={live:"В игре сейчас",flag:"Есть в коде, выключено",exp:"Эксперимент, не подключено",idea:"Только идея"};
+// id, name, status, what, files, gap, links: [target, text, "plan"?]
+const G=[
+["Космос и планета",[
+ ["space","Космос вокруг","idea","Сектор в десятки световых лет: звёзды и планеты по сиду, подробно только при приближении.","ENGINE_HANDOFF §10","Не начато.",[["planet","родитель задаёт звезду и планету","plan"],["packs","один набор химии на вселенную","plan"]]],
+ ["planet","Генератор планеты","live","Звезда, температура, растворитель и основа жизни выбираются по свойствам из данных.","planet_gen.py, worldgen.py, world_geo.py","Парниковый эффект и альбедо — случайные числа при генерации, от состава воздуха не зависят.",[["terrain","даёт поле температур и рельеф"],["zones","даёт условия для зон"],["chem","выбирает из реальных элементов"],["solar","задаёт поток от звезды"]]],
+ ["terrain","Рельеф и вода","live","Поверхность 32×32…64×64 клеток по 1 км, глубокая вода непроходима.","terrain.py, world_geo.py","",[["reservoir","задаёт скалу, воду и воздух по клеткам"],["move","ограничивает проход"]]],
+ ["zones","Компас зон","live","Непрерывные условия; земные названия только как подписи.","planet_gen.py","",[]],
+ ["solar","Солнце","live","Среднегодовая инсоляция по широте и бюджет фотонов на тик.","planet_gen.py, ecology.py","Суток и сезонов нет (по чтению кода).",[["producers","фотоны ограничивают рост"],["atmo","должно менять воздух и климат","plan"]]],
+ ["atmo","Атмосфера и климат","idea","Газы как запас, парниковый эффект из их поглощения, сутки, сезоны, дожди, ветер, фотолиз.","ENGINE_HANDOFF §11","Не начато. Сейчас перенос — только диффузия с постоянным коэффициентом.",[["reservoir","газы становятся частью запаса","plan"],["producers","CO2 и O2 меняют климат","plan"]]],
+ ["static","Планеты без жизни","idea","Состояние — функция сида и времени, история не считается.","ENGINE_HANDOFF §10","Не начато.",[["space","так считаются непосещённые миры","plan"]]],
+ ["skip","Пропуск времени","idea","Игрок может пропускать время.","ENGINE_HANDOFF §10","Планету с жизнью надо считать все тики: год на 10k около 6 часов (оценка).",[["perf","упирается в скорость","plan"]]],
+]],
+["Материя и химия",[
+ ["chem","Реальная химия","live","9 элементов, таблица связей, поиск соединений, единицы RT.","chem.py, chem_contact.py, canon_fast.py","Случайная химия есть только в старом режиме.",[["form","даёт энергии образования"],["producers","выводит еду поиском (C2H6O)"],["bodyu","даёт состав тел"]]],
+ ["packs","Наборы химии","idea","Стандартный набор earth и генератор: законы одни, данные разные.","ENGINE_HANDOFF §1","Не начато. Степень привязки кода к реальным элементам не проверена.",[["chem","вынести данные в набор","plan"],["worldevo","геном мира смешивает наборы","plan"]]],
+ ["lawgraph","Законы как блоки","idea","Граф узлов над таблицами, как в Blender. Те же блоки, что у действий; единицы на портах, сохранение встроено.","ENGINE_HANDOFF §14","Не начато. Сначала один закон с той же контрольной суммой.",[["packs","закон = граф плюс данные","plan"],["programs","общий язык блоков","plan"],["worldevo","граф входит в геном мира","plan"]]],
+ ["form","Термодинамика образования","live","Единая энергия образования как функция состояния; активация за каждое событие, сохранение энергии.","energy.py, sim.py (_consume_formation)","",[["consume","считает выход энергии"],["reservoir","сожжённое уходит в запасы и тепло"]]],
+ ["reservoir","Запасы клетки","live","Скала, вода, воздух, отходы; выветривание, диффузия, учёт массы по элементам.","ecology.py","Запас — сумма по веществам, у куска нет своей идентичности.",[["harvest","отсюда собирают"],["consume","отсюда берут со-реагенты"],["objects","запас раскладывается на объекты","plan"]]],
+ ["producers","Продуценты","live","Первичная продукция: фотоны → биомасса и O2, ограничения снизу от кинетики.","producers.py","",[["reservoir","пополняют еду и O2"],["consume","еда — основной источник энергии"]]],
+ ["kin","Единая кинетика и огонь","flag","Мир как порции реальных соединений, горение, реакции в клетке. Флаг pool.","world_pool.py, kinetics.py","С телами не связано (не проверялось).",[["reservoir","могла бы заменить запасы","plan"]]],
+ ["soil","Почва","flag","Материя → минеральный запас → рост по Либиху. Флаг soil.","world_soil.py","",[["producers","могла бы менять рост","plan"]]],
+ ["phys","Физический слой","flag","Термодинамика и физиология агентов старого типа. Флаг physics.","world_phys.py, heat_diffuse.py","Режим тел запрещает или заменяет его частично (не проверено).",[]],
+]],
+["Тело",[
+ ["bodyu","Тело C H N O P S","live","Запас атомов; φ = минимум отношения к стартовому; цены замены; план потребления.","body.py, body_fast.py, sim.py","",[["decide","даёт нехватки и цены"],["death","φ и запасы решают выживание"],["repro","нужен двойной запас"]]],
+ ["meta","Метаболизм и старение","live","Обновление первого порядка, расход на ход, продолжительность жизни ВОЗ, запас жира как предел энергии.","sim.py, world_scale.json","H, C, O медленно падают в долгих прогонах.",[["bodyu","уносит атомы"],["death","ведёт к смерти"]]],
+ ["death","Смерть","live","От голода и старости; тело возвращается в мир. В прогоне 10k: 36 смертей, все от голода.","sim.py (_die)","",[["reservoir","атомы возвращаются"]]],
+ ["repro","Размножение","live","Правило есть: тело ≥ 2× стартового и условия потомка. Наследование генома.","sim.py (_body_births), genetics.py","Прогон 10k, 500 тиков: 0 рождений. Гипотеза: еда сгорает и не даёт атомов.",[["gen","передаёт геном"],["programs","без поколений нет эволюции программ","plan"]]],
+ ["gen","Геном","live","Байтовый геном: черты с ценой (горизонт, сила, перенос и др.).","genetics.py, contracts.py","Сила и перенос — коэффициенты, а не следствие тела.",[["decide","задаёт горизонт и риск"]]],
+ ["sex","Пол","flag","Определение пола и множители. Флаг sexes.","sexgen.py, world_social.py","С телами не связан (в файлах нет упоминания тел).",[["repro","мог бы менять размножение","plan"]]],
+ ["mods","Модификаторы и износ","flag","Базовое × множители, накопление износа. Флаг modifiers.","modifiers.py, world_mod.py","",[]],
+]],
+["Решения и память",[
+ ["decide","Выбор по энергии","live","Агент оценивает ходы по ожидаемому выигрышу энергии и восполнению тела. Только 5 действий.","decide_energy.py (choose_body), body_batch.py","Находит лучший ход сам, поэтому программам нечего эволюционировать.",[["idle","выбирает"],["consume","выбирает"],["harvest","выбирает"],["move","выбирает"],["offer","выбирает"],["programs","стать блоком или рефлексом","plan"]]],
+ ["mem","Память и знания","live","32 слота: места, рецепты, запасы с уверенностью и забыванием; только наблюдаемое.","knowledge.py, body_observe.py","",[["decide","единственный источник оценок"]]],
+ ["sense","Ощущения","live","Текущая и соседние клетки с шумом, грузы соседей.","sim.py, body_observe.py","",[["mem","записывают наблюдения"],["offer","показывают партнёров"]]],
+ ["legacyd","Старый выбор действий","flag","Решатели без тел с полным списком из 15 действий; --legacy.","decide_energy.py (choose), sim.py","Единицы и порядок величин не СИ.",[["seize","выбирает"],["tell","выбирает"],["react","выбирает"],["mate","выбирает"]]],
+]],
+["Действия",[
+ ["idle","Ждать","live","Ничего не делает, тратит только метаболизм.","sim.py","",[]],
+ ["consume","Есть","live","Реакция с со-реагентами из клетки, выход энергии, усвоение атомов.","sim.py (_consume_body)","Еда сжигается целиком; атомов в рецепте не видно (проверить).",[["bodyu","даёт атомы и энергию"]]],
+ ["harvest","Собирать","live","Берёт вещество из запаса в груз.","sim.py","Лимит переноса в условных единицах, не масса.",[["offer","появляется что менять"]]],
+ ["move","Идти","live","1 км за ход с затратой энергии. В среднем 1.5 км за 500 часов.","sim.py","",[]],
+ ["offer","Обмен","live","Предложить обмен соседу по клетке; сделка, если выгодна обоим.","sim.py (_clear_market_energy), decide_energy.py","",[["trade","запускает рынок"]]],
+ ["seize","Захват","flag","Бой и отъём: сила, оружие, броня.","violence.py, sim.py","В режиме тел не выбирается. Условности: груз 4..20, сила из генома.",[["tribes","захват портит связи"]]],
+ ["tell","Рассказать, подражать","flag","Передача знаний и подражание.","sim.py, knowledge.py","В режиме тел не выбирается.",[["signal","канал передачи"]]],
+ ["react","Реакция, крафт, опыт","flag","Реакции по рецептам, поиск новых веществ, изучение.","sim.py, discovery.py, chem.py","В режиме тел не выбирается. Поэтому технологий нет: 1 рецепт, 7 веществ.",[["tech","источник технологий"]]],
+ ["mate","Спаривание, отдых, склад","flag","Спаривание с выбором партнёра, отдых, хранение.","sim.py, social.py","В режиме тел не выбираются.",[["repro","второй путь размножения","plan"]]],
+]],
+["Экономика и общество",[
+ ["trade","Бартер","live","Обмен без цен и валюты, по личным оценкам. 133 тыс. сделок за 500 тиков на 10k.","market.py, sim.py","Почти всё — элемент на еду. Денег нет.",[["bodyu","закрывает нехватки"],["money","мог бы вырасти","plan"]]],
+ ["money","Деньги","idea","Должны появиться сами или нет. Признаков нет: соединение 29 — это еда.","—","Метрики ещё нет.",[]],
+ ["infra","Инфраструктура","flag","Прочный запас материи в клетке; эффект из свойств по общему закону, без типов зданий. Флаг matter_effects.","world_matter.py, matter_effects.py","С телами не связан.",[["objects","пересекается с объектами","plan"]]],
+ ["tech","Технологии","idea","Новые вещества и рецепты, переданные и повторённые.","discovery.py, world_disc.py (метрики)","В режиме тел нет.",[]],
+ ["tribes","Племена","flag","Связи: родство, сделки, захваты; группы выделяются сами. Флаг tribes.","world_tribes.py","С телами не связаны. Заступничества нет нигде.",[["seize","могут менять захваты","plan"]]],
+ ["signal","Сигналы и общение","flag","Шумные каналы с ценой, личные словари, обман. Флаг info_channels.","channels.py, world_info.py, ledger.py, signal_metrics.py","С телами не связаны.",[["talk","основа для диалогов","plan"]]],
+ ["social","Престиж и выбор партнёра","flag","Компетентность, престиж, восприятие.","social.py, world_social.py","С телами не связаны.",[]],
+]],
+["Эволюция и ИИ",[
+ ["programs","Программы из блоков","exp","Агенты как программы до 32 инструкций с ценой; мутации, кроссовер, передача, ограничения от физиологии.","thermobox/programs/, scripts/program_toy_world.py","Только игрушечный мир, вердикт «не доказано». Нужен решённый вопрос с выбором по энергии.",[["decide","заменить или дополнить","plan"],["aiif","те же блоки для ИИ","plan"]]],
+ ["worldevo","Эволюция миров","idea","Много прогонов, смешивание удачных, отбор на разнообразие.","ENGINE_HANDOFF §9","Не начато.",[["perf","нужны тысячи миров","plan"]]],
+ ["aiif","Агент-ИИ и бенчмарк","idea","Маленькие ИИ живут в мире, размножаются и отбираются; разные модели в одном мире.","ENGINE_HANDOFF §1, §12","Не начато, нет даже дизайна интерфейса.",[["repro","отбор через поколения","plan"]]],
+ ["talk","Диалоги и квесты ИИ","idea","Модель на 4 ГБ говорит от лица агента из его состояния и истории.","ENGINE_HANDOFF §1, §9","Не начато, качество не проверялось.",[["mem","факты для разговора","plan"]]],
+]],
+["3D и игрок",[
+ ["ui","Текущий интерфейс","live","2D SDL и текст: панель тела, цели, итог жизни, справка, сохранение.","play.py, ui/","Без 3D.",[["player","показывает и управляет"]]],
+ ["player","Игрок","live","Управляет агентом, автопилот на стартовых правилах, потомки при смерти.","sim.py (add_player), ui/game.py, ui/goals.py","Твоё решение: игрок не должен отличаться от агента. Сейчас у него есть отдельная ветка в коде.",[["decide","тот же выбор ходов на автопилоте"]]],
+ ["godot","3D на Godot","idea","Движок только рисует, симулятор — источник истины.","ENGINE_HANDOFF §8","Не начато.",[["chunks","показывает сцены","plan"]]],
+ ["chunks","Сцены как функция","idea","Чанк = f(сид, координаты); нетронутая палка всегда одинакова; на диск только изменения.","ENGINE_HANDOFF §8","Не начато.",[["reservoir","сумма в сцене = запас клетки","plan"]]],
+ ["jrpg","Карта как в JRPG","idea","Карта в клетках симулятора и локальные сцены при входе.","ENGINE_HANDOFF §8","Не начато.",[["chunks","запускает сцену","plan"]]],
+ ["objects","Объекты и сколы","idea","Кусок стали — запись; скол делит её, масса сходится. Граница хранится, внутренность выводится (голографический принцип).","ENGINE_HANDOFF §8","Не начато.",[["chunks","объём восстанавливается из записи","plan"]]],
+]],
+["Обратная ТРПГ",[
+ ["stats","Характеристики","idea","Сила, скорость, реакция, выносливость и др. как чтение тела. Шкала x/128 # y только показ: 15 = средний взрослый этого вида в этом мире.","ENGINE_HANDOFF §13","Не начато. Сейчас сила и перенос — числа из генома.",[["bodyu","считаются из тела","plan"],["gen","y — наследуемая часть","plan"],["ui","показываются игроку","plan"]]],
+ ["gm","ИИ как ГМ","idea","На будущее, после симулятора и 2D: переводит намерение в блоки, объясняет исход. Исход считает симулятор.","ENGINE_HANDOFF §13","Не начато, не сейчас.",[["programs","намерение становится блоками","plan"],["causal","объясняет по журналу","plan"]]],
+ ["causal","Причинный журнал","idea","Почему это случилось: цепочка событий и чисел.","sim.py (_event) частично, ENGINE_HANDOFF §13","События есть, причинных цепочек нет.",[["talk","факты для разговора","plan"]]],
+ ["magic","Магия","idea","По закону Кларка: неотличимая технология или обычный закон конкретной вселенной, с сохранением и ценой.","ENGINE_HANDOFF §13","Не начато, зависит от наборов химии.",[["packs","часть набора","plan"]]],
+]],
+["Скорость",[
+ ["perf","Пакетный выбор на CPU","exp","Выбор ходов и ощущения как массивы на numba. На 10k: 0.23 → 1.64 тика/с на первых 50 тиках.","body_batch.py, body_observe.py","В основной копии, не закоммичено; хэши совпали.",[["decide","тот же результат бит в бит"],["cells","следующий шаг"]]],
+ ["cells","Рынок по клеткам","exp","Сделки и еда параллельно по клеткам, тяжёлые первыми. Отдельный режим.","только .wt/batch: cell_parallel.py","Остановлено на замере, скорость не измерена, я не проверял.",[["trade","тот же бартер другим порядком","plan"]]],
+ ["gpu","Ядра на GPU","exp","Планировщик проверен: 100 тыс. задач — Vulkan 30 мс, Taichi CPU 4.5 мс. Ещё 4 ядра написаны, не проверены.","gpu/k_body_*.py","К игре не подключено.",[["perf","тот же расчёт на Taichi","plan"],["worldevo","нужно для тысяч миров","plan"]]],
+ ["gpuold","GPU старой модели","flag","Симуляция без тел на Taichi/Vulkan.","gpu/gpu_sim.py, gpu/k_*.py","Не отражает нынешнюю физику.",[]],
+]],
+];
+const QK={el:"Масса",en:"Энергия",T:"Тепло",ph:"Свет",sp:"Место и перенос",f:"Сила и прочность",t:"Время",inf:"Информация",gen:"Наследование"};
+// mechanic: [read or written in the live world now, must be connected]; a judgement from reading the code
+const QM={lawgraph:["","el en T ph sp f t inf gen"],space:["","el en ph sp t"],planet:["T ph","el en t"],terrain:["sp el","f T"],zones:["T","ph el"],solar:["ph en","T t el"],atmo:["","el en T ph sp t f"],static:["","el T ph t"],skip:["","t en"],
+chem:["el en","T ph f"],packs:["","el en T ph f gen"],form:["el en","T ph"],reservoir:["el sp t","T ph f"],producers:["el en ph","T sp gen"],kin:["","el en T t"],soil:["","el t sp"],phys:["","en T f el"],
+bodyu:["el en","T f gen"],meta:["el en t","T f"],death:["el t","T f"],repro:["el en gen sp","t inf"],gen:["gen","f en el"],sex:["","gen inf"],mods:["","f t"],
+decide:["en el inf sp","T f t"],mem:["inf t","en el"],sense:["inf sp el","ph T f"],legacyd:["","en inf sp"],
+idle:["en t","T"],consume:["el en","T f"],harvest:["el sp","f en"],move:["sp en","f T"],offer:["el inf","en sp f"],seize:["","f en el sp inf"],tell:["","inf en ph"],react:["","el en T inf"],mate:["","gen el inf en"],
+trade:["el inf sp","en t"],money:["","el inf t"],infra:["","el f sp t"],tech:["","el en inf gen"],tribes:["","inf gen sp"],signal:["","inf en ph sp"],social:["","inf gen"],
+programs:["","inf gen en f t"],worldevo:["","gen el en"],aiif:["","inf gen en"],talk:["","inf t"],
+ui:["inf sp el",""],player:["el en sp inf","f"],godot:["","sp el T ph f"],chunks:["","sp el t"],jrpg:["","sp t"],objects:["","el f sp T"],
+stats:["","f en el inf gen t sp"],gm:["","inf t"],causal:["","inf t"],magic:["","en f inf"],perf:["t",""],cells:["","t"],gpu:["","t"],gpuold:["",""]};
+const DEC=[["Общее правило","Всё в консистентность и логичность.","Твоё решение."],
+["Магия","По закону Кларка: неотличимая технология или обычный закон конкретной вселенной, с сохранением и ценой.","Твоё решение. Отдельной системы магии нет."],
+["Выбор по энергии","Блок с ценой: думать стоит энергии, программа может вызвать его или обойтись.","Моё решение по общему правилу. Поправь, если не так."],
+["Характеристики","Внутри только физика в СИ, характеристики читаются из тела, x/128 # y — перевод для показа, 15 = средний взрослый вида.","Моё решение, ты поручил. Поправь, если не так."],
+["Ввод игрока","Пока чисто симулятор, потом 2D, где игрок не отличается от агента.","Твоё решение."],
+["Создание персонажа","Пока рано: всё как у агента, плюс формулы перевода.","Твоё решение."]];
+let selQ=null,selM=null;
+function qs(id,i){return ((QM[id]||["",""])[i]||"").split(" ").filter(Boolean)}
+function renderDec(){$("#dec").innerHTML=`<h2>Принятые решения</h2>`+DEC.map((d,i)=>`<div class="dq" data-a="d:${i}" tabindex="0"><b>${esc(d[0])}.</b> ${esc(d[1])}<span>${esc(d[2])}</span>${pinFor("d:"+i)}</div>`).join("")}
+function renderMatrix(){renderDec();let h=`<table><thead><tr><th class="mn">Механика</th>`+Object.keys(QK).map(k=>`<th data-qh="${k}" class="${selQ===k?"qsel":""}">${QK[k]}</th>`).join("")+`</tr></thead><tbody>`;
+  G.forEach(([g,items])=>{const vis=items.filter(x=>filt[x[2]]);if(!vis.length)return;
+    h+=`<tr><th class="gh" colspan="${Object.keys(QK).length+1}">${esc(g)}</th></tr>`;
+    vis.forEach(x=>{const id=x[0],n=qs(id,0),d=qs(id,1);
+      h+=`<tr class="${selM===id?"msel":""}"><th class="mn ${x[2]}" data-a="m:${id}" tabindex="0">${esc(x[1])}${pinFor("m:"+id)}</th>`;
+      Object.keys(QK).forEach(k=>{const c=n.includes(k)?"now":d.includes(k)?"need":"none",a=`q:${id}:${k}`;
+        h+=`<td class="c ${c}${selQ===k?" qsel":""}" data-a="${a}" tabindex="0">${c==="now"?"●":c==="need"?"○":"·"}${pinFor(a)}</td>`});
+      h+=`</tr>`})});
+  $("#mx").innerHTML=h+`</tbody></table>`;renderMdet()}
+function renderMdet(){const d=$("#mdet");const names=(k,i)=>LIST.filter(m=>filt[m.st]&&qs(m.id,i).includes(k)).map(m=>m.name);
+  if(selM&&M[selM]){const m=M[selM],all=[...qs(m.id,0),...qs(m.id,1)];const peers=LIST.filter(o=>o.id!==m.id&&[...qs(o.id,0),...qs(o.id,1)].some(k=>all.includes(k)));
+    d.className="";d.innerHTML=`<b>${esc(m.name)}.</b> ${esc(m.what)}<span class="gap">Сейчас через: ${qs(m.id,0).map(k=>QK[k]).join(", ")||"ничего"}. Должно быть ещё через: ${qs(m.id,1).map(k=>QK[k]).join(", ")||"ничего"}. Связана через них с ${peers.length} из ${LIST.length-1} механик.</span>`+(selQ?`<span class="gap"><b>${QK[selQ]}</b> сейчас: ${names(selQ,0).map(esc).join(", ")||"никто"}.</span>`:"");return}
+  if(selQ){d.className="";d.innerHTML=`<b>${QK[selQ]}.</b><span class="gap">Сейчас: ${names(selQ,0).map(esc).join(", ")||"никто"}.</span><span class="gap">Должны подключиться: ${names(selQ,1).map(esc).join(", ")||"никто"}.</span>`;return}
+  const nw=LIST.reduce((s,m)=>s+qs(m.id,0).length,0),nd=LIST.reduce((s,m)=>s+qs(m.id,1).length,0);
+  d.className="hint";d.textContent=`Механики связаны через общие физические величины: общая величина значит связь. ● работает в игре сейчас (${nw}), ○ должно быть подключено (${nd}), · связи пока нет: если она нужна, поставь комментарий на эту клетку. Разметка — моя оценка по коду. Нажми на клетку или название столбца.`}
+const M={};const LIST=[];
+G.forEach(([g,items])=>items.forEach(x=>{const o={id:x[0],name:x[1],st:x[2],what:x[3],files:x[4],gap:x[5],links:x[6],group:g};M[o.id]=o;LIST.push(o)}));
+const KEY="thermobox-map-v1";
+let S={version:1,comments:[],arrows:[],general:[]};
+let view="matrix",mode="view",src=null,sel=null,filt={live:1,flag:1,exp:1,idea:1},db=null,dl=null,saveT=0,cmpCb=null;
+const $=s=>document.querySelector(s);
+function esc(s){const d=document.createElement("div");d.textContent=s==null?"":String(s);return d.innerHTML}
+function labelOf(a){const p=a.split(":");if(p[0]==="d")return "Решение: "+DEC[+p[1]][0];const m=M[p[1]];if(!m)return a;
+  if(p[0]==="q")return m.name+" × "+QK[p[2]];
+  if(p[0]==="m"){return m.name}
+  if(p[0]==="f"){return m.name+" › "+({what:"Что делает",files:"Где лежит",gap:"Чего не хватает"}[p[2]]||p[2])}
+  if(p[0]==="l"){const t=M[p[2]];return m.name+" → "+(t?t.name:p[2])}
+  return a}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
+function toast(t){const e=$("#toast");e.textContent=t;e.hidden=false;clearTimeout(e._t);e._t=setTimeout(()=>e.hidden=true,2600)}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+  if(db){clearTimeout(saveT);saveT=setTimeout(()=>{db.doc("board/state").set({json:JSON.stringify(S),at:new Date().toISOString()}).catch(()=>{})},700)}}
+function pinFor(a){const n=S.comments.filter(c=>c.a===a).length;return n?`<button class="pin" data-pin="${a}" aria-label="Комментарии: ${n}">${n}</button>`:""}
+function renderTable(){let h="";
+  G.forEach(([g,items])=>{const vis=items.filter(x=>filt[x[2]]);if(!vis.length)return;
+    h+=`<section class="sec"><h2>${esc(g)}</h2><div class="m hdr head"><div>Механика</div><div>Что делает и чего не хватает</div><div>Где лежит</div><div>Связи</div></div>`;
+    vis.forEach(x=>{const m=M[x[0]];
+      h+=`<div class="m" id="r-${m.id}"><div class="name" data-a="m:${m.id}" tabindex="0">${esc(m.name)}<span class="pill s-${m.st}">${ST[m.st]}</span>${pinFor("m:"+m.id)}</div>`;
+      h+=`<div><div data-a="f:${m.id}:what" tabindex="0">${esc(m.what)}${pinFor("f:"+m.id+":what")}</div>${m.gap?`<div class="gap" data-a="f:${m.id}:gap" tabindex="0"><b>Не хватает:</b> ${esc(m.gap)}${pinFor("f:"+m.id+":gap")}</div>`:""}</div>`;
+      h+=`<div class="files" data-a="f:${m.id}:files" tabindex="0">${esc(m.files)}${pinFor("f:"+m.id+":files")}</div><div>`;
+      h+=m.links.map(l=>{const t=M[l[0]];if(!t)return"";const a=`l:${m.id}:${t.id}`;return `<span class="lk${l[2]?" plan":""}" data-a="${a}" data-go="${t.id}" tabindex="0">→ ${esc(t.name)} <i>${esc(l[1])}</i>${pinFor(a)}</span>`}).join("")||`<span class="lbl">—</span>`;
+      h+=`</div></div>`});
+    h+=`</section>`});
+  $("#tableV").innerHTML=h||`<p class="hint">Все статусы скрыты. Включи хотя бы один выше.</p>`}
+function renderGraph(){const g=$("#graph");[...g.querySelectorAll(".col")].forEach(n=>n.remove());
+  G.forEach(([name,items])=>{const vis=items.filter(x=>filt[x[2]]);if(!vis.length)return;const c=document.createElement("div");c.className="col";
+    c.innerHTML=`<h2>${esc(name)}</h2>`+vis.map(x=>`<div class="node ${x[2]}${sel===x[0]?" sel":""}${sel&&sel!==x[0]&&!linked(sel,x[0])?" dim":""}" data-a="m:${x[0]}" data-node="${x[0]}" tabindex="0">${esc(x[1])}${pinFor("m:"+x[0])}</div>`).join("");
+    g.appendChild(c)});drawEdges();renderDet()}
+function linked(a,b){return M[a].links.some(l=>l[0]===b)||M[b].links.some(l=>l[0]===a)}
+function center(el,base){const r=el.getBoundingClientRect(),b=base.getBoundingClientRect();return{x:r.left-b.left+r.width/2,y:r.top-b.top+r.height/2,w:r.width,h:r.height}}
+function curve(p,q){const dx=(q.x-p.x)*.45;return `M${p.x} ${p.y} C${p.x+dx} ${p.y},${q.x-dx} ${q.y},${q.x} ${q.y}`}
+function drawEdges(){const g=$("#graph"),s=$("#edges");s.setAttribute("width",g.scrollWidth);s.setAttribute("height",g.scrollHeight);let h="";
+  LIST.forEach(m=>m.links.forEach(l=>{const a=g.querySelector(`[data-node="${m.id}"]`),b=g.querySelector(`[data-node="${l[0]}"]`);if(!a||!b)return;
+    const on=sel&&(sel===m.id||sel===l[0]);h+=`<path class="${l[2]?"plan ":""}${sel?(on?"sel":"dim"):""}" d="${curve(center(a,g),center(b,g))}"/>`}));s.innerHTML=h}
+function renderDet(){const d=$("#det");if(!sel||!M[sel]){d.className="hint";d.textContent="Нажми на механику, чтобы увидеть её связи. Сплошная линия работает сейчас, пунктир надо построить. Твои стрелки красные.";return}
+  const m=M[sel];const inc=LIST.filter(o=>o.links.some(l=>l[0]===sel));d.className="";
+  d.innerHTML=`<h3>${esc(m.name)} <span class="pill s-${m.st}">${ST[m.st]}</span></h3><div>${esc(m.what)}</div>${m.gap?`<div class="gap"><b>Не хватает:</b> ${esc(m.gap)}</div>`:""}<div class="files">${esc(m.files)}</div>`+
+   (m.links.length?`<div class="gap"><b>Влияет на:</b> ${m.links.map(l=>esc(M[l[0]].name)+(l[2]?" (план)":"")).join(", ")}</div>`:"")+(inc.length?`<div class="gap"><b>Зависит от:</b> ${inc.map(o=>esc(o.name)).join(", ")}</div>`:"")}
+function anchorEl(a){let e=document.querySelector(`#${view}V [data-a="${a}"]`);
+  if(!e){const id=a.split(":")[1];e=document.querySelector(`#${view}V [data-a="m:${id}"]`)}return e}
+function drawInk(){const b=$("#board"),s=$("#ink");s.setAttribute("width",b.offsetWidth);s.setAttribute("height",b.offsetHeight);
+  let h=`<defs><marker id="ah" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5L0 9z" fill="var(--note)"/></marker></defs>`;
+  S.arrows.forEach(ar=>{const p=anchorEl(ar.from),q=anchorEl(ar.to);if(!p||!q)return;const P=center(p,b),Q=center(q,b);const d=curve(P,Q);
+    h+=`<path d="${d}" fill="none" stroke="var(--note)" stroke-width="2.2" marker-end="url(#ah)"/><path class="hit" data-ar="${ar.id}" d="${d}" fill="none" stroke="transparent" stroke-width="16"/>`;
+    if(ar.text){const t=ar.text.length>42?ar.text.slice(0,40)+"…":ar.text;h+=`<text data-ar="${ar.id}" x="${(P.x+Q.x)/2}" y="${(P.y+Q.y)/2-6}" text-anchor="middle">${esc(t)}</text>`}});
+  s.innerHTML=h}
+function renderNotes(){const n=$("#notes");const total=S.comments.length+S.arrows.length+S.general.length;
+  let h=`<h2>Твои пометки: ${total}</h2>`;if(!total)h+=`<p class="hint">Пока пусто. Выбери режим «Комментарий» или «Стрелка» и нажми на любую ячейку, связь или узел.</p>`;
+  S.general.forEach(c=>h+=`<div class="nt"><div><small>Общий комментарий</small>${esc(c.text)}</div><button data-ed="g:${c.id}">Изменить</button></div>`);
+  S.comments.forEach(c=>h+=`<div class="nt"><div><small>${esc(labelOf(c.a))}</small>${esc(c.text)}</div><button data-ed="c:${c.id}">Изменить</button></div>`);
+  S.arrows.forEach(a=>h+=`<div class="nt"><div><small>Стрелка: ${esc(labelOf(a.from))} → ${esc(labelOf(a.to))}</small>${esc(a.text)||"без текста"}</div><button data-ed="a:${a.id}">Изменить</button></div>`);
+  n.innerHTML=h}
+function renderFilters(){$("#flt").innerHTML=Object.keys(ST).map(k=>`<button class="chip s-${k}${filt[k]?"":" off"}" data-f="${k}">${ST[k]} · ${LIST.filter(m=>m.st===k).length}</button>`).join("")}
+function setHint(){$("#hint").innerHTML=mode==="view"?"Нажимай на узлы и связи, чтобы смотреть. Номер на ячейке открывает комментарий.":mode==="note"?"<b>Комментарий:</b> нажми на любую ячейку, связь или узел.":src?`<b>Стрелка от «${esc(labelOf(src))}»:</b> теперь нажми, куда она ведёт.`:"<b>Стрелка:</b> нажми, откуда она идёт."}
+function render(){document.body.classList.toggle("m-note",mode==="note");document.body.classList.toggle("m-arrow",mode==="arrow");
+  $("#vMatrix").classList.toggle("on",view==="matrix");$("#matrixV").hidden=view!=="matrix";$("#vTable").classList.toggle("on",view==="table");$("#vGraph").classList.toggle("on",view==="graph");
+  $("#mView").classList.toggle("on",mode==="view");$("#mNote").classList.toggle("on",mode==="note");$("#mArrow").classList.toggle("on",mode==="arrow");
+  $("#tableV").hidden=view!=="table";$("#graphV").hidden=view!=="graph";renderFilters();
+  if(view==="matrix")renderMatrix();else if(view==="table")renderTable();else renderGraph();renderNotes();setHint();
+  if(src){const e=anchorEl(src);if(e)e.classList.add("src")}
+  requestAnimationFrame(()=>{if(view==="graph")drawEdges();drawInk()})}
+function compose(title,text,onSave,onDel){$("#cmpH").textContent=title;$("#cmpT").value=text||"";$("#cmpD").hidden=!onDel;$("#cmp").hidden=false;cmpCb={onSave,onDel};$("#cmpT").focus()}
+function closeCmp(){$("#cmp").hidden=true;cmpCb=null}
+$("#cmpS").onclick=()=>{if(cmpCb)cmpCb.onSave($("#cmpT").value.trim());closeCmp();persist();render()};
+$("#cmpC").onclick=closeCmp;
+$("#cmpD").onclick=()=>{if(cmpCb&&cmpCb.onDel)cmpCb.onDel();closeCmp();persist();render()};
+function editC(c){compose("Комментарий: "+labelOf(c.a),c.text,t=>{if(t)c.text=t},()=>{S.comments=S.comments.filter(x=>x!==c)})}
+function editA(a){compose(`Стрелка: ${labelOf(a.from)} → ${labelOf(a.to)}`,a.text,t=>{a.text=t},()=>{S.arrows=S.arrows.filter(x=>x!==a)})}
+function editG(c){compose("Общий комментарий",c.text,t=>{if(t)c.text=t},()=>{S.general=S.general.filter(x=>x!==c)})}
+document.addEventListener("click",e=>{
+  const f=e.target.closest("[data-f]");if(f){filt[f.dataset.f]=filt[f.dataset.f]?0:1;render();return}
+  const ed=e.target.closest("[data-ed]");if(ed){const[k,id]=ed.dataset.ed.split(":");if(k==="c")editC(S.comments.find(x=>x.id===id));if(k==="a")editA(S.arrows.find(x=>x.id===id));if(k==="g")editG(S.general.find(x=>x.id===id));return}
+  const pin=e.target.closest("[data-pin]");if(pin&&mode==="view"){const cs=S.comments.filter(c=>c.a===pin.dataset.pin);if(cs[0])editC(cs[0]);return}
+  const ar=e.target.closest("[data-ar]");if(ar){const a=S.arrows.find(x=>x.id===ar.dataset.ar);if(a)editA(a);return}
+  const qh=e.target.closest("[data-qh]");if(qh&&mode==="view"){selQ=selQ===qh.dataset.qh?null:qh.dataset.qh;selM=null;renderMatrix();drawInk();return}
+  const el=e.target.closest("[data-a]");if(!el||!e.target.closest("#board"))return;const a=el.dataset.a;
+  if(mode==="note"){compose("Комментарий: "+labelOf(a),"",t=>{if(t)S.comments.push({id:uid(),a,on:labelOf(a),text:t,at:new Date().toISOString()})});return}
+  if(mode==="arrow"){if(!src){src=a;render();return}
+    if(src===a){src=null;render();return}
+    const from=src;src=null;render();compose(`Стрелка: ${labelOf(from)} → ${labelOf(a)}`,"",t=>{S.arrows.push({id:uid(),from,to:a,fromLabel:labelOf(from),toLabel:labelOf(a),text:t,at:new Date().toISOString()})});return}
+  if(view==="matrix"){const p=a.split(":");if(p[0]==="q"){selM=p[1];selQ=p[2]}else if(p[0]==="m"){selM=selM===p[1]?null:p[1];selQ=null}renderMatrix();drawInk();return}
+  const nd=el.dataset.node;if(nd){sel=sel===nd?null:nd;renderGraph();drawInk();return}
+  const go=el.dataset.go;if(go){const r=document.getElementById("r-"+go);if(r){r.scrollIntoView({block:"center"});r.classList.add("hl");setTimeout(()=>r.classList.remove("hl"),1500)}else toast("Эта механика скрыта фильтром.")}
+});
+document.addEventListener("keydown",e=>{if((e.key==="Enter")&&e.target.matches&&e.target.matches("[data-a]")){e.preventDefault();e.target.click()}});
+$("#vMatrix").onclick=()=>{view="matrix";render()};$("#mx").addEventListener("scroll",()=>{if(S.arrows.length)drawInk()},{passive:true});$("#vTable").onclick=()=>{view="table";render()};$("#vGraph").onclick=()=>{view="graph";render()};
+$("#mView").onclick=()=>{mode="view";src=null;render()};$("#mNote").onclick=()=>{mode="note";src=null;render()};$("#mArrow").onclick=()=>{mode="arrow";src=null;render()};
+$("#gen").onclick=()=>compose("Общий комментарий","",t=>{if(t)S.general.push({id:uid(),text:t,at:new Date().toISOString()})});
+function payload(){return JSON.stringify({about:"Комментарии к карте механик Thermobox",exported:new Date().toISOString(),...S},null,1)}
+function fallback(){const old=$("#xpw");if(old)old.remove();const w=document.createElement("div");w.id="xpw";w.innerHTML=`<p class="hint">Скопируй этот текст и пришли его в чат:</p><textarea id="xp" readonly></textarea>`;$("#notes").appendChild(w);$("#xp").value=payload();$("#xp").select();w.scrollIntoView({block:"center"})}
+$("#exp").onclick=async()=>{if(!dl){fallback();return}try{await dl.save({filename:"thermobox_map_comments.json",data:payload()});toast("Файл сохранён.")}catch(e){if(e&&e.code==="declined")toast("Сохранение отменено.");else fallback()}};
+$("#cpy").onclick=async()=>{try{await navigator.clipboard.writeText(payload());toast("Скопировано. Вставь в чат.")}catch(e){fallback()}};
+$("#imp").onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const o=JSON.parse(r.result);S={version:1,comments:o.comments||[],arrows:o.arrows||[],general:o.general||[]};persist();render();toast("Импортировано.")}catch(x){toast("Этот файл не читается как экспорт карты.")}};r.readAsText(f);e.target.value=""};
+window.addEventListener("resize",()=>{if(view==="graph")drawEdges();drawInk()});
+try{const l=localStorage.getItem(KEY);if(l){const o=JSON.parse(l);S={version:1,comments:o.comments||[],arrows:o.arrows||[],general:o.general||[]}}}catch(e){}
+render();
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{if(view==="graph")drawEdges();drawInk()});
+if(window.claude&&claude.use){
+  claude.use("downloads").then(d=>{dl=d}).catch(()=>{});
+  claude.use("db").then(async d=>{if(!d)return;db=d;try{const s=await db.doc("board/state").get();if(s.exists){const o=JSON.parse(s.data().json);S={version:1,comments:o.comments||[],arrows:o.arrows||[],general:o.general||[]};render()}else if(S.comments.length||S.arrows.length||S.general.length){persist()}}catch(e){}}).catch(()=>{});
+}
+</script>

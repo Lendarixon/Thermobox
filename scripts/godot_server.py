@@ -1,0 +1,107 @@
+"""Headless newline-delimited JSON IPC server bridging Thermobox Sim to Godot 4.
+
+Usage:
+  venv\\Scripts\\python.exe -B scripts/godot_server.py --seed 1 --size small --mode stdio
+  venv\\Scripts\\python.exe -B scripts/godot_server.py --seed 1 --size small --mode tcp --port 8765
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import socketserver
+import sys
+from pathlib import Path
+from typing import TextIO
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from thermobox.godot_bridge import WorldSession
+
+
+def handle_stream(session: WorldSession, instream: TextIO, outstream: TextIO) -> int:
+    """Serve newline-delimited JSON RPC requests from `instream` to `outstream`."""
+    for raw in instream:
+        line = raw.strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("request must be a JSON object")
+            req_id = req.get("id")
+            if str(req.get("cmd", "")).strip().lower() == "quit":
+                resp = {"ok": True, "quit": True}
+                if req_id is not None:
+                    resp["id"] = req_id
+                outstream.write(json.dumps(resp, allow_nan=False) + "\n")
+                outstream.flush()
+                return 0
+            resp = session.rpc(req)
+        except Exception as exc:
+            resp = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        if req_id is not None:
+            resp["id"] = req_id
+        outstream.write(json.dumps(resp, allow_nan=False) + "\n")
+        outstream.flush()
+    return 0
+
+
+def serve_tcp(session: WorldSession, host: str, port: int) -> None:
+    """Serve single-session JSON-lines RPC over localhost TCP."""
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            import io
+
+            instream = io.TextIOWrapper(self.rfile, encoding="utf-8")
+            outstream = io.TextIOWrapper(self.wfile, encoding="utf-8", write_through=True)
+            handle_stream(session, instream, outstream)
+
+    class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
+        allow_reuse_address = True
+
+    with Server((host, port), Handler) as srv:
+        srv.serve_forever()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Thermobox JSON-RPC bridge server for Godot 4")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--size", default="small")
+    p.add_argument("--agents", type=int, default=None)
+    p.add_argument(
+        "--flags",
+        default="matter_effects,modifiers",
+        help="Comma-separated simulation feature flags (default: matter_effects,modifiers)",
+    )
+    p.add_argument("--load", type=Path, default=None, help="Load checkpoint .npz instead of creating new world")
+    p.add_argument("--no-player", action="store_true")
+    p.add_argument("--mode", choices=["stdio", "tcp"], default="stdio")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8765)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.load is not None:
+        session = WorldSession.load(args.load)
+    else:
+        session = WorldSession.create(
+            seed=args.seed,
+            size=args.size,
+            agents=args.agents,
+            with_player=not args.no_player,
+            flags=args.flags,
+        )
+    if args.mode == "stdio":
+        return handle_stream(session, sys.stdin, sys.stdout)
+    serve_tcp(session, args.host, args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

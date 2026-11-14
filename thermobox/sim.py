@@ -7,6 +7,7 @@ Ecology's recorded mineral influx is subtracted in the mass ledger.
 from __future__ import annotations
 
 import pickle
+import os
 import time
 from pathlib import Path
 
@@ -298,6 +299,9 @@ class _SimMetrics(EmergenceMetrics):
 
 
 class Sim:
+    # Hashes/actions and baseline passed-test parity verified; see body_batch reports.
+    body_batch = os.environ.get('THERMOBOX_BODY_BATCH', '1') == '1'
+    cell_parallel = os.environ.get('THERMOBOX_CELL_PARALLEL', '0') == '1'
     def __init__(self, cfg: WorldConfig, *, thermodynamics: str | None = None):
         if thermodynamics is None:
             thermodynamics = getattr(cfg, 'thermodynamics', 'legacy')
@@ -1394,6 +1398,10 @@ class Sim:
     def _observe_batch(self, indices):
         a = self.a
         if 'body' in a:
+            if getattr(self, 'body_batch', False):
+                from .body_observe import observe_body_batch
+                observe_body_batch(self, indices)
+                return
             for i in indices:
                 self._observe_body(int(i))
             return
@@ -1411,6 +1419,9 @@ class Sim:
 
     def _choose(self, idx):
         if 'body' in self.a:
+            if getattr(self, 'body_batch', False):
+                from .body_batch import choose_body_batch
+                return choose_body_batch(self, idx)
             from .decide_energy import choose_body
             return choose_body(self, idx)
         """Batch one-step utilities with a discounted move/harvest lookahead.
@@ -2263,6 +2274,84 @@ class Sim:
                     j = int(mates[int(self.rng.integers(len(mates)))])
                     knowledge.exchange_body(a, i, j, self.tick, genetics.gene(a, i, G_TRUST))
 
+    def _body_assimilate(self):
+        """Assimilate known carried elemental nutrients toward 2 * body_birth.
+
+        In multicellular / whole-organism physiology, intracellular anabolism
+        incorporates multiple circulating nutrients currently held in the
+        organism's inventory rather than building only one chemical element per
+        behavioral action cycle while first-order turnover decays the other
+        elements simultaneously. Only elements already known as nutrient routes
+        in `body_m_cid` are absorbed, never unknown compounds, and mandatory
+        basal maintenance energy (`body_step_work` or `base_metab`) is kept intact.
+        """
+        from .knowledge import DEFAULT_DECAY
+
+        a, E = self.a, int(self.cfg.n_elements)
+        alive = np.flatnonzero(a['alive'])
+        if not len(alive):
+            return
+        need_mat = np.maximum(2 * a['body_birth'][alive, :E] - a['body'][alive, :E], 0.0)
+        has_need = need_mat.any(axis=1)
+        has_inv = ((a['inv_cid'][alive] >= 0) & (a['inv_cid'][alive] < E) & (a['inv_qty'][alive] > 0)).any(axis=1)
+        candidates = alive[has_need & has_inv]
+        if not len(candidates):
+            return
+        mass = self.body_mass
+        k_syn = float(self.body_k_syn)
+        changed = []
+        for ii in candidates.tolist():
+            reserve = float(self.body_step_work[ii])
+            if reserve <= 0.0:
+                reserve = float(self.cfg.base_metab)
+            if float(a['energy'][ii]) <= reserve:
+                continue
+            need = np.maximum(2 * a['body_birth'][ii, :E] - a['body'][ii, :E], 0.0)
+            bm_cid = a['body_m_cid'][ii]
+            bm_rec = a['body_m_recipe'][ii]
+            bm_conf = a['body_m_conf'][ii]
+            bm_st = a['body_m_stamp'][ii]
+            known_elems = set()
+            for s in range(len(bm_cid)):
+                c = int(bm_cid[s])
+                if 0 <= c < E and bm_rec[s] < 0 and bm_conf[s] > 0:
+                    age = max(0, int(self.tick) - int(bm_st[s]))
+                    if float(bm_conf[s]) * float(np.exp(-DEFAULT_DECAY * age)) > 0.0:
+                        known_elems.add(c)
+            if not known_elems:
+                continue
+            used_any = False
+            for c in sorted(known_elems):
+                if need[c] <= 0.0:
+                    continue
+                have = float(inv.total_qty(a, ii, c))
+                if have <= 0.0:
+                    continue
+                take = min(have, float(need[c]))
+                unit_cost = k_syn * float(mass[c])
+                before_e = float(a['energy'][ii])
+                free_e = max(0.0, before_e - reserve)
+                if unit_cost > 0.0:
+                    afford = free_e / unit_cost
+                    if take > afford:
+                        take = afford
+                if take <= 1e-15:
+                    continue
+                removed = float(inv.remove(a, ii, c, take))
+                if removed <= 0.0:
+                    continue
+                work = unit_cost * removed
+                a['body'][ii, c] += removed
+                new_e = max(0.0, before_e - work)
+                a['energy'][ii] = new_e
+                self.energy_heat += before_e - float(a['energy'][ii])
+                self.exchange_audit.discard(int(a['id'][ii]), c, removed)
+                used_any = True
+            if used_any:
+                changed.append(ii)
+        if changed:
+            self._body_refresh(np.array(changed, dtype=np.int64))
+
     def _body_births(self, occupants):
         a = self.a
         alive = np.flatnonzero(a['alive'])
@@ -2411,9 +2500,13 @@ class Sim:
                 if 'body' in a:
                     # Both agents freeze their own current beliefs and prices.
                     # No proposer reads the partner's body to construct an offer.
-                    ps, js = _snap(p), _snap(j)
-                    sp = ps.exchange(inv.contents(a, p), g, q, h, r)
-                    sj = js.exchange(inv.contents(a, j), h, r, g, q)
+                    batched = getattr(self, '_body_market_surplus', {}) if getattr(self, 'body_batch', False) else {}
+                    if (p, p) in batched and (p, j) in batched:
+                        sp, sj = batched[p, p], batched[p, j]
+                    else:
+                        ps, js = _snap(p), _snap(j)
+                        sp = ps.exchange(inv.contents(a, p), g, q, h, r)
+                        sj = js.exchange(inv.contents(a, j), h, r, g, q)
                     if sp <= 0 or sj <= 0:
                         reason = 'proposer_nonpositive' if sp <= 0 else 'partner_nonpositive'
                         self.body_rejections[reason] = self.body_rejections.get(reason, 0) + 1
@@ -2479,6 +2572,7 @@ class Sim:
                             a[key][[p, j]] = saved[key]
                 if committed:
                     if 'body' in a:
+                        ps, js = _snap(p), _snap(j)
                         record = dict(tick=tick, ids=[int(a['id'][p]), int(a['id'][j])],
                                       cids=[g, h], quantities=[q, r], surplus=[float(sp), float(sj)],
                                       limiting=[int(ps.limiting), int(js.limiting)],
@@ -2651,7 +2745,18 @@ class Sim:
         # offers never mutate these inputs, so they stay clean.
         self._snap_dirty = {i for i, d in actions.items()
                             if d.get("act") in (A_MOVE, A_HARVEST, A_REACT, A_EXPLORE)}
+        parallel_cells = ('body' in a and getattr(self, 'cell_parallel', False)
+                          and self.cfg.decider == 'energy')
+        if parallel_cells:
+            from .cell_parallel import clear_market
+            clear_market(self, occupants)
+        elif 'body' in a and getattr(self, 'body_batch', False):
+            from .body_batch import prepare_market
+            prepare_market(self, [i for members in occupants.values()
+                                  if any(j in self._offers for j in members) for i in members])
         for members in occupants.values():
+            if parallel_cells:
+                break
             if not any(i in self._offers for i in members):
                 continue
             trades = self._clear_market(members)
@@ -2659,6 +2764,8 @@ class Sim:
             self.trades_total += len(trades)
             for trade in trades:
                 self.exchange_audit.trade(trade)
+        if 'body' in a and getattr(self, 'body_batch', False):
+            self._body_market_surplus = {}
         for i, d in actions.items():
             if not a["alive"][i] or d["act"] != A_SEIZE:
                 continue
@@ -2680,7 +2787,12 @@ class Sim:
                 if dead:
                     self._die(k, "violence")
         consumption_observations = []
+        if parallel_cells:
+            from .cell_parallel import consume_body
+            consume_body(self, actions)
         for i, d in actions.items():
+            if parallel_cells:
+                break
             if not a["alive"][i]:
                 continue
             if d["act"] == A_CONSUME:
@@ -2700,6 +2812,7 @@ class Sim:
             # mandatory loss. A hard 2*b intake cap followed by turnover before
             # testing 2*b would make every physically full parent ineligible.
             # Both equal halves enter the same mandatory maintenance batch.
+            self._body_assimilate()
             self._body_births(occupants)
         alive = np.flatnonzero(a["alive"])
         if alive.size:

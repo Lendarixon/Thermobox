@@ -194,7 +194,7 @@ def belief_unit_yield(a, i, cid, feat, tick):
     return max(pred, prior), 0.0
 
 
-def _sense_trade_partners(a, i, *, members=None):
+def _sense_trade_partners(a, i, *, members=None, packed=False):
     """SOLE cross-agent inventory reader for energy-mode trade valuation.
 
     Returns {j: {cid: qty}} for alive same-cell agents j != i, read from
@@ -202,6 +202,10 @@ def _sense_trade_partners(a, i, *, members=None):
     resolution). Valuation code must never read another agent's inv_cid /
     inv_qty outside this function, so tests can monkeypatch inventory reads
     to raise elsewhere."""
+    if packed:
+        # Array adapter for the same-cell batch sensor. Filtering/aggregation
+        # happens in sense_partners_kernel; no evaluator reads these rows.
+        return a['inv_cid'][members].copy(), a['inv_qty'][members].copy()
     out = {}
     me = int(i)
     xi, yi = int(a["x"][me]), int(a["y"][me])
@@ -382,6 +386,9 @@ def score_pool_row(sim, pool, i, gamma, eff, room, prior, kinds_r,
 def choose(sim, idx):
     """Drop-in replacement for Sim._choose with identical return structure."""
     if 'body' in sim.a:
+        if getattr(sim, 'body_batch', False):
+            from .body_batch import choose_body_batch
+            return choose_body_batch(sim, idx)
         return choose_body(sim, idx)
     a, cfg = sim.a, sim.cfg
     idx = np.asarray(idx, dtype=np.intp).reshape(-1)
@@ -1062,11 +1069,12 @@ def choose_body(sim, idx):
             if q <= 0:
                 continue
             net = q * _rnet - snap.k_syn * float(kept @ snap.mass)
-            immediate = _outcome_value(net, kept, _snap_deficit, snap.prices, snap.gamma, 0)
+            stored_net = min(net, max(0., snap.energy_cap - snap.energy)) if net > 0 else net
+            immediate = _outcome_value(stored_net, kept, _snap_deficit, snap.prices, snap.gamma, 0)
             mu = immediate + snap.gamma * (snap.value_stock(
                 _stock(np.maximum(0, _snap_env - q * _rco),
                        _gcids[route['cid']], -q * _rn),
-                max(0., snap.energy + net),
+                min(snap.energy_cap, max(0., snap.energy + net)),
                 np.maximum(0, _snap_deficit - kept)) - before)
             delivers[len(candidates)] = (kept, 0)
             candidates.append((mu, _SIGMA0 * sim.cfg.base_metab * (1-_rconf),

@@ -12,8 +12,8 @@ import os
 from pathlib import Path
 
 # Keep optional compiler artifacts local, including for play.py callers.
-os.environ["NUMBA_CACHE_DIR"] = str(Path(__file__).resolve().parents[1] / ".numba_cache")
-os.environ["NUMBA_NUM_THREADS"] = "6"
+os.environ.setdefault("NUMBA_CACHE_DIR", str(Path(__file__).resolve().parents[1] / ".numba_cache"))
+os.environ.setdefault("NUMBA_NUM_THREADS", "6")
 try:
     from numba import njit
     _JIT_ENABLED = os.environ.get('NUMBA_DISABLE_JIT') != '1'

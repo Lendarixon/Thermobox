@@ -1,0 +1,2133 @@
+"""Deterministic Godot 4 bridge, derived SI / reverse-TRPG stats, and chunk reconstruction.
+
+Follows ENGINE_HANDOFF §8 & §13:
+- Authoritative world state lives strictly inside Thermobox `Sim`.
+- Derived UI / RPG stats (`x/128 # y` and physical SI readouts) never write back
+  into physics or override conservation rules.
+- Local JRPG scene chunks use pure `f(world_seed, chem_hash, cx, cy, cell_snapshot) + delta_journal`
+  with explicit 64-bit SplitMix64 seeding so chunk visit order never changes terrain or props.
+"""
+from __future__ import annotations
+
+import colorsys
+import hashlib
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .body import body_status
+from .contracts import (
+    A_ACCEPT, A_CONSUME, A_EXPLORE, A_HARVEST, A_IDLE, A_IMITATE, A_INVEST,
+    A_MATE, A_MOVE, A_OFFER, A_REACT, A_REST, A_SEIZE, A_STORE, A_TELL,
+    G_AGGR, G_ASSIM, G_CARRY, G_FECUND, G_LEARN, G_LONGEV, G_MEMCAP, G_METAB,
+    G_PERCEPT, G_RISK, G_SOCIAL, G_SPEED, G_STRENGTH, G_TIMEPREF, G_TOXRES,
+    G_TRUST, INV_SLOTS, N_ACTIONS, PROP_DIM, PROP_NAMES,
+    P_DENSITY, P_ENERGY_YIELD, P_HARDNESS, P_NUTRITION, P_POWER,
+    P_STABILITY, P_THRESHOLD, P_TOXICITY, Reaction, WorldConfig,
+)
+from . import genetics
+from . import inventory as inv
+from . import matter_effects
+from .sim import Sim
+from .terrain import BIOME_NAMES, ZONE_NAMES
+from .world_geo import load_world_scale, parcel_moles
+from ui.goals import LifeTracker, lineage_score, objectives
+
+
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+_TRPG_SCALE = 128
+
+ACTION_NAME_BY_ID: dict[int, str] = {
+    A_IDLE: "idle",
+    A_MOVE: "move",
+    A_HARVEST: "harvest",
+    A_REACT: "react",
+    A_OFFER: "offer",
+    A_ACCEPT: "accept",
+    A_STORE: "store",
+    A_CONSUME: "consume",
+    A_INVEST: "invest",
+    A_EXPLORE: "explore",
+    A_SEIZE: "seize",
+    A_IMITATE: "imitate",
+    A_REST: "rest",
+    A_MATE: "mate",
+    A_TELL: "tell",
+}
+ACTION_ID_BY_NAME: dict[str, int] = {name: aid for aid, name in ACTION_NAME_BY_ID.items()}
+
+_TRPG_GENE_AXES: tuple[tuple[str, int, str], ...] = (
+    ("STR", G_STRENGTH, "strength"),
+    ("END", G_TOXRES, "toxin_res"),
+    ("DEX", G_SPEED, "speed"),
+    ("INT", G_LEARN, "learn_rate"),
+    ("PER", G_PERCEPT, "perception"),
+    ("WIS", G_TIMEPREF, "time_pref"),
+    ("CHA", G_SOCIAL, "sociability"),
+    ("TRU", G_TRUST, "trust"),
+    ("AGG", G_AGGR, "aggression"),
+    ("RSK", G_RISK, "risk"),
+    ("MET", G_METAB, "metab_rate"),
+    ("ASM", G_ASSIM, "assimilation"),
+    ("MEM", G_MEMCAP, "memory_cap"),
+    ("FEC", G_FECUND, "fecundity"),
+    ("CAR", G_CARRY, "carry_cap"),
+    ("LON", G_LONGEV, "longevity"),
+)
+
+
+def splitmix64(x: int) -> int:
+    """Stateless 64-bit SplitMix64 mixing step."""
+    z = (int(x) + 0x9E3779B97F4A7C15) & _MASK64
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return (z ^ (z >> 31)) & _MASK64
+
+
+def mix_seed(*parts: int | str) -> int:
+    """Deterministically mix integer/string components into a 64-bit seed."""
+    state = 0x243F6A8885A308D3
+    for part in parts:
+        if isinstance(part, str):
+            val = int.from_bytes(hashlib.blake2b(part.encode("utf-8"), digest_size=8).digest(), "little")
+        else:
+            val = int(part) & _MASK64
+        state = splitmix64(state ^ val)
+    return state
+
+
+def _unit_float(seed: int, stream: int) -> float:
+    """Return a deterministic float in [0, 1) from (seed, stream) without global RNG."""
+    bits = splitmix64(seed ^ splitmix64(stream)) >> 11
+    return bits / float(1 << 53)
+
+
+def _json_scalar(value: Any) -> Any:
+    """Convert numpy scalars/arrays into strict RFC-JSON-serializable built-ins."""
+    if isinstance(value, np.ndarray):
+        return _json_scalar(value.tolist())
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (np.floating, float)):
+        f = float(value)
+        return f if math.isfinite(f) else None
+    if isinstance(value, (np.bool_, bool)):
+        return bool(value)
+    if isinstance(value, dict):
+        return {str(k): _json_scalar(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_scalar(v) for v in value]
+    return value
+
+
+def _element_symbols(sim: Sim) -> list[str]:
+    """Return element symbols of length `sim.cfg.n_elements`, generating E0..En if unset."""
+    n = int(getattr(sim.cfg, "n_elements", 0))
+    raw = getattr(sim.chem, "element_symbols", None)
+    if raw:
+        return [str(s) for s in list(raw)[:n]]
+    return [f"E{i}" for i in range(n)]
+
+
+def compound_formula(sim: Sim, cid: int) -> str:
+    """Return Hill-system empirical formula (e.g. 'C2H6O') for compound `cid`."""
+    c = int(cid)
+    if c < 0 or c >= int(getattr(sim.chem, "n_compounds", 0)):
+        return f"cid:{c}"
+    elems, _ = sim.chem.graph(c)
+    syms = _element_symbols(sim)
+    counts = np.bincount(np.asarray(elems, dtype=np.int64), minlength=len(syms))
+    parts: list[str] = []
+    used: set[str] = set()
+    has_c = "C" in syms and counts[syms.index("C")] > 0
+    for sym in (("C", "H") if has_c else ()):
+        if sym in syms:
+            cnt = int(counts[syms.index(sym)])
+            if cnt > 0:
+                parts.append(f"{sym}{cnt if cnt > 1 else ''}")
+                used.add(sym)
+    for sym in sorted(s for s in syms if s not in used):
+        cnt = int(counts[syms.index(sym)])
+        if cnt > 0:
+            parts.append(f"{sym}{cnt if cnt > 1 else ''}")
+    return "".join(parts) or f"cid:{c}"
+
+
+def chem_fingerprint(sim: Sim) -> str:
+    """Short stable hex digest of active chemistry table."""
+    syms = ",".join(_element_symbols(sim))
+    n_c = int(getattr(sim.chem, "n_compounds", 0))
+    payload = f"{syms}|{n_c}|{int(getattr(sim.cfg, 'n_elements', 0))}"
+    return hashlib.blake2b(payload.encode("utf-8"), digest_size=8).hexdigest()
+
+
+def _find_matter_layer(sim: Sim):
+    for layer in getattr(sim, "layers", ()):
+        if hasattr(layer, "cm_cid") and hasattr(layer, "cm_qty"):
+            return layer
+    return None
+
+
+class _BridgeSim(Sim):
+    """Module-level `Sim` subclass accounting `MatterLayer` & bridge deltas in closed ledger."""
+
+    @property
+    def matter(self):
+        return _find_matter_layer(self)
+
+    def _mass_total(self):
+        total = float(super()._mass_total())
+        escrow = getattr(self, "_bridge_journal_escrow", None)
+        if escrow:
+            for cid, qty in escrow.items():
+                if qty != 0.0:
+                    total += float(qty) * float(self.chem.mass(int(cid)))
+        c_atoms = getattr(self, "_bridge_creative_atoms", None)
+        if c_atoms is not None:
+            n_e = int(self.cfg.n_elements)
+            total -= float(np.asarray(c_atoms, dtype=np.float64)[:n_e] @ self.chem.elem_mass[:n_e])
+        return float(total)
+
+    def _element_total(self):
+        total = np.array(super()._element_total(), dtype=np.float64)
+        self.eco._ensure_atom_counts()
+        counts = self.eco._atom_counts
+        n_e = len(total)
+        ml = _find_matter_layer(self)
+        if ml is not None:
+            cids = np.asarray(ml.cm_cid)
+            qtys = np.asarray(ml.cm_qty, dtype=np.float64)
+            valid = (cids >= 0) & (cids < len(counts)) & (qtys > 0.0)
+            if np.any(valid):
+                amounts = np.bincount(cids[valid], weights=qtys[valid], minlength=len(counts))
+                total += (amounts @ counts)[:n_e]
+        escrow = getattr(self, "_bridge_journal_escrow", None)
+        if escrow:
+            for cid, qty in escrow.items():
+                if qty != 0.0:
+                    total += float(qty) * counts[int(cid)][:n_e]
+        c_atoms = getattr(self, "_bridge_creative_atoms", None)
+        if c_atoms is not None:
+            total -= np.asarray(c_atoms, dtype=np.float64)[:n_e]
+        return total
+
+    def _formation_H_total(self):
+        total = float(super()._formation_H_total())
+        H = self._formation_array()
+        ml = _find_matter_layer(self)
+        if ml is not None:
+            cids = np.asarray(ml.cm_cid)
+            qtys = np.asarray(ml.cm_qty, dtype=np.float64)
+            valid = (cids >= 0) & (cids < len(H)) & (qtys > 0.0)
+            if np.any(valid):
+                total += float((H[cids[valid]] * qtys[valid]).sum(dtype=np.float64))
+        escrow = getattr(self, "_bridge_journal_escrow", None)
+        if escrow:
+            for cid, qty in escrow.items():
+                if qty != 0.0:
+                    total += float(qty) * float(self.chem.formation_energy(int(cid)))
+        total -= float(getattr(self, "_bridge_creative_H", 0.0))
+        total -= float(getattr(self, "_bridge_mineral_H", 0.0))
+        return float(total)
+
+
+def _ensure_bridge_sim(sim: Sim) -> _BridgeSim:
+    """Upgrade `sim` to `_BridgeSim` in-place when bridge conservation accounting is active."""
+    if not isinstance(sim, _BridgeSim):
+        sim.__class__ = _BridgeSim
+    return sim  # type: ignore[return-value]
+
+
+def _parse_flags(flags: str | tuple[str, ...] | list[str] | None) -> list[str]:
+    if flags is None:
+        return []
+    if isinstance(flags, str):
+        return [tok.strip().lower() for tok in flags.split(",") if tok.strip() and tok.strip().lower() != "none"]
+    return [str(tok).strip().lower() for tok in flags if str(tok).strip() and str(tok).strip().lower() != "none"]
+
+
+def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
+    """Attach requested feature layers cleanly without breaking `Sim.save()` pickling."""
+    from .world_matter import MatterLayer
+    from .world_mod import ModifiersLayer
+
+    want_mod = "modifiers" in flag_tokens
+    want_matter = ("matter_effects" in flag_tokens) or ("matter" in flag_tokens)
+    if not hasattr(sim, "layers") or sim.layers is None:
+        sim.layers = []
+    has_mod = any(type(layer).__name__ == "ModifiersLayer" for layer in sim.layers)
+    has_matter = _find_matter_layer(sim) is not None
+
+    if want_mod and not has_mod:
+        sim.layers.append(ModifiersLayer(sim))
+    if want_matter and not has_matter:
+        # Mark pre-hooked so MatterLayer doesn't wrap `sim.step` in an unpicklable closure;
+        # `Sim.step()` already invokes `layer.after_step()` for every registered layer.
+        sim._matter_hooked = True
+        sim.layers.append(MatterLayer(sim))
+    if want_matter or _find_matter_layer(sim) is not None:
+        _ensure_bridge_sim(sim)
+
+
+_ELEM_NATURAL_RGB: dict[str, tuple[float, float, float]] = {
+    "C": (0.29, 0.24, 0.20),
+    "H": (0.76, 0.85, 0.91),
+    "N": (0.33, 0.48, 0.72),
+    "O": (0.64, 0.72, 0.78),
+    "Si": (0.58, 0.54, 0.47),
+    "S": (0.84, 0.69, 0.21),
+    "P": (0.74, 0.37, 0.24),
+    "F": (0.49, 0.78, 0.69),
+    "Cl": (0.43, 0.69, 0.40),
+}
+
+
+def _compound_color(
+    sim: Sim,
+    atoms: tuple[int, ...],
+    props: np.ndarray,
+    formula: str = "",
+) -> list[float]:
+    """Deterministically compute grounded RGB in [0, 1] from elemental makeup & props."""
+    if formula == "H2O":
+        return [0.16, 0.50, 0.84]
+
+    syms = _element_symbols(sim)
+    chem = sim.chem
+    elems = getattr(chem, "elements", None)
+    eneg_tbl = getattr(chem, "elem_eneg", getattr(elems, "eneg", None))
+    mass_tbl = getattr(chem, "elem_mass", getattr(elems, "mass", None))
+
+    r_sum, g_sum, b_sum = 0.0, 0.0, 0.0
+    n_tot = max(1, len(atoms))
+    eneg_vals: list[float] = []
+    mass_vals: list[float] = []
+    has_c = False
+    has_h = False
+    has_o = False
+    for e_idx in atoms:
+        sym = syms[e_idx] if 0 <= e_idx < len(syms) else "C"
+        if sym == "C":
+            has_c = True
+        elif sym == "H":
+            has_h = True
+        elif sym == "O":
+            has_o = True
+        rgb = _ELEM_NATURAL_RGB.get(sym)
+        if rgb is None:
+            e_val = float(eneg_tbl[e_idx]) if eneg_tbl is not None else 2.2
+            h_e = ((e_val * 0.27) + e_idx * 0.37) % 1.0
+            rgb = colorsys.hsv_to_rgb(h_e, 0.48, 0.68)
+        r_sum += rgb[0]
+        g_sum += rgb[1]
+        b_sum += rgb[2]
+        if eneg_tbl is not None and 0 <= e_idx < len(eneg_tbl):
+            eneg_vals.append(float(eneg_tbl[e_idx]))
+        if mass_tbl is not None and 0 <= e_idx < len(mass_tbl):
+            mass_vals.append(float(mass_tbl[e_idx]))
+
+    if atoms:
+        base_r = r_sum / n_tot
+        base_g = g_sum / n_tot
+        base_b = b_sum / n_tot
+    else:
+        base_r, base_g, base_b = 0.55, 0.52, 0.46
+
+    stab = float(np.clip(props[P_STABILITY], 0.0, 1.0))
+    hard = float(np.clip(props[P_HARDNESS], 0.0, 1.0))
+    tox = float(np.clip(props[P_TOXICITY], 0.0, 1.0))
+    energy = float(np.clip(props[P_ENERGY_YIELD], 0.0, 1.0))
+    nutr = float(np.clip(props[P_NUTRITION], 0.0, 1.0))
+
+    # Carbon-bearing bioactive molecules trend naturally toward rich moss/bark/amber
+    if has_c and has_h and (nutr > 0.12 or energy > 0.25):
+        bio_r = 0.27 + 0.24 * energy
+        bio_g = 0.46 + 0.18 * nutr - 0.10 * hard
+        bio_b = 0.22 + 0.08 * stab
+        w_bio = float(np.clip(0.35 + 0.35 * nutr + 0.20 * energy, 0.0, 0.72))
+        base_r = (1.0 - w_bio) * base_r + w_bio * bio_r
+        base_g = (1.0 - w_bio) * base_g + w_bio * bio_g
+        base_b = (1.0 - w_bio) * base_b + w_bio * bio_b
+    elif has_c and not has_o and not has_h:
+        # Elemental carbon / graphitic slate
+        base_r, base_g, base_b = 0.24, 0.23, 0.25
+
+    h, s, v = colorsys.rgb_to_hsv(
+        float(np.clip(base_r, 0.0, 1.0)),
+        float(np.clip(base_g, 0.0, 1.0)),
+        float(np.clip(base_b, 0.0, 1.0)),
+    )
+    eneg_std = float(np.std(eneg_vals)) if eneg_vals else 0.0
+    topo_nudge = 0.03 * math.sin(sum((i + 1) * (a + 3) for i, a in enumerate(atoms)) * 1.7)
+    h = (h + topo_nudge + 0.05 * tox) % 1.0
+    s = float(np.clip(s * (0.88 + 0.28 * eneg_std + 0.18 * energy) + 0.08 * tox, 0.16, 0.78))
+    v = float(np.clip(v * (0.86 + 0.20 * stab) + 0.10 * nutr - 0.06 * hard, 0.24, 0.86))
+    r, g, b = colorsys.hsv_to_rgb(h, s, v)
+    return [float(np.clip(round(r, 4), 0.0, 1.0)),
+            float(np.clip(round(g, 4), 0.0, 1.0)),
+            float(np.clip(round(b, 4), 0.0, 1.0))]
+
+
+def _compound_melt_K(formula: str, props: np.ndarray) -> float:
+    """Compute physical melting point (K) from compound stability and hardness."""
+    if formula == "H2O":
+        return 273.15
+    stab = float(np.clip(props[P_STABILITY], 0.0, 1.0))
+    hard = float(np.clip(props[P_HARDNESS], 0.0, 1.0))
+    return float(round(150.0 + 350.0 * stab + 700.0 * hard + 400.0 * stab * hard, 2))
+
+
+def _compound_roles(props: np.ndarray) -> tuple[dict[str, float], str]:
+    """Compute role capability multipliers via `matter_effects` + physical harvest score."""
+    p_mat = np.asarray(props, dtype=np.float32).reshape(1, PROP_DIM)
+    one = np.array([1.0], dtype=np.float32)
+    move_eff = matter_effects.effect(p_mat, one, "move")
+    store_eff = matter_effects.effect(p_mat, one, "store")
+    defend_eff = matter_effects.effect(p_mat, one, "defend")
+    react_eff = matter_effects.effect(p_mat, one, "react")
+    harvest_eff = matter_effects.effect(p_mat, one, "harvest")
+
+    stab = float(np.clip(props[P_STABILITY], 0.0, 1.0))
+    pwr = float(np.clip(props[P_POWER], 0.0, 1.0))
+    dens = float(np.tanh(max(0.0, float(props[P_DENSITY]))))
+    harvest_phys = 0.2 + 2.0 * (0.4 * stab + 0.35 * pwr + 0.25 * dens)
+    harvest_val = float(np.clip(
+        0.5 * float(harvest_eff["harvest_yield"]) + 0.5 * harvest_phys,
+        matter_effects.MIN_MULTIPLIER,
+        matter_effects.MAX_MULTIPLIER,
+    ))
+    roles = {
+        "move": float(move_eff["speed"]),
+        "store": float(store_eff["preservation"]),
+        "defend": float(defend_eff["defense"]),
+        "react": float(react_eff["reaction_rate"]),
+        "harvest": harvest_val,
+    }
+    # Compare relative excess above each role's natural Action baseline
+    baselines = {
+        "move": 1.38,
+        "store": 1.18,
+        "defend": 1.92,
+        "react": 2.30,
+        "harvest": 1.24,
+    }
+    dominant = max(
+        roles.items(),
+        key=lambda kv: ((kv[1] - baselines[kv[0]]) / baselines[kv[0]], kv[0]),
+    )[0]
+    return roles, dominant
+
+
+def compound_summary(sim: Sim, cid: int) -> dict[str, Any]:
+    """Export physical & role metadata for compound `cid` purely from `Sim.chem` & `matter_effects`."""
+    c = int(cid)
+    syms = _element_symbols(sim)
+    atoms_arr, _ = sim.chem.graph(c)
+    atoms_tuple = tuple(int(e) for e in atoms_arr)
+    counts = np.bincount(np.asarray(atoms_tuple, dtype=np.int64), minlength=len(syms))
+    atoms_dict = {syms[e]: int(counts[e]) for e in range(len(syms)) if int(counts[e]) > 0}
+    raw_props = np.asarray(sim.chem.properties(c), dtype=np.float32)
+    props_dict = {str(name): float(raw_props[idx]) for idx, name in enumerate(PROP_NAMES)}
+    formula = compound_formula(sim, c)
+    roles, dominant = _compound_roles(raw_props)
+    return {
+        "cid": c,
+        "formula": formula,
+        "atoms": atoms_dict,
+        "props": props_dict,
+        "color": _compound_color(sim, atoms_tuple, raw_props, formula),
+        "melt_K": _compound_melt_K(formula, raw_props),
+        "roles": roles,
+        "dominant_role": dominant,
+    }
+
+
+def _reaction_delta_H(sim: Sim, rxn: Reaction) -> float:
+    return float(
+        sum(float(sim.chem.formation_energy(int(c))) * int(q) for c, q in rxn.produces.items())
+        - sum(float(sim.chem.formation_energy(int(c))) * int(q) for c, q in rxn.consumes.items())
+    )
+
+
+def _reaction_threshold_K(sim: Sim, rxn: Reaction, catalyst: int | None = None) -> float:
+    """Derive activation temperature (K) from barrier, enthalpy, catalysts, and `P_THRESHOLD`."""
+    n_tot = 0
+    thresh_sum = 0.0
+    for c, q in rxn.consumes.items():
+        if int(q) > 0:
+            p = np.asarray(sim.chem.properties(int(c)), dtype=np.float64)
+            thresh_sum += float(p[P_THRESHOLD]) * int(q)
+            n_tot += int(q)
+    mean_thresh = thresh_sum / max(1, n_tot)
+    dH = _reaction_delta_H(sim, rxn)
+    barrier = max(0.0, float(rxn.barrier))
+    has_cat = bool(getattr(rxn, "catalysts", ())) and (
+        catalyst is None or catalyst in rxn.catalysts or len(rxn.catalysts) > 0
+    )
+    cat_factor = 0.75 if (catalyst is not None and catalyst in getattr(rxn, "catalysts", ())) else (0.88 if has_cat else 1.0)
+    excess = 140.0 * mean_thresh + 3.5 * min(barrier, 60.0) + 0.1 * max(0.0, dH)
+    return float(round(260.0 + cat_factor * excess, 2))
+
+
+def _reaction_formula_eq(sim: Sim, rxn: Reaction) -> str:
+    def _side(side: dict[int, int]) -> str:
+        parts = []
+        for c, q in side.items():
+            qi = int(q)
+            if qi <= 0:
+                continue
+            f = compound_formula(sim, int(c))
+            parts.append(f if qi == 1 else f"{qi} {f}")
+        return " + ".join(parts)
+
+    return f"{_side(rxn.consumes)} -> {_side(rxn.produces)}"
+
+
+def reaction_summary(sim: Sim, rid: int, rxn: Reaction) -> dict[str, Any]:
+    """Export reaction entry for catalog RPC."""
+    return {
+        "rid": int(rid),
+        "consumes": {str(int(c)): int(q) for c, q in rxn.consumes.items() if int(q) > 0},
+        "produces": {str(int(c)): int(q) for c, q in rxn.produces.items() if int(q) > 0},
+        "delta_H": float(_reaction_delta_H(sim, rxn)),
+        "threshold_K": float(_reaction_threshold_K(sim, rxn)),
+        "formula_eq": _reaction_formula_eq(sim, rxn),
+    }
+
+
+def compounds_catalog(sim: Sim) -> dict[str, Any]:
+    """Export full `Sim.chem` catalog (`compounds`, `reactions`, `element_symbols`)."""
+    n_c = int(getattr(sim.chem, "n_compounds", 0))
+    return {
+        "compounds": [compound_summary(sim, c) for c in range(n_c)],
+        "reactions": [reaction_summary(sim, rid, r) for rid, r in enumerate(getattr(sim, "reactions", ()))],
+        "element_symbols": _element_symbols(sim),
+    }
+
+
+def normalize_action(action_dict: dict[str, Any]) -> dict[str, Any]:
+    """Validate and normalize an incoming player action dictionary (name or id)."""
+    if not isinstance(action_dict, dict):
+        raise ValueError("action must be a JSON object")
+    out = dict(action_dict)
+    raw_act = out.get("act", A_REST)
+    if isinstance(raw_act, str):
+        key = raw_act.strip().lower()
+        if key not in ACTION_ID_BY_NAME:
+            raise ValueError(f"unknown action name: {raw_act!r}")
+        act = ACTION_ID_BY_NAME[key]
+    elif isinstance(raw_act, (int, np.integer)):
+        act = int(raw_act)
+    else:
+        raise ValueError(f"invalid action type: {type(raw_act).__name__}")
+    if not 0 <= act < N_ACTIONS:
+        raise ValueError(f"action out of range: {act}")
+    out["act"] = act
+    if "dir" in out:
+        d = out["dir"]
+        if not isinstance(d, (list, tuple)) or len(d) != 2:
+            raise ValueError("dir must be a 2-element sequence [dx, dy]")
+        out["dir"] = (int(d[0]), int(d[1]))
+    elif act == A_MOVE and ("dx" in out or "dy" in out):
+        out["dir"] = (int(out.pop("dx", 0)), int(out.pop("dy", 0)))
+    for int_key in ("cid", "give_cid", "want_cid", "target_id", "recipe", "reaction"):
+        if int_key in out and out[int_key] is not None:
+            out[int_key] = int(out[int_key])
+    if "target" in out and isinstance(out["target"], (list, tuple)) and len(out["target"]) == 2:
+        out["target"] = (str(out["target"][0]), int(out["target"][1]))
+    for float_key in ("qty", "give_qty", "want_qty"):
+        if float_key in out and out[float_key] is not None:
+            val = float(out[float_key])
+            if not np.isfinite(val) or val < 0:
+                raise ValueError(f"{float_key} must be finite and non-negative")
+            out[float_key] = val
+    return out
+
+
+def _trpg_entry(score_01: float, raw_value: float, label: str, unit: str = "") -> dict[str, Any]:
+    """Build a reverse-TRPG `x/128 # y` stat entry derived from physical state."""
+    clamped = float(np.clip(score_01, 0.0, 1.0))
+    x = int(round(clamped * _TRPG_SCALE))
+    raw = float(raw_value)
+    suffix = f" {unit}" if unit else ""
+    return {
+        "score": x,
+        "scale": _TRPG_SCALE,
+        "raw": raw,
+        "unit": unit,
+        "label": label,
+        "text": f"{x}/{_TRPG_SCALE} # {raw:.4g}{suffix}",
+    }
+
+
+def _energy_unit_kJ(sim: Sim) -> float | None:
+    """Return physical kJ per engine energy unit if the world runs in SI mode."""
+    pm = float(getattr(sim.eco, "parcel_moles", 0.0) or 0.0)
+    if pm <= 0:
+        return None
+    for layer in getattr(sim, "layers", ()):
+        planet = getattr(layer, "planet", None)
+        if isinstance(planet, dict) and "RT_ref_kJ_per_mol" in planet:
+            return pm * float(planet["RT_ref_kJ_per_mol"])
+    return None
+
+
+def derive_agent_stats(sim: Sim, agent_idx: int, generation: int = 0) -> dict[str, Any]:
+    """Compute strictly read-only physical SI + reverse-TRPG `x/128 # y` readout."""
+    i = int(agent_idx)
+    a = sim.a
+    if not 0 <= i < len(a["alive"]):
+        raise IndexError(f"agent index out of range: {i}")
+    genome = a["genome"][i]
+    e_raw = float(a["energy"][i])
+    health = float(a["health"][i])
+    eunit_kJ = _energy_unit_kJ(sim)
+    scale_data = load_world_scale()
+    org = scale_data["organism"]
+    e_cap = float(getattr(sim, "body_energy_cap", np.inf))
+    pm = float(getattr(sim.eco, "parcel_moles", 0.0) or parcel_moles())
+    n_elem = int(sim.cfg.n_elements)
+    syms = list(sim.chem.element_symbols[:n_elem])
+
+    si: dict[str, Any] = {
+        "physical_units": bool(getattr(sim.eco, "physical_units", False)),
+        "parcel_moles": pm,
+        "energy_engine": e_raw,
+        "energy_cap_engine": None if not np.isfinite(e_cap) else e_cap,
+        "energy_kJ": e_raw * eunit_kJ if eunit_kJ is not None else None,
+        "energy_cap_kJ": (e_cap * eunit_kJ if (eunit_kJ is not None and np.isfinite(e_cap)) else None),
+        "age_ticks": int(sim.tick - int(a["born"][i])),
+        "ticks_per_day": int(getattr(sim.cfg, "ticks_per_day", 24)),
+        "cell_edge_m": float(getattr(sim.eco, "cell_edge_m", scale_data["cell_edge_m"])),
+    }
+
+    phi = 1.0
+    limiting_idx = 0
+    limiting_sym = syms[0] if syms else ""
+    body_ratios: dict[str, float] = {}
+    body_kg_total: float | None = None
+    dry_kg: float | None = None
+    water_kg: float | None = None
+
+    if "body" in a:
+        b_vec = a["body"][i, :n_elem]
+        birth_vec = a["body_birth"][i, :n_elem]
+        deficit, phi, limiting_idx = body_status(a["body"][i], a["body_birth"][i])
+        limiting_sym = syms[limiting_idx] if limiting_idx < len(syms) else str(limiting_idx)
+        for e, sym in enumerate(syms):
+            if birth_vec[e] > 0:
+                body_ratios[sym] = float(b_vec[e] / birth_vec[e])
+        elem_mass = np.asarray(sim.body_mass[:n_elem], dtype=np.float64)
+        body_kg_total = float(np.sum(b_vec * elem_mass)) * pm / 1000.0
+        water_frac = float(org["reference_water_kg"]) / float(org["reference_mass_kg"])
+        water_kg = body_kg_total * water_frac
+        dry_kg = body_kg_total - water_kg
+
+        tpd = max(1, int(getattr(sim.cfg, "ticks_per_day", 24)))
+        step_work = getattr(sim, "body_step_work", None)
+        move_work = getattr(sim, "body_move_work", None)
+        if step_work is not None and eunit_kJ is not None:
+            si["bmr_kJ_per_day"] = float(step_work[i]) * eunit_kJ * tpd
+        if move_work is not None and eunit_kJ is not None:
+            cell_km = float(si["cell_edge_m"]) / 1000.0
+            si["walk_cost_kJ_per_km"] = float(move_work[i]) * eunit_kJ / max(cell_km, 1e-12)
+
+    si.update({
+        "elemental_mass_kg": body_kg_total,
+        "dry_mass_kg": dry_kg,
+        "water_mass_kg": water_kg,
+        "phi": float(phi),
+        "limiting_element": limiting_sym,
+        "body_ratios": body_ratios,
+    })
+
+    trpg: dict[str, dict[str, Any]] = {}
+    for abbr, gene_idx, label in _TRPG_GENE_AXES:
+        raw_t = float(genetics.trait(genome, gene_idx))
+        trpg[abbr] = _trpg_entry(float(genome[gene_idx]) / 255.0, raw_t, label)
+
+    e_frac = (e_raw / e_cap) if (np.isfinite(e_cap) and e_cap > 0) else min(1.0, e_raw / max(1.0, float(sim.cfg.base_metab) * 80.0))
+    trpg["VIT"] = _trpg_entry(phi * health, body_kg_total if body_kg_total is not None else health, "structural_vitality", "kg" if body_kg_total is not None else "")
+    trpg["STA"] = _trpg_entry(e_frac, si["energy_kJ"] if si["energy_kJ"] is not None else e_raw, "energy_store", "kJ" if si["energy_kJ"] is not None else "u")
+
+    cargo = inv.contents(a, i)
+    return {
+        "agent_idx": i,
+        "id": int(a["id"][i]),
+        "alive": bool(a["alive"][i]),
+        "is_player": bool(a["is_player"][i]),
+        "parent": int(a["parent"][i]),
+        "generation": int(generation),
+        "pos": [int(a["x"][i]), int(a["y"][i])],
+        "health": health,
+        "effective_health": float(health * phi),
+        "kills": int(a["kills"][i]),
+        "last_action": int(a["last_action"][i]),
+        "last_action_name": ACTION_NAME_BY_ID.get(int(a["last_action"][i]), "unknown"),
+        "cargo": {str(int(c)): float(q) for c, q in cargo.items()},
+        "cargo_formulas": {str(int(c)): compound_formula(sim, int(c)) for c in cargo},
+        "si": si,
+        "trpg": trpg,
+    }
+
+
+def _chunk_prop_counts(cell_snapshot: dict[str, Any]) -> tuple[int, int]:
+    """Determine deterministic visual prop counts from cell biomass and roughness."""
+    bio = cell_snapshot.get("bio", [0.0, 0.0])
+    bio_sum = float(sum(float(b) for b in bio))
+    water = bool(cell_snapshot.get("water", False))
+    rough = float(cell_snapshot.get("roughness", 0.2))
+    flora_n = 0 if bio_sum <= 1e-12 else min(24, max(1, int(np.ceil(np.log1p(bio_sum) * 2.5))))
+    rock_n = 0 if water else min(16, max(1, int(round(rough * 12.0))))
+    return flora_n, rock_n
+
+
+def reconstruct_chunk(
+    world_seed: int,
+    chem_hash: str,
+    cx: int,
+    cy: int,
+    cell_snapshot: dict[str, Any],
+    deltas: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
+    grid_size: int = 16,
+) -> dict[str, Any]:
+    """Deterministically reconstruct one overworld cell into a local JRPG scene chunk.
+
+    Output depends strictly on `(world_seed, chem_hash, cx, cy, cell_snapshot, deltas, grid_size)`,
+    using stateless SplitMix64 streams (completely invariant to chunk visit order).
+    Applies `delta_journal` entries in sequence while accounting net mass deltas cleanly.
+    """
+    if grid_size < 4 or grid_size > 64:
+        raise ValueError("grid_size must be between 4 and 64")
+    seed = mix_seed("thermobox_chunk_v1", int(world_seed), str(chem_hash), int(cx), int(cy))
+
+    base_elev = float(cell_snapshot.get("elevation", 0.5))
+    is_water = bool(cell_snapshot.get("water", False))
+    river = float(cell_snapshot.get("river", 0.0))
+    roughness = float(cell_snapshot.get("roughness", 0.1))
+    liquid = float(cell_snapshot.get("liquid", 1.0 if is_water else 0.3))
+    temp_k = float(cell_snapshot.get("temperature_K", 288.15))
+    zone_id = int(cell_snapshot.get("zone_label", cell_snapshot.get("zone", 0)))
+    zone_name = ZONE_NAMES[zone_id] if 0 <= zone_id < len(ZONE_NAMES) else "unknown"
+
+    tiles: list[list[dict[str, Any]]] = []
+    for ly in range(grid_size):
+        row: list[dict[str, Any]] = []
+        for lx in range(grid_size):
+            t_seed = mix_seed(seed, "tile", lx, ly)
+            micro = (_unit_float(t_seed, 1) - 0.5) * 0.08 * (0.2 + roughness)
+            elev = float(np.clip(base_elev + micro, 0.0, 1.0))
+            in_river = (not is_water) and river > 0.25 and abs(lx - grid_size // 2 + round((_unit_float(seed, 50 + ly) - 0.5) * 2.0)) <= 1
+            surface = "water" if (is_water or in_river) else "land"
+            walkable = not is_water
+            row.append({
+                "lx": lx,
+                "ly": ly,
+                "elevation": elev,
+                "surface": surface,
+                "walkable": walkable,
+                "liquid": liquid,
+                "temperature_K": temp_k,
+            })
+        tiles.append(row)
+
+    props: list[dict[str, Any]] = []
+    bio = [float(b) for b in cell_snapshot.get("bio", [0.0, 0.0])]
+    bio_initial = float(sum(bio))
+    flora_n, rock_n = _chunk_prop_counts(cell_snapshot)
+
+    if flora_n > 0 and bio_initial > 0:
+        weights = np.array([max(0.05, _unit_float(seed, 1000 + k)) for k in range(flora_n)], dtype=np.float64)
+        weights /= weights.sum()
+        food_cid = int(cell_snapshot.get("food_cid", -1))
+        for k in range(flora_n):
+            p_seed = mix_seed(seed, "flora", k)
+            lx = int(_unit_float(p_seed, 1) * grid_size) % grid_size
+            ly = int(_unit_float(p_seed, 2) * grid_size) % grid_size
+            qty = float(bio_initial * weights[k])
+            pool_idx = 0 if len(bio) == 1 or _unit_float(p_seed, 3) * bio_initial < bio[0] else 1
+            props.append({
+                "prop_id": f"flora:{cx}:{cy}:{k}",
+                "kind": "flora",
+                "pool": pool_idx,
+                "cid": food_cid,
+                "lx": lx,
+                "ly": ly,
+                "qty": qty,
+                "variant": int(_unit_float(p_seed, 4) * 4),
+            })
+
+    for k in range(rock_n):
+        p_seed = mix_seed(seed, "rock", k)
+        lx = int(_unit_float(p_seed, 1) * grid_size) % grid_size
+        ly = int(_unit_float(p_seed, 2) * grid_size) % grid_size
+        props.append({
+            "prop_id": f"rock:{cx}:{cy}:{k}",
+            "kind": "rock",
+            "lx": lx,
+            "ly": ly,
+            "size": 0.4 + 0.8 * _unit_float(p_seed, 3),
+            "blocking": bool(_unit_float(p_seed, 4) > 0.5),
+        })
+
+    waste_initial: dict[int, float] = {}
+    for k, pair in enumerate(cell_snapshot.get("waste", [])):
+        cid, qty = int(pair[0]), float(pair[1])
+        if cid < 0 or qty <= 0:
+            continue
+        waste_initial[cid] = waste_initial.get(cid, 0.0) + qty
+        p_seed = mix_seed(seed, "drop", k, cid)
+        lx = int(_unit_float(p_seed, 1) * grid_size) % grid_size
+        ly = int(_unit_float(p_seed, 2) * grid_size) % grid_size
+        props.append({
+            "prop_id": f"drop:{cx}:{cy}:{k}:{cid}",
+            "kind": "waste_drop",
+            "cid": cid,
+            "qty": qty,
+            "lx": lx,
+            "ly": ly,
+        })
+
+    actors: list[dict[str, Any]] = []
+    for ag in cell_snapshot.get("agents", []):
+        aid = int(ag["id"])
+        a_seed = mix_seed(seed, "actor", aid)
+        lx = int(_unit_float(a_seed, 1) * grid_size) % grid_size
+        ly = int(_unit_float(a_seed, 2) * grid_size) % grid_size
+        actor = dict(ag)
+        actor["lx"] = lx
+        actor["ly"] = ly
+        actors.append(actor)
+
+    # Apply local delta_journal and track exact material conservation
+    by_id = {p["prop_id"]: p for p in props}
+    bio_taken = 0.0
+    taken_by_cid: dict[int, float] = {}
+    added_by_cid: dict[int, float] = {}
+    applied_deltas = 0
+
+    for seq, raw_d in enumerate(deltas):
+        op = str(raw_d.get("op", ""))
+        if op == "harvest_flora":
+            pid = str(raw_d.get("prop_id", ""))
+            req = float(raw_d.get("qty", 0.0))
+            prop = by_id.get(pid)
+            if prop and prop["kind"] == "flora" and req > 0 and prop["qty"] > 0:
+                take = min(req, float(prop["qty"]))
+                prop["qty"] = float(prop["qty"]) - take
+                bio_taken += take
+                applied_deltas += 1
+        elif op == "take_drop":
+            pid = str(raw_d.get("prop_id", ""))
+            req = float(raw_d.get("qty", 0.0))
+            prop = by_id.get(pid)
+            if prop and prop["kind"] in ("waste_drop", "player_drop") and req > 0 and prop["qty"] > 0:
+                take = min(req, float(prop["qty"]))
+                cid = int(prop["cid"])
+                prop["qty"] = float(prop["qty"]) - take
+                taken_by_cid[cid] = taken_by_cid.get(cid, 0.0) + take
+                applied_deltas += 1
+        elif op == "drop_item":
+            cid = int(raw_d.get("cid", -1))
+            qty = float(raw_d.get("qty", 0.0))
+            if cid >= 0 and qty > 0:
+                lx = int(raw_d.get("lx", grid_size // 2)) % grid_size
+                ly = int(raw_d.get("ly", grid_size // 2)) % grid_size
+                pid = f"pdrop:{cx}:{cy}:{seq}:{cid}"
+                prop = {"prop_id": pid, "kind": "player_drop", "cid": cid, "qty": qty, "lx": lx, "ly": ly}
+                props.append(prop)
+                by_id[pid] = prop
+                added_by_cid[cid] = added_by_cid.get(cid, 0.0) + qty
+                applied_deltas += 1
+
+    # Remove exhausted dynamic props after accounting
+    active_props = [p for p in props if p.get("qty", 1.0) > 1e-12]
+    bio_remaining = sum(float(p["qty"]) for p in active_props if p["kind"] == "flora")
+    drops_remaining: dict[int, float] = {}
+    for p in active_props:
+        if p["kind"] in ("waste_drop", "player_drop"):
+            c = int(p["cid"])
+            drops_remaining[c] = drops_remaining.get(c, 0.0) + float(p["qty"])
+
+    all_cids = set(waste_initial) | set(drops_remaining) | set(taken_by_cid) | set(added_by_cid)
+    cid_balance = {
+        str(c): float(drops_remaining.get(c, 0.0) + taken_by_cid.get(c, 0.0)
+                      - waste_initial.get(c, 0.0) - added_by_cid.get(c, 0.0))
+        for c in sorted(all_cids)
+    }
+
+    return {
+        "schema": "thermobox.chunk.v1",
+        "chunk_seed": int(seed),
+        "world_seed": int(world_seed),
+        "chem_hash": str(chem_hash),
+        "coords": [int(cx), int(cy)],
+        "grid_size": int(grid_size),
+        "zone_id": zone_id,
+        "zone_name": zone_name,
+        "tiles": tiles,
+        "props": active_props,
+        "actors": actors,
+        "deltas_applied": applied_deltas,
+        "conservation": {
+            "bio_initial": bio_initial,
+            "bio_remaining": bio_remaining,
+            "bio_taken": bio_taken,
+            "bio_error": float((bio_remaining + bio_taken) - bio_initial),
+            "cid_balance_error": cid_balance,
+        },
+    }
+
+
+class WorldSession:
+    """High-level Godot-facing wrapper around `Sim` with chronicle & local chunk deltas."""
+
+    def __init__(self, sim: Sim, world_seed: int | None = None, flags: str | tuple[str, ...] | list[str] | None = None):
+        self.sim = sim
+        self.world_seed = int(world_seed if world_seed is not None else getattr(sim.cfg, "seed", 1))
+        self.chem_hash = chem_fingerprint(sim)
+        self._flags = flags
+        self.lineage: dict[int, int] = {}
+        self.generations: dict[int, int] = {}
+        self.delta_journal: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        self.cell_temp_offsets: dict[tuple[int, int], float] = {}
+        self._catalog_cids: set[int] = set(range(int(getattr(sim.chem, "n_compounds", 0))))
+        self._compound_summary_cache: dict[int, dict[str, Any]] = {}
+        self.milestones: list[dict[str, Any]] = []
+        self.notes: list[str] = []
+        self._event_cursor = len(getattr(sim, "events", []))
+        self._seen_trade_keys: set[tuple[Any, ...]] = set()
+        self.tracker = LifeTracker(generation=1)
+        if _find_matter_layer(sim) is not None or hasattr(sim, "_bridge_journal_escrow"):
+            _ensure_bridge_sim(sim)
+        if getattr(sim, "player", None) is not None:
+            pv = sim.player_view()
+            self.tracker.pid = pv.get("id")
+            self.tracker.observe(pv, [], [], pv.get("id"))
+        self._sync_lineage()
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        seed: int = 1,
+        size: str = "small",
+        agents: int | None = None,
+        with_player: bool = True,
+        extra_args: list[str] | None = None,
+        flags: str | tuple[str, ...] | list[str] | None = None,
+    ) -> "WorldSession":
+        """Create a playable world using the standard `play.py` configuration builder."""
+        import play
+        from .worldgen import generate_world
+
+        flag_tokens = _parse_flags(flags)
+        is_legacy = bool(extra_args and "--legacy" in extra_args)
+        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter")
+        post_tokens = [t for t in flag_tokens if t in post_flags]
+        other_tokens = [t for t in flag_tokens if t not in post_flags]
+
+        if not with_player and not extra_args and not other_tokens:
+            kw: dict[str, Any] = {}
+            if agents is not None:
+                kw["n_agents"] = int(agents)
+                kw["max_agents"] = max(4 * int(agents), int(agents) + 1)
+            cfg = generate_world(int(seed), str(size), **kw)
+            sim = Sim(cfg, thermodynamics=cfg.thermodynamics)
+            if post_tokens:
+                _attach_world_flags(sim, post_tokens)
+            return cls(sim, world_seed=int(seed), flags=flags)
+
+        parser = play.build_parser()
+        argv = ["--seed", str(seed), "--size", str(size)]
+        if agents is not None:
+            argv += ["--agents", str(agents)]
+        if is_legacy and flags is not None:
+            argv += ["--flags", ",".join(flag_tokens) if flag_tokens else "none"]
+        elif other_tokens:
+            argv += ["--flags", ",".join(other_tokens)]
+        if extra_args:
+            argv.extend(extra_args)
+        args = parser.parse_args(argv)
+        game = play.build_game(args, parser)
+        if not with_player and getattr(game.sim, "player", None) is not None:
+            game.sim.a["is_player"][game.sim.player] = False
+            game.sim.player = None
+        if post_tokens:
+            _attach_world_flags(game.sim, post_tokens)
+        return cls(game.sim, world_seed=int(seed), flags=flags)
+
+    @classmethod
+    def from_sim(cls, sim: Sim) -> "WorldSession":
+        return cls(sim)
+
+    def save(self, path: str | Path) -> Path:
+        out = Path(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        self.sim.save(out)
+        sidecar = out.with_suffix(out.suffix + ".bridge.json")
+        escrow = {
+            str(k): float(v)
+            for k, v in getattr(self.sim, "_bridge_journal_escrow", {}).items()
+            if abs(float(v)) > 0.0
+        }
+        c_atoms = getattr(self.sim, "_bridge_creative_atoms", None)
+        meta: dict[str, Any] = {
+            "world_seed": self.world_seed,
+            "chem_hash": self.chem_hash,
+            "flags": _json_scalar(self._flags),
+            "generations": {str(k): int(v) for k, v in self.generations.items()},
+            "lineage": {str(k): int(v) for k, v in self.lineage.items()},
+            "milestones": self.milestones[-256:],
+            "notes": self.notes[-64:],
+            "tracker": _json_scalar(self.tracker.to_dict()),
+            "delta_journal": {f"{cx},{cy}": entries for (cx, cy), entries in self.delta_journal.items()},
+            "cell_temp_offsets": {f"{cx},{cy}": float(v) for (cx, cy), v in self.cell_temp_offsets.items() if abs(float(v)) > 0.0},
+            "catalog_cids": sorted(int(c) for c in self._catalog_cids),
+            "bridge_escrow": escrow,
+            "bridge_creative_H": float(getattr(self.sim, "_bridge_creative_H", 0.0)),
+            "bridge_mineral_H": float(getattr(self.sim, "_bridge_mineral_H", 0.0)),
+        }
+        if c_atoms is not None:
+            meta["bridge_creative_atoms"] = [float(x) for x in np.asarray(c_atoms, dtype=np.float64).tolist()]
+        sidecar.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return out
+
+    @classmethod
+    def load(cls, path: str | Path) -> "WorldSession":
+        p = Path(path)
+        sim = Sim.load(p)
+        session = cls(sim)
+        sidecar = p.with_suffix(p.suffix + ".bridge.json")
+        if sidecar.exists():
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+            session.world_seed = int(meta.get("world_seed", session.world_seed))
+            session._flags = meta.get("flags", None)
+            for k, v in meta.get("generations", {}).items():
+                session.generations[int(k)] = int(v)
+            for k, v in meta.get("lineage", {}).items():
+                session.lineage[int(k)] = int(v)
+            session.milestones = list(meta.get("milestones", []))[-256:]
+            session.notes = list(meta.get("notes", []))[-64:]
+            if "tracker" in meta:
+                session.tracker = LifeTracker.from_dict(meta["tracker"])
+            session._sync_lineage()
+            for key, entries in meta.get("delta_journal", {}).items():
+                cx_s, cy_s = key.split(",")
+                session.delta_journal[(int(cx_s), int(cy_s))] = list(entries)
+            for key, val in meta.get("cell_temp_offsets", {}).items():
+                cx_s, cy_s = key.split(",")
+                session.cell_temp_offsets[(int(cx_s), int(cy_s))] = float(val)
+            if "catalog_cids" in meta:
+                session._catalog_cids = {int(c) for c in meta["catalog_cids"]}
+            session._sync_catalog_cids()
+            escrow = meta.get("bridge_escrow", {})
+            c_atoms = meta.get("bridge_creative_atoms", None)
+            c_h = float(meta.get("bridge_creative_H", 0.0))
+            m_h = float(meta.get("bridge_mineral_H", 0.0))
+            if escrow or c_atoms is not None or c_h != 0.0 or m_h != 0.0 or _find_matter_layer(sim) is not None:
+                _ensure_bridge_sim(sim)
+                if escrow:
+                    sim._bridge_journal_escrow = {int(k): float(v) for k, v in escrow.items()}
+                if c_atoms is not None:
+                    sim._bridge_creative_atoms = np.asarray(c_atoms, dtype=np.float64)
+                if c_h != 0.0:
+                    sim._bridge_creative_H = c_h
+                if m_h != 0.0:
+                    sim._bridge_mineral_H = m_h
+        return session
+
+    def _replace_with(self, other: "WorldSession") -> dict[str, Any]:
+        self.sim = other.sim
+        self.world_seed = other.world_seed
+        self.chem_hash = other.chem_hash
+        self._flags = other._flags
+        self.lineage = other.lineage
+        self.generations = other.generations
+        self.delta_journal = other.delta_journal
+        self.cell_temp_offsets = other.cell_temp_offsets
+        self._catalog_cids = set(other._catalog_cids)
+        self._compound_summary_cache = dict(other._compound_summary_cache)
+        self.milestones = other.milestones
+        self.notes = other.notes
+        self.tracker = other.tracker
+        self._event_cursor = len(self.sim.events)
+        self._seen_trade_keys = set()
+        return self.status_summary()
+
+    def load_in_place(self, path: str | Path) -> dict[str, Any]:
+        """Reload checkpoint `.npz` + sidecar into this active session (for Godot F9 Load)."""
+        return self._replace_with(self.load(path))
+
+    def _sync_lineage(self) -> None:
+        a = self.sim.a
+        for i in np.flatnonzero(a["alive"]).tolist():
+            aid = int(a["id"][i])
+            pid = int(a["parent"][i])
+            if aid not in self.lineage:
+                self.lineage[aid] = pid
+                if pid < 0:
+                    self.generations[aid] = 0
+                else:
+                    self.generations[aid] = self.generations.get(pid, 0) + 1
+
+    def generation_of(self, agent_id: int) -> int:
+        return int(self.generations.get(int(agent_id), 0))
+
+    def _geo_layer(self):
+        for layer in getattr(self.sim, "layers", ()):
+            if hasattr(layer, "terrain") and hasattr(layer, "planet"):
+                return layer
+        return None
+
+    def _append_note(self, text: str) -> None:
+        self.notes.append(text)
+        if len(self.notes) > 64:
+            self.notes = self.notes[-64:]
+
+    def _collect_tick_telemetry(self, prev_pid: int | None, queued_act: int | None) -> None:
+        fresh = self.sim.events[self._event_cursor:]
+        self._event_cursor = len(self.sim.events)
+        for ev in fresh:
+            typ = ev.get("type")
+            if typ in ("birth", "death", "player_join", "player_succession", "body_trade"):
+                self.milestones.append(_json_scalar(ev))
+                if len(self.milestones) > 256:
+                    self.milestones = self.milestones[-256:]
+            detail = ev.get("detail") or {}
+            ag = ev.get("agent")
+            if prev_pid is not None and isinstance(detail, dict):
+                if typ == "birth" and detail.get("parent") == prev_pid and ag != prev_pid:
+                    self._append_note(f"t={self.sim.tick}: Child #{ag} born!")
+                elif typ == "death" and ag == prev_pid:
+                    self._append_note(f"t={self.sim.tick}: Died ({detail.get('cause', 'unknown')}).")
+                elif typ == "player_succession":
+                    self._append_note(f"t={self.sim.tick}: Succeeded by #{ag}.")
+                elif typ in ("react", "explore") and ag == prev_pid:
+                    self._append_note(f"t={self.sim.tick}: {typ} -> recipe #{detail.get('reaction', '?')}.")
+                elif typ == "seize" and ag == prev_pid:
+                    self._append_note(f"t={self.sim.tick}: Seized #{detail.get('victim', '?')} ({detail.get('outcome', '')}).")
+                elif typ == "seize" and detail.get("victim") == prev_pid:
+                    self._append_note(f"t={self.sim.tick}: Attacked by #{ag} ({detail.get('outcome', '')}).")
+
+        trades_win = list(getattr(self.sim, "trades_window", []))
+        for tr in trades_win:
+            try:
+                tkey = (int(tr.tick), int(tr.a_id), int(tr.b_id), int(tr.a_cid), int(tr.b_cid),
+                        round(float(tr.a_qty), 6), round(float(tr.b_qty), 6))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if tkey in self._seen_trade_keys:
+                continue
+            self._seen_trade_keys.add(tkey)
+            if len(self._seen_trade_keys) > 2048:
+                self._seen_trade_keys.clear()
+            if prev_pid is not None and (tr.a_id == prev_pid or tr.b_id == prev_pid):
+                other = tr.b_id if tr.a_id == prev_pid else tr.a_id
+                give_c, give_q = (tr.a_cid, tr.a_qty) if tr.a_id == prev_pid else (tr.b_cid, tr.b_qty)
+                get_c, get_q = (tr.b_cid, tr.b_qty) if tr.a_id == prev_pid else (tr.a_cid, tr.a_qty)
+                self._append_note(
+                    f"t={self.sim.tick}: Traded {give_q:.2f} {compound_formula(self.sim, give_c)} "
+                    f"for {get_q:.2f} {compound_formula(self.sim, get_c)} with #{other}."
+                )
+
+        if self.sim.player is not None:
+            pv = self.sim.player_view()
+            self.tracker.observe(
+                pv, fresh, trades_win, pv.get("id"),
+                ate=(queued_act == A_CONSUME),
+            )
+
+    def step(self, n: int = 1, _queued_act: int | None = None) -> dict[str, Any]:
+        """Advance `n` simulation ticks and return compact tick summary."""
+        steps = max(0, int(n))
+        for k in range(steps):
+            prev_pid = int(self.sim.a["id"][self.sim.player]) if self.sim.player is not None else None
+            self.sim.step()
+            self._sync_lineage()
+            self._collect_tick_telemetry(prev_pid, _queued_act if k == 0 else None)
+        return self.status_summary()
+
+    def status_summary(self) -> dict[str, Any]:
+        a = self.sim.a
+        alive = np.flatnonzero(a["alive"])
+        gens = [self.generation_of(int(a["id"][i])) for i in alive.tolist()]
+        led = self.sim.ledger()
+        return {
+            "schema": "thermobox.status.v1",
+            "tick": int(self.sim.tick),
+            "alive": int(len(alive)),
+            "births": int(self.sim.births),
+            "deaths": int(self.sim.deaths),
+            "violent_deaths": int(self.sim.violent_deaths),
+            "trades_total": int(self.sim.trades_total),
+            "max_generation": max(gens, default=0),
+            "mean_generation": float(np.mean(gens)) if gens else 0.0,
+            "mean_energy": float(a["energy"][alive].mean()) if len(alive) else 0.0,
+            "ledger": {
+                "mass_drift": float(led["mass_drift"]),
+                "max_elem_rel_err": float(max(abs(x) for x in led["element_relative_error"])),
+                "energy_balance_err": float(led["energy_balance_err"]),
+            },
+            "recent_milestones": _json_scalar(self.milestones[-12:]),
+        }
+
+    def overworld_snapshot(self) -> dict[str, Any]:
+        """Full JSON-serializable JRPG overworld state (terrain, climate, biology, agents)."""
+        s = self.sim
+        w, h = int(s.cfg.width), int(s.cfg.height)
+        geo = self._geo_layer()
+        terrain_payload: dict[str, Any] = {}
+        planet_payload: dict[str, Any] = {}
+        if geo is not None:
+            t = geo.terrain
+            for key in ("elevation", "river", "roughness", "temperature", "moisture", "temperature_K", "insol", "liquid"):
+                if key in t:
+                    terrain_payload[key] = np.asarray(t[key], dtype=np.float64).tolist()
+            for key in ("water", "coast"):
+                if key in t:
+                    terrain_payload[key] = np.asarray(t[key], dtype=bool).tolist()
+            for key in ("biome", "zone_label"):
+                if key in t:
+                    terrain_payload[key] = np.asarray(t[key], dtype=np.int32).tolist()
+            pl = geo.planet
+            planet_payload = {
+                "solvent": _json_scalar(pl.get("solvent", {})),
+                "life": _json_scalar(pl.get("life", {})),
+                "mean_T_K": float(pl.get("mean_T_K", 288.15)),
+                "params": _json_scalar(pl.get("params", {})),
+                "summary": _json_scalar(pl.get("summary", {})),
+            }
+        a = s.a
+        alive = np.flatnonzero(a["alive"])
+        density = np.zeros((h, w), dtype=np.int32)
+        agents: list[dict[str, Any]] = []
+        for idx in alive.tolist():
+            ax, ay = int(a["x"][idx]), int(a["y"][idx])
+            if 0 <= ax < w and 0 <= ay < h:
+                density[ay, ax] += 1
+            phi = 1.0
+            lim_sym = s.chem.element_symbols[0] if s.chem.element_symbols else ""
+            if "body" in a:
+                _, phi, lim = body_status(a["body"][idx], a["body_birth"][idx])
+                lim_sym = s.chem.element_symbols[lim]
+            aid = int(a["id"][idx])
+            agents.append({
+                "idx": idx,
+                "id": aid,
+                "x": ax,
+                "y": ay,
+                "is_player": bool(a["is_player"][idx]),
+                "parent": int(a["parent"][idx]),
+                "generation": self.generation_of(aid),
+                "energy": float(a["energy"][idx]),
+                "health": float(a["health"][idx]),
+                "phi": float(phi),
+                "limiting": lim_sym,
+                "last_action": int(a["last_action"][idx]),
+                "last_action_name": ACTION_NAME_BY_ID.get(int(a["last_action"][idx]), "unknown"),
+            })
+        bio_grid = np.asarray(s.eco.bio, dtype=np.float64).sum(axis=1).reshape(h, w)
+        return {
+            "schema": "thermobox.overworld.v1",
+            "tick": int(s.tick),
+            "world_seed": self.world_seed,
+            "chem_hash": self.chem_hash,
+            "width": w,
+            "height": h,
+            "zone_names": list(ZONE_NAMES),
+            "biome_names": list(BIOME_NAMES),
+            "food_cid": int(s.food_cid),
+            "food_formula": compound_formula(s, int(s.food_cid)),
+            "element_symbols": _element_symbols(s),
+            "terrain": terrain_payload,
+            "planet": planet_payload,
+            "bio_total": bio_grid.tolist(),
+            "agent_density": density.tolist(),
+            "agents": agents,
+        }
+
+    def cell_snapshot(self, cx: int, cy: int) -> dict[str, Any]:
+        """Extract authoritative simulation state for cell `(cx, cy)` without mutating Sim."""
+        s = self.sim
+        w, h = int(s.cfg.width), int(s.cfg.height)
+        if not (0 <= cx < w and 0 <= cy < h):
+            raise ValueError(f"cell ({cx}, {cy}) out of bounds {w}x{h}")
+        cell = int(cy) * w + int(cx)
+        snap: dict[str, Any] = {
+            "x": int(cx),
+            "y": int(cy),
+            "cell": cell,
+            "food_cid": int(s.food_cid),
+            "bio": [float(v) for v in s.eco.bio[cell].tolist()],
+            "stock": [float(v) for v in s.eco.stock[cell].tolist()],
+            "waste": [
+                [int(c), float(q)]
+                for c, q in zip(s.eco.waste_cid[cell].tolist(), s.eco.waste_qty[cell].tolist())
+                if int(c) >= 0 and float(q) > 0
+            ],
+        }
+        geo = self._geo_layer()
+        if geo is not None:
+            t = geo.terrain
+            for key in ("elevation", "river", "roughness", "temperature", "moisture", "temperature_K", "insol", "liquid"):
+                if key in t:
+                    snap[key] = float(t[key][cy, cx])
+            for key in ("water", "coast"):
+                if key in t:
+                    snap[key] = bool(t[key][cy, cx])
+            for key in ("biome", "zone_label"):
+                if key in t:
+                    snap[key] = int(t[key][cy, cx])
+        a = s.a
+        alive = np.flatnonzero(a["alive"] & (a["x"] == cx) & (a["y"] == cy))
+        snap["agents"] = [
+            {
+                "idx": int(i),
+                "id": int(a["id"][i]),
+                "is_player": bool(a["is_player"][i]),
+                "generation": self.generation_of(int(a["id"][i])),
+                "energy": float(a["energy"][i]),
+                "health": float(a["health"][i]),
+                "last_action": ACTION_NAME_BY_ID.get(int(a["last_action"][i]), "unknown"),
+            }
+            for i in alive.tolist()
+        ]
+        return snap
+
+    def _validate_cell(self, cx: int, cy: int) -> tuple[int, int, int]:
+        w, h = int(self.sim.cfg.width), int(self.sim.cfg.height)
+        ix, iy = int(cx), int(cy)
+        if not (0 <= ix < w and 0 <= iy < h):
+            raise ValueError(f"cell ({ix}, {iy}) out of bounds {w}x{h}")
+        return ix, iy, iy * w + ix
+
+    def _cell_temp_K(self, cx: int, cy: int) -> float:
+        ix, iy, cell = self._validate_cell(cx, cy)
+        base_T = 288.15
+        geo = self._geo_layer()
+        if geo is not None and "temperature_K" in geo.terrain:
+            base_T = float(geo.terrain["temperature_K"][iy, ix])
+        else:
+            cell_t = self.sim.cell_temperature(np.array([cell], dtype=np.int64))
+            if cell_t is not None and len(cell_t) > 0:
+                base_T = 288.15 * float(cell_t[0])
+        offset = float(self.cell_temp_offsets.get((ix, iy), 0.0))
+        return float(max(1.0, base_T + offset))
+
+    def _sync_catalog_cids(self) -> list[int]:
+        """Collect world-active compound ids without triggering `exergy_value` transient churn."""
+        s = self.sim
+        n_c = int(getattr(s.chem, "n_compounds", 0))
+        cids = self._catalog_cids
+        cids.add(int(s.food_cid))
+        for r in getattr(s, "reactions", ()):
+            for c, q in r.consumes.items():
+                if int(q) > 0 and 0 <= int(c) < n_c:
+                    cids.add(int(c))
+            for c, q in r.produces.items():
+                if int(q) > 0 and 0 <= int(c) < n_c:
+                    cids.add(int(c))
+        for arr in (s.eco.bio_cids, s.eco.waste_cid, s.a["inv_cid"]):
+            vals = np.asarray(arr)
+            for v in np.unique(vals[vals >= 0]).tolist():
+                if 0 <= int(v) < n_c:
+                    cids.add(int(v))
+        ml = _find_matter_layer(s)
+        if ml is not None:
+            vals = np.asarray(ml.cm_cid)
+            for v in np.unique(vals[vals >= 0]).tolist():
+                if 0 <= int(v) < n_c:
+                    cids.add(int(v))
+        return sorted(c for c in cids if 0 <= int(c) < n_c)
+
+    def _compound_summary_cached(self, cid: int) -> dict[str, Any]:
+        c = int(cid)
+        cached = self._compound_summary_cache.get(c)
+        if cached is None:
+            cached = compound_summary(self.sim, c)
+            self._compound_summary_cache[c] = cached
+        return cached
+
+    def _matter_deposits_at(self, cell: int) -> list[dict[str, Any]]:
+        ml = _find_matter_layer(self.sim)
+        if ml is None:
+            return []
+        deposits: list[dict[str, Any]] = []
+        cids_row = ml.cm_cid[cell]
+        qtys_row = ml.cm_qty[cell]
+        for slot in range(len(cids_row)):
+            cid = int(cids_row[slot])
+            qty = float(qtys_row[slot])
+            if cid >= 0 and qty > 0.0:
+                summ = self._compound_summary_cached(cid)
+                deposits.append({
+                    "cid": cid,
+                    "formula": summ["formula"],
+                    "qty": qty,
+                    "roles": dict(summ["roles"]),
+                    "dominant_role": summ["dominant_role"],
+                })
+        return deposits
+
+    def _matter_mults_at(self, cell: int) -> dict[str, float]:
+        ml = _find_matter_layer(self.sim)
+        if ml is None:
+            return {"move": 1.0, "store": 1.0, "defend": 1.0, "react": 1.0}
+        cids_row = ml.cm_cid[cell]
+        qtys_row = ml.cm_qty[cell]
+        active_props = []
+        active_qtys = []
+        for slot in range(len(cids_row)):
+            cid = int(cids_row[slot])
+            qty = float(qtys_row[slot])
+            if cid >= 0 and qty > 0.0:
+                active_props.append(np.asarray(self.sim.chem.properties(cid), dtype=np.float32))
+                active_qtys.append(qty)
+        if not active_qtys:
+            return {"move": 1.0, "store": 1.0, "defend": 1.0, "react": 1.0}
+        props_mat = np.stack(active_props, axis=0)
+        amounts = np.asarray(active_qtys, dtype=np.float32)
+        eff = matter_effects.effect(props_mat, amounts, action="all")
+        return {
+            "move": float(eff["move"]),
+            "store": float(eff["store"]),
+            "defend": float(eff["defend"]),
+            "react": float(eff["react"]),
+        }
+
+    def compounds_catalog(self) -> dict[str, Any]:
+        """Export full compound & reaction catalog from `Sim.chem` and `matter_effects`."""
+        active_cids = self._sync_catalog_cids()
+        return {
+            "compounds": [self._compound_summary_cached(c) for c in active_cids],
+            "reactions": [reaction_summary(self.sim, rid, r) for rid, r in enumerate(getattr(self.sim, "reactions", ()))],
+            "element_symbols": _element_symbols(self.sim),
+        }
+
+    def chunk_snapshot(self, cx: int, cy: int, grid_size: int = 16, apply_deltas: bool = True) -> dict[str, Any]:
+        """Reconstruct a deterministic local JRPG scene chunk for `(cx, cy)`."""
+        ix, iy, cell = self._validate_cell(cx, cy)
+        deltas = self.delta_journal.get((ix, iy), []) if apply_deltas else ()
+        chunk = reconstruct_chunk(
+            self.world_seed, self.chem_hash, ix, iy,
+            self.cell_snapshot(ix, iy), deltas=deltas, grid_size=grid_size,
+        )
+        deposits = self._matter_deposits_at(cell)
+        cids = {int(self.sim.food_cid)}
+        for prop in chunk["props"]:
+            if "cid" in prop and int(prop["cid"]) >= 0:
+                cids.add(int(prop["cid"]))
+        for dep in deposits:
+            cids.add(int(dep["cid"]))
+        syms = _element_symbols(self.sim)
+        active_cids = sorted(set(self._sync_catalog_cids()) | cids)
+        chunk["formulas"] = {str(c): compound_formula(self.sim, c) for c in sorted(cids)}
+        chunk["cell_temp_K"] = self._cell_temp_K(ix, iy)
+        chunk["element_stock"] = {
+            syms[e]: float(self.sim.eco.stock[cell, e]) for e in range(len(syms))
+        }
+        chunk["matter_deposits"] = deposits
+        chunk["matter_mults"] = self._matter_mults_at(cell)
+        chunk["compounds"] = {str(c): self._compound_summary_cached(c) for c in active_cids}
+        chunk["food_cid"] = int(self.sim.food_cid)
+        return chunk
+
+    def record_chunk_delta(self, cx: int, cy: int, delta: dict[str, Any]) -> dict[str, Any]:
+        """Append a visual/local interaction delta to chunk `(cx, cy)` journal and return updated chunk."""
+        key = (int(cx), int(cy))
+        self.delta_journal.setdefault(key, []).append(dict(delta))
+        return self.chunk_snapshot(key[0], key[1], apply_deltas=True)
+
+    def clear_chunk_deltas(self, cx: int, cy: int) -> None:
+        self.delta_journal.pop((int(cx), int(cy)), None)
+
+    def _record_creative_delta(self, cid: int, signed_qty: float) -> None:
+        if abs(float(signed_qty)) <= 0.0:
+            return
+        bsim = _ensure_bridge_sim(self.sim)
+        n_e = int(bsim.cfg.n_elements)
+        bsim.eco._ensure_atom_counts()
+        c_atoms = getattr(bsim, "_bridge_creative_atoms", None)
+        if c_atoms is None or len(c_atoms) < n_e:
+            prev = np.zeros(n_e, dtype=np.float64)
+            if c_atoms is not None:
+                prev[:min(len(c_atoms), n_e)] = np.asarray(c_atoms, dtype=np.float64)[:n_e]
+            c_atoms = prev
+        atoms, _ = bsim.chem.graph(int(cid))
+        delta_counts = np.bincount(np.asarray(atoms, dtype=np.int64), minlength=n_e)[:n_e]
+        c_atoms += float(signed_qty) * delta_counts.astype(np.float64)
+        bsim._bridge_creative_atoms = c_atoms
+        bsim._bridge_creative_H = float(getattr(bsim, "_bridge_creative_H", 0.0)) + (
+            float(signed_qty) * float(bsim.chem.formation_energy(int(cid)))
+        )
+
+    def _active_player_idx(self, required: bool = False) -> int | None:
+        pidx = getattr(self.sim, "player", None)
+        if pidx is not None and bool(self.sim.a["alive"][int(pidx)]):
+            return int(pidx)
+        if required:
+            raise ValueError("no alive active player")
+        return None
+
+    def _validate_cid(self, cid: int) -> int:
+        c = int(cid)
+        n_c = int(getattr(self.sim.chem, "n_compounds", 0))
+        if c < 0 or c >= n_c:
+            raise ValueError(f"invalid cid {c} (valid 0..{n_c - 1})")
+        return c
+
+    def _store_product_qty(self, cell: int, pidx: int | None, cid: int, qty: float, prefer_matter: bool) -> None:
+        """Store `qty` moles cleanly into target container, spilling overflow without atom loss."""
+        rem = float(qty)
+        if rem <= 1e-12:
+            return
+        ml = _find_matter_layer(self.sim)
+        if prefer_matter and ml is not None:
+            dep = float(ml.deposit(cell, cid, rem))
+            rem = max(0.0, rem - dep)
+        if rem > 1e-12 and pidx is not None:
+            added = float(inv.add(self.sim.a, pidx, cid, rem))
+            rem = max(0.0, rem - added)
+        if rem > 1e-12 and ml is not None and not prefer_matter:
+            dep = float(ml.deposit(cell, cid, rem))
+            rem = max(0.0, rem - dep)
+        if rem > 1e-12:
+            self.sim.eco.emit(cell, cid, rem)
+
+    def matter_deposit(self, cx: int, cy: int, cid: int, qty: float, creative: bool = False) -> dict[str, Any]:
+        """Deposit `qty` moles of compound `cid` at `(cx, cy)` into `MatterLayer` or `delta_journal`."""
+        ix, iy, cell = self._validate_cell(cx, cy)
+        c = self._validate_cid(cid)
+        req = float(qty)
+        if not math.isfinite(req) or req <= 0.0:
+            raise ValueError(f"qty must be positive finite, got {qty!r}")
+
+        pidx = self._active_player_idx(required=not creative)
+        ml = _find_matter_layer(self.sim)
+        reason = "ok"
+        deposited = 0.0
+
+        if creative:
+            req_f32 = float(np.float32(req))
+            if ml is not None:
+                deposited = float(ml.deposit(cell, c, req_f32))
+                if deposited > 0.0:
+                    self._record_creative_delta(c, deposited)
+                else:
+                    reason = "matter_slots_full"
+            else:
+                self.delta_journal.setdefault((ix, iy), []).append(
+                    {"op": "drop_item", "cid": c, "qty": req_f32}
+                )
+                deposited = req_f32
+        else:
+            assert pidx is not None
+            avail = float(inv.total_qty(self.sim.a, pidx, c))
+            take_req = float(np.float32(min(req, avail)))
+            if take_req <= 1e-12:
+                reason = "insufficient_inventory"
+            else:
+                taken = float(inv.remove(self.sim.a, pidx, c, take_req))
+                if taken <= 1e-12:
+                    reason = "insufficient_inventory"
+                elif ml is not None:
+                    deposited = float(ml.deposit(cell, c, taken))
+                    leftover = taken - deposited
+                    if leftover > 1e-12:
+                        # Refund any unaccepted overflow (e.g. 4 MatterLayer slots occupied)
+                        readded = float(inv.add(self.sim.a, pidx, c, leftover))
+                        rem = leftover - readded
+                        if rem > 1e-12:
+                            self.sim.eco.emit(cell, c, rem)
+                    if deposited <= 1e-12:
+                        reason = "matter_slots_full"
+                else:
+                    bsim = _ensure_bridge_sim(self.sim)
+                    escrow = getattr(bsim, "_bridge_journal_escrow", {})
+                    escrow[c] = float(escrow.get(c, 0.0)) + taken
+                    bsim._bridge_journal_escrow = escrow
+                    self.delta_journal.setdefault((ix, iy), []).append(
+                        {"op": "drop_item", "cid": c, "qty": taken}
+                    )
+                    deposited = taken
+
+        return {
+            "cid": c,
+            "formula": compound_formula(self.sim, c),
+            "coords": [ix, iy],
+            "deposited_qty": float(deposited),
+            "creative": bool(creative),
+            "reason": reason,
+            "player": self.player_state() if self.sim.player is not None else None,
+            "chunk": self.chunk_snapshot(ix, iy),
+        }
+
+    def matter_pickup(self, cx: int, cy: int, cid: int, qty: float, creative: bool = False) -> dict[str, Any]:
+        """Pick up/harvest `qty` moles of `cid` at `(cx, cy)` into player inventory."""
+        ix, iy, cell = self._validate_cell(cx, cy)
+        c = self._validate_cid(cid)
+        req = float(qty)
+        if not math.isfinite(req) or req <= 0.0:
+            raise ValueError(f"qty must be positive finite, got {qty!r}")
+
+        pidx = self._active_player_idx(required=True)
+        assert pidx is not None
+        picked = 0.0
+        sources: list[str] = []
+        reason = "ok"
+
+        if creative:
+            req_f32 = float(np.float32(req))
+            added = float(inv.add(self.sim.a, pidx, c, req_f32))
+            if added > 0.0:
+                self._record_creative_delta(c, added)
+                picked = added
+                sources.append("creative")
+            else:
+                reason = "inventory_full"
+        else:
+            need = float(np.float32(req))
+            ml = _find_matter_layer(self.sim)
+            if ml is not None and need > 1e-12:
+                from_ml = float(ml.pickup(cell, c, need))
+                if from_ml > 1e-12:
+                    added = float(inv.add(self.sim.a, pidx, c, from_ml))
+                    if from_ml - added > 1e-12:
+                        ml.deposit(cell, c, from_ml - added)
+                    if added > 1e-12:
+                        picked += added
+                        need = max(0.0, need - added)
+                        sources.append("matter_layer")
+
+            # Check recorded delta_journal drops matching `c`
+            if need > 1e-12 and (ix, iy) in self.delta_journal:
+                cur_chunk = reconstruct_chunk(
+                    self.world_seed, self.chem_hash, ix, iy,
+                    self.cell_snapshot(ix, iy), deltas=self.delta_journal[(ix, iy)],
+                )
+                for prop in cur_chunk["props"]:
+                    if need <= 1e-12:
+                        break
+                    if prop.get("kind") == "player_drop" and int(prop.get("cid", -1)) == c:
+                        avail_drop = float(prop.get("qty", 0.0))
+                        want_d = float(np.float32(min(need, avail_drop)))
+                        if want_d > 1e-12:
+                            added = float(inv.add(self.sim.a, pidx, c, want_d))
+                            if added > 1e-12:
+                                self.delta_journal[(ix, iy)].append(
+                                    {"op": "take_drop", "prop_id": prop["prop_id"], "qty": added}
+                                )
+                                bsim = _ensure_bridge_sim(self.sim)
+                                escrow = getattr(bsim, "_bridge_journal_escrow", {})
+                                escrow[c] = max(0.0, float(escrow.get(c, 0.0)) - added)
+                                bsim._bridge_journal_escrow = escrow
+                                picked += added
+                                need = max(0.0, need - added)
+                                if "drops" not in sources:
+                                    sources.append("drops")
+
+            # Check eco.waste slots at `cell`
+            if need > 1e-12:
+                w_cids = self.sim.eco.waste_cid[cell]
+                w_qtys = self.sim.eco.waste_qty[cell]
+                for slot in range(len(w_cids)):
+                    if need <= 1e-12:
+                        break
+                    if int(w_cids[slot]) == c and float(w_qtys[slot]) > 1e-12:
+                        want_w = float(np.float32(min(need, float(w_qtys[slot]))))
+                        added = float(inv.add(self.sim.a, pidx, c, want_w))
+                        if added > 1e-12:
+                            rem_w = float(w_qtys[slot]) - added
+                            if rem_w <= 1e-9:
+                                w_cids[slot] = -1
+                                w_qtys[slot] = 0.0
+                            else:
+                                w_qtys[slot] = rem_w
+                            picked += added
+                            need = max(0.0, need - added)
+                            if "drops" not in sources:
+                                sources.append("drops")
+
+            # Elemental mineral harvest from `eco.stock` when matching single-element compound
+            if need > 1e-12:
+                atoms, _ = self.sim.chem.graph(c)
+                if atoms and len(set(int(e) for e in atoms)) == 1:
+                    elem = int(atoms[0])
+                    per_mol = float(len(atoms))
+                    stock_mol = float(self.sim.eco.stock[cell, elem]) / per_mol
+                    want_s = float(np.float32(min(need, stock_mol)))
+                    if want_s > 1e-12:
+                        added = float(inv.add(self.sim.a, pidx, c, want_s))
+                        if added > 1e-12:
+                            harvested_elem = float(self.sim.eco.harvest(cell, elem, added * per_mol))
+                            actual_mol = harvested_elem / per_mol
+                            if added - actual_mol > 1e-9:
+                                inv.remove(self.sim.a, pidx, c, added - actual_mol)
+                            if actual_mol > 1e-12:
+                                bsim = _ensure_bridge_sim(self.sim)
+                                bsim._bridge_mineral_H = float(getattr(bsim, "_bridge_mineral_H", 0.0)) + (
+                                    actual_mol * float(bsim.chem.formation_energy(c))
+                                )
+                                picked += actual_mol
+                                need = max(0.0, need - actual_mol)
+                                sources.append("eco_stock")
+
+            if picked <= 1e-12:
+                has_free_slot = bool(np.any(self.sim.a["inv_cid"][pidx] < 0) or np.any(self.sim.a["inv_cid"][pidx] == c))
+                reason = "inventory_full" if not has_free_slot else "none_available"
+
+        return {
+            "cid": c,
+            "formula": compound_formula(self.sim, c),
+            "coords": [ix, iy],
+            "picked_qty": float(picked),
+            "creative": bool(creative),
+            "source": ",".join(sources) if sources else "none",
+            "reason": reason,
+            "player": self.player_state(),
+            "chunk": self.chunk_snapshot(ix, iy),
+        }
+
+    def _find_or_discover_reactions(
+        self, ix: int, iy: int, cell: int, cid_a: int, cid_b: int, creative: bool
+    ) -> list[tuple[Reaction, bool]]:
+        """Collect candidate reactions from `sim.reactions` or genuine `sim.chem` discovery."""
+        seen: set[tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]] = set()
+        results: list[tuple[Reaction, bool]] = []
+
+        def _rxn_matches(rxn: Reaction) -> bool:
+            c_map = {int(k): int(v) for k, v in rxn.consumes.items() if int(v) > 0}
+            if cid_a not in c_map:
+                return False
+            if cid_b >= 0:
+                if cid_a == cid_b:
+                    return c_map.get(cid_a, 0) >= 2
+                return cid_b in c_map
+            return True
+
+        def _add(rxn: Reaction, discovered: bool) -> None:
+            if not _rxn_matches(rxn):
+                return
+            sig = (
+                tuple(sorted((int(k), int(v)) for k, v in rxn.consumes.items() if int(v) > 0)),
+                tuple(sorted((int(k), int(v)) for k, v in rxn.produces.items() if int(v) > 0)),
+            )
+            if sig not in seen:
+                seen.add(sig)
+                results.append((rxn, discovered))
+
+        for rxn in getattr(self.sim, "reactions", ()):
+            _add(rxn, False)
+
+        if results:
+            return results
+
+        # Genuine discovery via `Sim.chem` using an isolated deterministic RNG (never perturbs `sim.rng`)
+        rng = np.random.default_rng(
+            mix_seed(self.world_seed, "voxel_react", int(self.sim.tick), ix, iy, cid_a, cid_b)
+        )
+        chem = self.sim.chem
+        if cid_b >= 0:
+            for rxn in chem.exchange_reactions(cid_a, cid_b):
+                _add(rxn, True)
+            for rxn in chem.contact_routes(cid_a, ox=cid_b):
+                _add(rxn, True)
+            if cid_a != cid_b:
+                for rxn in chem.contact_routes(cid_b, ox=cid_a):
+                    _add(rxn, True)
+            if not results:
+                for rxn in chem.candidate_reactions([cid_a, cid_b], rng, join_trials=12, exchange=True):
+                    _add(rxn, True)
+        else:
+            for rxn in chem.candidate_reactions([cid_a], rng, join_trials=12, exchange=True):
+                _add(rxn, True)
+            for rxn in chem.exchange_reactions(cid_a, cid_a):
+                _add(rxn, True)
+            for rxn in chem.contact_routes(cid_a):
+                _add(rxn, True)
+        return results
+
+    def voxel_react(
+        self,
+        cx: int,
+        cy: int,
+        cid_a: int,
+        cid_b: int = -1,
+        temp_K: float = 290.0,
+        creative: bool = False,
+    ) -> dict[str, Any]:
+        """Attempt thermal/catalytic voxel reaction via `Sim.chem` with exact conservation."""
+        ix, iy, cell = self._validate_cell(cx, cy)
+        ca = self._validate_cid(cid_a)
+        cb = -1 if int(cid_b) < 0 else self._validate_cid(int(cid_b))
+        T_k = float(temp_K)
+        if not math.isfinite(T_k) or T_k <= 0.0:
+            raise ValueError(f"temp_K must be positive finite, got {temp_K!r}")
+
+        pidx = self._active_player_idx(required=False)
+        prev_n_compounds = int(getattr(self.sim.chem, "n_compounds", 0))
+        candidates = self._find_or_discover_reactions(ix, iy, cell, ca, cb, bool(creative))
+
+        def _fail_payload(reason: str, threshold_k: float | None = None) -> dict[str, Any]:
+            return {
+                "fired": False,
+                "reason": reason,
+                "coords": [ix, iy],
+                "temp_K": T_k,
+                "threshold_K": threshold_k,
+                "cell_temp_K": self._cell_temp_K(ix, iy),
+                "consumes": {},
+                "produces": {},
+                "delta_H": 0.0,
+                "heat_K": 0.0,
+                "formula_eq": "",
+                "discovered_cids": [],
+                "player": self.player_state() if self.sim.player is not None else None,
+                "chunk": self.chunk_snapshot(ix, iy),
+            }
+
+        if not candidates:
+            return _fail_payload("no_matching_reaction")
+
+        ml = _find_matter_layer(self.sim)
+
+        def _avail_for(rcid: int) -> float:
+            tot = 0.0
+            if ml is not None:
+                tot += float(ml.cm_qty[cell][ml.cm_cid[cell] == rcid].sum())
+            if pidx is not None:
+                tot += float(inv.total_qty(self.sim.a, pidx, rcid))
+            return tot
+
+        def _best_catalyst(rxn: Reaction) -> int | None:
+            cats = getattr(rxn, "catalysts", ())
+            if not cats:
+                return None
+            for cat in cats:
+                if _avail_for(int(cat)) > 1e-9:
+                    return int(cat)
+            return int(cats[0]) if creative else None
+
+        scored: list[tuple[tuple[int, int, int, float, float], Reaction, bool, int | None, float, bool]] = []
+        for rxn, is_disc in candidates:
+            cat = _best_catalyst(rxn)
+            thr = _reaction_threshold_K(self.sim, rxn, catalyst=cat)
+            c_map = {int(k): int(v) for k, v in rxn.consumes.items() if int(v) > 0}
+            unary_pref = 0 if (cb < 0 and len(c_map) == 1) else 1
+            has_mat = True if creative else all(_avail_for(rc) >= float(rq) - 1e-7 for rc, rq in c_map.items())
+            under_temp = 0 if T_k >= thr else 1
+            dH = _reaction_delta_H(self.sim, rxn)
+            key = (0 if has_mat else 1, unary_pref, under_temp, thr, dH)
+            scored.append((key, rxn, is_disc, cat, thr, has_mat))
+        scored.sort(key=lambda item: item[0])
+
+        _, chosen, is_disc, cat, thr, has_mat = scored[0]
+        if T_k < thr:
+            return _fail_payload(f"below_threshold_K ({T_k:.2f}K < {thr:.2f}K)", threshold_k=thr)
+        if not has_mat:
+            missing = [
+                compound_formula(self.sim, int(rc))
+                for rc, rq in chosen.consumes.items()
+                if int(rq) > 0 and _avail_for(int(rc)) < float(rq) - 1e-7
+            ]
+            return _fail_payload(f"insufficient_reactants: {', '.join(missing)}", threshold_k=thr)
+
+        # Draw reactants cleanly (only when not creative) with full rollback guard
+        drawn_ml: list[tuple[int, float]] = []
+        drawn_inv: list[tuple[int, float]] = []
+        reactant_counts = {int(k): int(v) for k, v in chosen.consumes.items() if int(v) > 0}
+
+        if not creative:
+            for rcid, rqty in reactant_counts.items():
+                need = float(rqty)
+                if ml is not None and need > 1e-12:
+                    t_ml = float(ml.pickup(cell, rcid, need))
+                    if t_ml > 0.0:
+                        drawn_ml.append((rcid, t_ml))
+                        need = max(0.0, need - t_ml)
+                if pidx is not None and need > 1e-12:
+                    t_inv = float(inv.remove(self.sim.a, pidx, rcid, need))
+                    if t_inv > 0.0:
+                        drawn_inv.append((rcid, t_inv))
+                        need = max(0.0, need - t_inv)
+
+        energy_in = max(float(chosen.barrier) * 1.1 + 1.0, float(chosen.dG) + 1.0, 1.0)
+        res = self.sim.chem.react(reactant_counts, chosen, energy_in, catalyst=cat, T=None)
+        if not res.ok:
+            # Rollback any drawn reactants cleanly
+            for rcid, amt in drawn_ml:
+                if ml is not None:
+                    ml.deposit(cell, rcid, amt)
+            for rcid, amt in drawn_inv:
+                if pidx is not None:
+                    inv.add(self.sim.a, pidx, rcid, amt)
+            return _fail_payload("reaction_rejected_by_chem", threshold_k=thr)
+
+        total_from_ml = sum(q for _, q in drawn_ml)
+        total_from_inv = sum(q for _, q in drawn_inv)
+        prefer_matter = bool(creative or (ml is not None and total_from_ml >= total_from_inv))
+
+        for pcid, pqty in res.produced.items():
+            pc = int(pcid)
+            pq = int(pqty)
+            if pq > 0:
+                self._store_product_qty(cell, pidx, pc, float(pq), prefer_matter=prefer_matter)
+                if creative:
+                    self._record_creative_delta(pc, float(pq))
+
+        dH = float(
+            sum(float(self.sim.chem.formation_energy(int(c))) * int(q) for c, q in res.produced.items())
+            - sum(float(self.sim.chem.formation_energy(int(c))) * int(q) for c, q in res.consumed.items())
+        )
+        heat_released_kJ = -dH
+        heat_K = float(round(heat_released_kJ / 6.0, 4))
+        if not creative:
+            if getattr(self.sim, "thermodynamics", "legacy") == "formation":
+                self.sim.energy_heat = float(self.sim.energy_heat) + heat_released_kJ
+        self.cell_temp_offsets[(ix, iy)] = float(self.cell_temp_offsets.get((ix, iy), 0.0) + heat_K)
+
+        if is_disc:
+            existing_sigs = {
+                (
+                    tuple(sorted((int(k), int(v)) for k, v in r.consumes.items() if int(v) > 0)),
+                    tuple(sorted((int(k), int(v)) for k, v in r.produces.items() if int(v) > 0)),
+                )
+                for r in getattr(self.sim, "reactions", ())
+            }
+            new_sig = (
+                tuple(sorted((int(k), int(v)) for k, v in chosen.consumes.items() if int(v) > 0)),
+                tuple(sorted((int(k), int(v)) for k, v in chosen.produces.items() if int(v) > 0)),
+            )
+            if new_sig not in existing_sigs and hasattr(self.sim, "reactions"):
+                self.sim.reactions.append(chosen)
+
+        known_before = set(self._catalog_cids)
+        discovered_cids = sorted(
+            {
+                int(c)
+                for c, q in res.produced.items()
+                if int(q) > 0 and int(c) not in known_before
+            }
+        )
+        for c in list(res.consumed.keys()) + list(res.produced.keys()):
+            if int(c) >= 0:
+                self._catalog_cids.add(int(c))
+        catalog = self.compounds_catalog()
+
+        return {
+            "fired": True,
+            "reason": "ok",
+            "coords": [ix, iy],
+            "temp_K": T_k,
+            "threshold_K": thr,
+            "cell_temp_K": self._cell_temp_K(ix, iy),
+            "consumes": {str(int(c)): int(q) for c, q in res.consumed.items() if int(q) > 0},
+            "produces": {str(int(c)): int(q) for c, q in res.produced.items() if int(q) > 0},
+            "delta_H": dH,
+            "heat_K": heat_K,
+            "formula_eq": _reaction_formula_eq(self.sim, chosen),
+            "discovered_cids": discovered_cids,
+            "compounds": catalog["compounds"],
+            "player": self.player_state() if self.sim.player is not None else None,
+            "chunk": self.chunk_snapshot(ix, iy),
+        }
+
+    def agent_state(self, agent_idx: int) -> dict[str, Any]:
+        aid = int(self.sim.a["id"][int(agent_idx)])
+        return derive_agent_stats(self.sim, int(agent_idx), generation=self.generation_of(aid))
+
+    def _nearby_targets(self, idx: int) -> list[dict[str, Any]]:
+        a = self.sim.a
+        px, py = int(a["x"][idx]), int(a["y"][idx])
+        alive = np.flatnonzero(a["alive"])
+        rows: list[tuple[int, dict[str, Any]]] = []
+        syms = list(self.sim.chem.element_symbols[:self.sim.cfg.n_elements])
+        for j in alive.tolist():
+            if j == idx:
+                continue
+            dx = abs(int(a["x"][j]) - px)
+            dy = abs(int(a["y"][j]) - py)
+            dist = dx + dy
+            if dist > 4:
+                continue
+            lim_sym = ""
+            if "body" in a:
+                _, phi, lim = body_status(a["body"][j], a["body_birth"][j])
+                lim_sym = syms[lim] if lim < len(syms) else str(lim)
+            else:
+                phi = 1.0
+            aid = int(a["id"][j])
+            rows.append((dist, {
+                "idx": int(j),
+                "id": aid,
+                "x": int(a["x"][j]),
+                "y": int(a["y"][j]),
+                "dist": dist,
+                "generation": self.generation_of(aid),
+                "health": float(a["health"][j]),
+                "phi": float(phi),
+                "limiting": lim_sym,
+                "last_action": ACTION_NAME_BY_ID.get(int(a["last_action"][j]), "unknown"),
+            }))
+        rows.sort(key=lambda item: (item[0], item[1]["id"]))
+        return [item[1] for item in rows[:12]]
+
+    def player_state(self) -> dict[str, Any]:
+        """Return JSON-safe player view + derived SI / reverse-TRPG stats + active chunk + goals."""
+        pv = _json_scalar(self.sim.player_view())
+        idx = self.sim.player
+        derived = None
+        chunk = None
+        nearby: list[dict[str, Any]] = []
+        if idx is not None and bool(self.sim.a["alive"][idx]):
+            derived = self.agent_state(int(idx))
+            chunk = self.chunk_snapshot(int(self.sim.a["x"][idx]), int(self.sim.a["y"][idx]))
+            nearby = self._nearby_targets(int(idx))
+        cap = getattr(self.sim, "body_energy_cap", None)
+        e_goal = int(0.9 * cap) if (cap is not None and np.isfinite(cap)) else 200
+        raw_obs = objectives(dict(self.tracker.current), energy_goal=e_goal)
+        goals = [{"label": name, "done": bool(done), "progress": str(prog)} for name, done, prog in raw_obs]
+        return {
+            "schema": "thermobox.player.v1",
+            "tick": int(self.sim.tick),
+            "player_idx": int(idx) if idx is not None else None,
+            "autopilot": bool(getattr(self.sim, "player_autopilot", False)),
+            "food_cid": int(self.sim.food_cid),
+            "food_formula": compound_formula(self.sim, int(self.sim.food_cid)),
+            "element_symbols": list(self.sim.chem.element_symbols[:self.sim.cfg.n_elements]),
+            "world_shape": [int(self.sim.cfg.width), int(self.sim.cfg.height)],
+            "goals": goals,
+            "lineage_score": int(lineage_score(self.tracker.all_records())),
+            "life_record": _json_scalar(self.tracker.current),
+            "notes": list(self.notes[-16:]),
+            "milestones": _json_scalar(self.milestones[-20:]),
+            "nearby_targets": nearby,
+            "view": pv,
+            "derived": derived,
+            "chunk": chunk,
+        }
+
+    def submit_action(
+        self,
+        action_dict: dict[str, Any],
+        auto_step: bool = False,
+        until_turn: bool = False,
+    ) -> dict[str, Any]:
+        """Submit normalized action for player (and optionally advance 1 tick or until turn resolves)."""
+        if self.sim.player is None or not bool(self.sim.a["alive"][self.sim.player]):
+            self.sim.succeed_player()
+            self._sync_lineage()
+        norm = normalize_action(action_dict)
+        self.sim.set_player_action(norm)
+        step_summary = None
+        if until_turn:
+            max_ticks = max(1, int(getattr(self.sim, "decide_period", 1)))
+            for _ in range(max_ticks):
+                step_summary = self.step(1, _queued_act=norm["act"])
+                if getattr(self.sim, "_player_action", None) is None:
+                    break
+        elif auto_step:
+            step_summary = self.step(1, _queued_act=norm["act"])
+        return {
+            "schema": "thermobox.action_ack.v1",
+            "accepted": _json_scalar(norm),
+            "step": step_summary,
+            "player": self.player_state(),
+        }
+
+    def rpc(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Handle a single JSON RPC command from Godot."""
+        cmd = str(req.get("cmd", "")).strip().lower()
+        if cmd == "ping":
+            return {"ok": True, "schema": "thermobox.rpc.v1", "tick": int(self.sim.tick)}
+        if cmd == "status":
+            return {"ok": True, "data": self.status_summary()}
+        if cmd == "step":
+            return {"ok": True, "data": self.step(int(req.get("ticks", 1)))}
+        if cmd == "overworld":
+            return {"ok": True, "data": self.overworld_snapshot()}
+        if cmd == "compounds":
+            return {"ok": True, "data": self.compounds_catalog()}
+        if cmd == "chunk":
+            return {
+                "ok": True,
+                "data": self.chunk_snapshot(
+                    int(req["cx"]), int(req["cy"]),
+                    grid_size=int(req.get("grid_size", 16)),
+                    apply_deltas=bool(req.get("apply_deltas", True)),
+                ),
+            }
+        if cmd == "delta":
+            return {
+                "ok": True,
+                "data": self.record_chunk_delta(int(req["cx"]), int(req["cy"]), dict(req["delta"])),
+            }
+        if cmd == "matter_deposit":
+            return {
+                "ok": True,
+                "data": self.matter_deposit(
+                    int(req["cx"]),
+                    int(req["cy"]),
+                    int(req["cid"]),
+                    float(req["qty"]),
+                    creative=bool(req.get("creative", False)),
+                ),
+            }
+        if cmd == "matter_pickup":
+            return {
+                "ok": True,
+                "data": self.matter_pickup(
+                    int(req["cx"]),
+                    int(req["cy"]),
+                    int(req["cid"]),
+                    float(req["qty"]),
+                    creative=bool(req.get("creative", False)),
+                ),
+            }
+        if cmd == "voxel_react":
+            return {
+                "ok": True,
+                "data": self.voxel_react(
+                    int(req["cx"]),
+                    int(req["cy"]),
+                    int(req["cid_a"]),
+                    cid_b=int(req.get("cid_b", -1)),
+                    temp_K=float(req.get("temp_K", 290.0)),
+                    creative=bool(req.get("creative", False)),
+                ),
+            }
+        if cmd == "player":
+            return {"ok": True, "data": self.player_state()}
+        if cmd == "agent":
+            return {"ok": True, "data": self.agent_state(int(req["agent_idx"]))}
+        if cmd == "action":
+            return {
+                "ok": True,
+                "data": self.submit_action(
+                    dict(req["action"]),
+                    auto_step=bool(req.get("auto_step", False)),
+                    until_turn=bool(req.get("until_turn", False)),
+                ),
+            }
+        if cmd == "autopilot":
+            enabled = bool(req.get("enabled", not getattr(self.sim, "player_autopilot", False)))
+            self.sim.player_autopilot = enabled
+            self._append_note(f"t={self.sim.tick}: Autopilot {'ON' if enabled else 'OFF'}.")
+            return {"ok": True, "autopilot": enabled}
+        if cmd == "new_world":
+            fresh = self.create(
+                seed=int(req.get("seed", self.world_seed)),
+                size=str(req.get("size", "small")),
+                flags=req.get("flags", self._flags),
+            )
+            return {"ok": True, "data": self._replace_with(fresh)}
+        if cmd == "save":
+            saved = self.save(str(req["path"]))
+            return {"ok": True, "path": str(saved)}
+        if cmd == "load":
+            return {"ok": True, "data": self.load_in_place(str(req["path"]))}
+        raise ValueError(f"unknown RPC command: {cmd!r}")

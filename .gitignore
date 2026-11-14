@@ -17,3 +17,9 @@ external_refs/*/
 .wt/
 .numba_cache_*/
 .opencode/
+/reports/body_batch/numba_cache/
+/reports/body_batch/taichi_cache/
+/reports/body_batch/tmp/
+/reports/body_batch/pytest_*/
+/reports/body_batch/*/pytest_tmp/
+/reports/body_batch/*.pstats

@@ -1,0 +1,24 @@
+; Engine configuration file.
+; Generated for Thermobox -> Godot 4.7+ Thin Client
+
+config_version=5
+
+[application]
+
+config/name="Thermobox 3D Voxel Sandbox"
+config/description="3D Voxel Sandbox & Chemistry RPG thin client (CC0 Quaternius assets + Thermobox Python Sim)"
+run/main_scene="res://scenes/Main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1360
+window/size/viewport_height=800
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/canvas_textures/default_texture_filter=0

@@ -1,4 +1,5 @@
 # HANDOFF
+**Начинать отсюда: [docs/NEXT_AGENT_PLAN.md](docs/NEXT_AGENT_PLAN.md) (план по порядку), затем [docs/ENGINE_HANDOFF.md](docs/ENGINE_HANDOFF.md) (цель проекта от владельца, что есть и чего нет, состояние кода на 30.10 ~15:10).**
 **New agent: read docs/START_HERE.md first** (entry point: how to run, reading order, state, prioritized tasks, rules). Older dated sections below.
 
 ## 2026-10-30 night run p8h (lead Claude Opus 5.5; plan and journal: docs/PLAN_PLAYABLE_8H.md; morning report: docs/MORNING_REPORT_2026-10-30.md)
@@ -60,3 +61,17 @@ Costs: muse ~0.2 USD total; Gemini 5 calls (~0.83M input tokens; owner allowed E
 - T1/T2 trade: legacy needs both parties to press OFFER/ACCEPT in one cell (99.8% lone calls). T2 makes trade one action decided by both sides' beliefs (energy decider): still 0 trades because energy agents all hold only food. Next: needs beyond energy (body made of several elements -> complementary needs -> trade), not more market code.
 - Known failing opt-in test: tests/test_kinetics_unified.py::test_conservation_200_ticks after K2b.
 - CPU speed (20k agents, 64 ticks, seed 1, idle machine, SMT on): new code 4.37-4.60 tps, old code 4.24-4.29, earlier logs 5.06-5.16 (SMT off). Same alive count (11466) -> behaviour identical. Background load cost ~25% before cleanup; boost reaches ~5.0 GHz; remaining ~12-15% not explained (SMT or BIOS state; not code, interpreter or thread counts). The sim is single-threaded (no numba parallel kernels).
+
+## 2026-10-31 ~00:06 INCIDENT: runaway benchmark (read before any bench run)
+
+Three AI agents (Claude Code CLI ?3, OpenCode, Codex) ran `body_trade_check.py` concurrently as
+orphaned background processes � 30�36 % sustained CPU, owner had to intervene and kill the
+apps manually. Full post-mortem and rules for agents: **INCIDENT_2026_10_31_RUNAWAY_BENCH.md**.
+
+TL;DR rules:
+- Check `Get-Process python*` before launching any simulation. If one is running � wait or ask.
+- One benchmark at a time. Never fire-and-forget a subprocess.
+- Use `--size small` for smoke tests, `medium` only for reports.
+- To stop a stuck bench: kill the parent app (OpenCode/ChatGPT), not just the python PID � they respawn.
+- UPDATE 00:22 (ROOT CAUSE RESOLVED): Killing OpenCode app did NOT stop the respawn because opencode-cli service reloaded unclosed sessions from SQLite (opencode.db) with 'The server restarted, continue'. Fix applied: all 6 zombie sessions deleted via 'opencode session delete <id>'. Full details in INCIDENT_2026_10_31_RUNAWAY_BENCH.md.
+- Reports produced during 2026-10-30 ~23:57 � 00:06 (B1_s1.jsonl, body_trade_check_medium_none.jsonl etc.) may be from interrupted runs � verify before use.

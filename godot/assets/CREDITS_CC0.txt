@@ -1,0 +1,10 @@
+All 3D GLB assets in godot/assets/models/ are public domain (CC0 1.0 Universal)
+created by Quaternius (https://quaternius.com/), sourced from verified CC0 packs:
+- Ultimate Modular Men & Women Packs (`modular_men`, `modular_women`) -> chars/
+- Ultimate Animated Animal Pack (`animals_pack`) -> animals/
+- Ultimate Nature Pack (`nature_pack`) -> nature/
+- Survival Pack (`survival_pack`) -> build/, items/
+- Medieval Village Pack (`medieval_village_pack`) -> build/
+- Ultimate RPG Items Pack (`rpg_items_pack`) -> items/
+
+License: https://creativecommons.org/publicdomain/zero/1.0/
