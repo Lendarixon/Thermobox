@@ -137,10 +137,12 @@ class MatterLayer(Layer):
                 w = self.sim.a["l2_w"][i]
                 b = self.sim.a["l2_b"][i]
                 feat = self.sim.chem.features(cid)
-                for p in range(PROP_DIM):
-                    if np.any(np.abs(w[p]) > 1e-4):
-                        pred = float(w[p] @ feat + b[p])
-                        believed[p] = max(0.0, pred)
+                # Same per-row test as before, evaluated once for all rows; the
+                # prediction for each active row is the identical w[p] @ feat.
+                active = np.flatnonzero(np.any(np.abs(w) > 1e-4, axis=1))
+                for p in active:
+                    pred = float(w[p] @ feat + b[p])
+                    believed[p] = max(0.0, pred)
         except Exception:
             pass
 
