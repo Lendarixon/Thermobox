@@ -62,9 +62,9 @@ func set_orbit_preset() -> void:
 func set_close_preset(world_pos: Vector3) -> void:
 	_following = false
 	_target_xz = Vector2(world_pos.x, world_pos.z)
-	_target_dist = 14.0
+	_target_dist = 20.0
 	_target_yaw = 0.65
-	_target_pitch = 0.44
+	_target_pitch = 0.42
 	_snap_to_targets()
 
 
@@ -72,8 +72,8 @@ func start_follow(world_pos: Vector3) -> void:
 	_following = true
 	_follow_world_pos = world_pos
 	_target_xz = Vector2(world_pos.x, world_pos.z)
-	_target_dist = clampf(_target_dist, 10.0, 22.0)
-	_target_pitch = clampf(_target_pitch, 0.35, 0.75)
+	_target_dist = clampf(_target_dist, 14.0, 24.0)
+	_target_pitch = clampf(_target_pitch, 0.36, 0.65)
 
 
 func update_follow_pos(world_pos: Vector3) -> void:
@@ -230,7 +230,7 @@ func _apply_transform(_snap: bool) -> void:
 		cam_pos.y = maxf(cam_pos.y, cam_ground + 3.2)
 
 	near = clampf(_cur_dist * 0.002, 0.25, 16.0)
-	far = maxf(95000.0, _cur_dist * 4.5)
+	far = maxf(260000.0, _cur_dist * 10.0)
 
 	global_position = cam_pos
 	look_at(pivot, Vector3.UP)

@@ -52,6 +52,8 @@ PARAM_DOCS = {
     "tilt_deg": "axial tilt (Earth 23.44, Berger 1978); U(5,30)",
     "lapse_K_per_km": "temperature drop with height (Earth ~6.5, ICAO); U(4.5,6.5)",
     "relief_m": "max land height above sea level (Earth 8848 m); U(5000,7500)",
+    "day_length_h": "solar rotation day length in hours (Earth 24.0 h, IERS); U(18.0,32.0)",
+    "year_length_days": "orbital period in local solar days (Earth 365.2422 d, IAU); U(180.0,500.0)",
 }
 
 # Earth reference points in zone space (T_sim, liquid, insol, elevation).
@@ -110,7 +112,60 @@ def draw_params(seed: int) -> dict:
         "tilt_deg": float(rng.uniform(5.0, 30.0)),
         "lapse_K_per_km": float(rng.uniform(4.5, 6.5)),
         "relief_m": float(rng.uniform(5000.0, 7500.0)),
+        "day_length_h": float(rng.uniform(18.0, 32.0)),
+        "year_length_days": float(rng.uniform(180.0, 500.0)),
     }
+
+
+def sun_direction(hour_frac: float, season_phase: float, tilt_deg: float) -> tuple[float, float, float]:
+    """Unit 3D vector toward the host star in local Y-up world coordinates.
+
+    Source: Duffie & Beckman (2013), Solar Engineering of Thermal Processes, Ch. 1.6.
+    - season_phase in [0, 1): orbital angle theta = 2*pi*season_phase,
+      solar declination delta = arcsin(sin(tilt) * sin(theta)).
+    - hour_frac in [0, 1): local solar hour angle omega = 2*pi*(hour_frac - 0.5)
+      (0.0 = midnight, 0.5 = solar noon).
+    Returns (sx, sy, sz): +X East, +Y Zenith/Up, +Z South.
+    """
+    tilt = float(np.radians(tilt_deg))
+    theta = 2.0 * np.pi * float(season_phase)
+    sin_delta = float(np.sin(tilt) * np.sin(theta))
+    cos_delta = float(np.sqrt(max(0.0, 1.0 - sin_delta * sin_delta)))
+    omega = 2.0 * np.pi * (float(hour_frac) - 0.5)
+    sx = -cos_delta * float(np.sin(omega))
+    sy = cos_delta * float(np.cos(omega))
+    sz = sin_delta
+    norm = float(np.sqrt(sx * sx + sy * sy + sz * sz)) or 1.0
+    return (sx / norm, sy / norm, sz / norm)
+
+
+def instantaneous_insolation(
+    lat_rad,
+    hour_frac: float,
+    season_phase: float,
+    tilt_deg: float,
+    lon_rad=None,
+) -> np.ndarray:
+    """Instantaneous solar insolation factor relative to global mean S(1-A)/4.
+
+    Source: Duffie & Beckman (2013), Ch. 1.6 (solar zenith angle):
+        cos(theta_z) = sin(lat)*sin(delta) + cos(lat)*cos(delta)*cos(omega)
+    where delta = arcsin(sin(tilt)*sin(2*pi*season_phase)) and
+    omega = 2*pi*(hour_frac - 0.5) (+ lon_rad if provided).
+    Because the global area-mean of max(0, cos(theta_z)) on a sphere is 1/4,
+    q_inst = 4 * max(0, cos(theta_z)) preserves the global mean flux S(1-A)/4
+    while being strictly 0.0 during local night (cos(theta_z) <= 0).
+    """
+    lat = np.asarray(lat_rad, dtype=np.float64)
+    tilt = float(np.radians(tilt_deg))
+    theta = 2.0 * np.pi * float(season_phase)
+    sin_delta = float(np.sin(tilt) * np.sin(theta))
+    cos_delta = float(np.sqrt(max(0.0, 1.0 - sin_delta * sin_delta)))
+    omega = 2.0 * np.pi * (float(hour_frac) - 0.5)
+    if lon_rad is not None:
+        omega = omega + np.asarray(lon_rad, dtype=np.float64)
+    cos_z = np.sin(lat) * sin_delta + np.cos(lat) * cos_delta * np.cos(omega)
+    return (4.0 * np.maximum(0.0, cos_z)).astype(np.float64)
 
 
 def insolation_field(h: int, w: int, tilt_deg: float):

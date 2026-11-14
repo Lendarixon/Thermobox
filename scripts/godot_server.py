@@ -90,12 +90,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.load is not None:
         session = WorldSession.load(args.load)
     else:
+        flags = args.flags
+        tokens = [t.strip() for t in str(flags).split(",") if t.strip()]
+        if "diurnal" not in tokens and "no_diurnal" not in tokens:
+            tokens.append("diurnal")
         session = WorldSession.create(
             seed=args.seed,
             size=args.size,
             agents=args.agents,
             with_player=not args.no_player,
-            flags=args.flags,
+            flags=",".join(tokens),
         )
     if args.mode == "stdio":
         return handle_stream(session, sys.stdin, sys.stdout)

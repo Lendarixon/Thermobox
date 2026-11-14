@@ -34,6 +34,8 @@ var _completed_queue: Array[Dictionary] = []
 
 var _water_mi: MeshInstance3D = null
 var _water_mat: ShaderMaterial = null
+var _seabed_mi: MeshInstance3D = null
+var _seabed_mat: StandardMaterial3D = null
 var _has_any_water: bool = true
 
 var _frame_counter: int = 0
@@ -93,6 +95,16 @@ func _rebuild_level_configs() -> void:
 
 
 func _ensure_water_node() -> void:
+	if _seabed_mi == null or not is_instance_valid(_seabed_mi):
+		_seabed_mi = MeshInstance3D.new()
+		_seabed_mi.name = "PlanetSeabed"
+		_seabed_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_seabed_mat = StandardMaterial3D.new()
+		_seabed_mat.albedo_color = Color(0.03, 0.09, 0.18, 1.0)
+		_seabed_mat.roughness = 0.95
+		_seabed_mat.metallic = 0.0
+		_seabed_mi.material_override = _seabed_mat
+		add_child(_seabed_mi)
 	if _water_mi != null and is_instance_valid(_water_mi):
 		return
 	_water_mi = MeshInstance3D.new()
@@ -163,11 +175,13 @@ func _detect_water_presence(ov_data: Dictionary) -> bool:
 func _rebuild_water_mesh() -> void:
 	_ensure_water_node()
 	_water_mi.visible = _has_any_water
+	_seabed_mi.visible = _has_any_water
 	if not _has_any_water:
 		_water_mi.mesh = null
+		_seabed_mi.mesh = null
 		return
-	# Extended horizon ocean plane centered on the planet so there is no floating square edge
-	var span: float = maxf(_planet_w_m, _planet_h_m) * 3.4
+	# Extended horizon ocean & seabed plane (260+ km radius) so ocean reaches the sky horizon cleanly
+	var span: float = maxf(_planet_w_m, _planet_h_m) + 260000.0
 	var cx: float = _planet_w_m * 0.5
 	var cz: float = _planet_h_m * 0.5
 	var x_min: float = cx - span
@@ -205,6 +219,11 @@ func _rebuild_water_mesh() -> void:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	_water_mi.mesh = mesh
+
+	var sb_plane := PlaneMesh.new()
+	sb_plane.size = Vector2(span * 2.0, span * 2.0)
+	_seabed_mi.mesh = sb_plane
+	_seabed_mi.position = Vector3(cx, TerrainField.WATER_SURFACE_M - 350.0, cz)
 
 
 func clear_terrain() -> void:

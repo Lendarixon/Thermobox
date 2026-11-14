@@ -117,6 +117,8 @@ def generate_planet(
     height: int,
     n_elements: int = 10,
     rng: int | np.random.Generator | np.random.RandomState | None = None,
+    *,
+    legacy_biome_roughness: bool = False,
 ) -> dict[str, np.ndarray]:
     """Generate a procedural planetary terrain map.
 
@@ -338,8 +340,7 @@ def generate_planet(
     # Water is ocean biome
     biome[water] = BIOME_OCEAN
 
-    # 6. Roughness (movement difficulty from slope and biome)
-    # Slope computed from elevation differences
+    # 6. Slope from elevation differences (used for continuous physical roughness below)
     dy_elev = np.zeros((h, w), dtype=np.float32)
     dx_elev = np.zeros((h, w), dtype=np.float32)
     dy_elev[:-1, :] = np.abs(elevation[1:, :] - elevation[:-1, :])
@@ -348,21 +349,21 @@ def generate_planet(
     dx_elev[:, -1] = dx_elev[:, -2]
     slope = np.sqrt(dy_elev * dy_elev + dx_elev * dx_elev)
 
-    # Base difficulty per biome
-    biome_cost_map = {
-        BIOME_OCEAN: 3.0,
-        BIOME_DESERT: 1.3,
-        BIOME_GRASSLAND: 1.0,
-        BIOME_FOREST: 1.5,
-        BIOME_TUNDRA: 1.6,
-        BIOME_MOUNTAIN: 2.5,
-        BIOME_WETLAND: 1.8,
-    }
-    biome_diff = np.ones((h, w), dtype=np.float32)
-    for b_id, cost in biome_cost_map.items():
-        biome_diff[biome == b_id] = cost
-
-    roughness = (biome_diff * (1.0 + 4.0 * slope)).astype(np.float32)
+    roughness = None
+    if legacy_biome_roughness:
+        biome_cost_map = {
+            BIOME_OCEAN: 3.0,
+            BIOME_DESERT: 1.3,
+            BIOME_GRASSLAND: 1.0,
+            BIOME_FOREST: 1.5,
+            BIOME_TUNDRA: 1.6,
+            BIOME_MOUNTAIN: 2.5,
+            BIOME_WETLAND: 1.8,
+        }
+        biome_diff = np.ones((h, w), dtype=np.float32)
+        for b_id, cost in biome_cost_map.items():
+            biome_diff[biome == b_id] = cost
+        roughness = (biome_diff * (1.0 + 4.0 * slope)).astype(np.float32)
 
     # 7. Mineral Geology Richness
     # (H, W, n_elements): spatially coherent patches, ore bands near mountains/rivers, rare elements rarer
@@ -408,6 +409,19 @@ def generate_planet(
     zone = planet["zone"].astype(np.float32)
     zone_label = planet["label"].astype(np.int8)
 
+    if roughness is None:
+        roughness = continuous_roughness(
+            slope=slope,
+            liquid=liquid,
+            water=water,
+            river=river,
+            insol=insol,
+            T_sim=planet["T_sim"],
+            elevation=elevation,
+            Ea_kJ_per_mol=float(planet["Ea_kJ_per_mol"]),
+            rt_ref=float(planet["RT_ref_kJ_per_mol"]),
+        )
+
     return {
         "elevation": elevation,
         "water": water,
@@ -425,6 +439,50 @@ def generate_planet(
         "zone": zone,
         "zone_label": zone_label,
     }
+
+
+def continuous_roughness(
+    slope: np.ndarray,
+    liquid: np.ndarray,
+    water: np.ndarray,
+    river: np.ndarray,
+    insol: np.ndarray,
+    T_sim: np.ndarray,
+    elevation: np.ndarray,
+    Ea_kJ_per_mol: float,
+    rt_ref: float,
+) -> np.ndarray:
+    """Derive continuous terrain movement roughness from physical fields (no biome table).
+
+    Derivation & Sources:
+    1. Slope metabolic drag: 1.0 + 4.0 * s + 6.0 * s^2
+       (Minetti et al. 2002, J. Appl. Physiol. 93:1039-1046: energetic cost of
+       locomotion rises superlinearly with terrain gradient).
+    2. Liquid / hydrodynamic & soft-substrate drag:
+       - Standing water (`water`): +1.80 hydrodynamic drag (Pendergast et al. 2003;
+         ~2.8x energy cost of wading/swimming vs firm dry ground).
+       - Soil wetness & riverine mud (`liquid`, `river`): +0.65 * liquid + 0.35 * min(1, 2*river)
+         (Pandolf et al. 1977, J. Appl. Physiol. 43:577-581: terrain factor for
+         wet/soft/marshy substrate ~1.6-1.8x vs firm ground 1.0x).
+    3. Biomass/canopy clutter proxy: +0.45 * clip(insol * liquid * arrhenius(T_sim), 0, 1.5)
+       where arrhenius(T_sim) = exp(-Ea/(RT) + Ea/RT_ref) measures primary-production
+       potential (Pandolf et al. 1977: dense vegetation/brush factor ~1.3-1.5x).
+    4. High-altitude scree / thin-air drag: +0.80 * max(0, elevation - 0.60) / 0.40.
+    """
+    s = np.maximum(0.0, np.asarray(slope, dtype=np.float64))
+    liq = np.clip(np.asarray(liquid, dtype=np.float64), 0.0, 1.0)
+    wat = np.asarray(water, dtype=np.float64)
+    riv = np.clip(np.asarray(river, dtype=np.float64) * 2.0, 0.0, 1.0)
+    ins = np.maximum(0.0, np.asarray(insol, dtype=np.float64))
+    t_sim = np.maximum(np.asarray(T_sim, dtype=np.float64), 1e-6)
+    elev = np.clip(np.asarray(elevation, dtype=np.float64), 0.0, 1.0)
+
+    kin = np.exp(-float(Ea_kJ_per_mol) / (float(rt_ref) * t_sim) + float(Ea_kJ_per_mol) / float(rt_ref))
+    bio_clutter = 0.45 * np.clip(ins * liq * kin, 0.0, 1.5) * (1.0 - wat)
+    substrate = 1.0 + 1.80 * wat + 0.65 * liq * (1.0 - wat) + 0.35 * riv * (1.0 - wat) + bio_clutter
+    alt_drag = 0.80 * np.maximum(0.0, elev - 0.60) / 0.40
+    slope_drag = 1.0 + 4.0 * s + 6.0 * s * s
+    return (substrate * slope_drag + alt_drag).astype(np.float32)
 
 
 def movement_base_cost(

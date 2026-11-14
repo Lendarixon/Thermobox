@@ -8,6 +8,7 @@ extends SceneTree
 
 var _bridge: BridgeClient = BridgeClient.new()
 var _field: TerrainField = TerrainField.new()
+var _relief: ObserverRelief = ObserverRelief.new()
 var _terrain: PlanetQuadtreeTerrain = PlanetQuadtreeTerrain.new()
 var _agents: ObserverAgents = ObserverAgents.new()
 var _cam: ObserverCamera = ObserverCamera.new()
@@ -59,10 +60,11 @@ func _on_connected() -> void:
 			_fail("empty overworld")
 			return
 		_field.set_from_overworld(ov)
-		_terrain.set_terrain_field(_field, ov)
-		_cam.configure_planet(_field)
+		_relief.configure(_field, ov)
+		_terrain.set_terrain_field(_field, ov, _relief)
+		_cam.configure_planet(_field, _relief)
 		_cam.set_orbit_preset()
-		_agents.configure(_field, ov.get("element_symbols", []) as Array)
+		_agents.configure(_field, ov.get("element_symbols", []) as Array, _relief)
 		_agents.sync_agents(ov.get("agents", []) as Array, 1.0)
 		_run_20_ticks()
 	)
@@ -118,12 +120,34 @@ func _process(delta: float) -> bool:
 		_lod_frames += 1
 
 		if _lod_frames >= 25 and _terrain.pending_job_count() == 0 and _terrain.active_lod_count() > 0:
-			print("OBSERVER_SMOKE_OK agents=%d lod_nodes=%d max_frame_ms=%.2f" % [
+			var recs: Array[Dictionary] = _agents.get_all_agent_records()
+			var n_check: int = mini(10, recs.size())
+			var on_water_count: int = 0
+			var bad_y_count: int = 0
+			for i: int in range(n_check):
+				var rec: Dictionary = recs[i]
+				var ad: Dictionary = rec.get("data", {}) as Dictionary
+				var cx: int = int(ad.get("cx", ad.get("x", 0)))
+				var cy: int = int(ad.get("cy", ad.get("y", 0)))
+				var pos: Vector3 = rec.get("cur_pos", Vector3.ZERO) as Vector3
+				var cell_w: float = _field._cell_water(cx, cy)
+				var tf_h: float = _field.height_m(pos.x, pos.z, 4)
+				var rel_h: float = _relief.height_m(pos.x, pos.z, 4)
+				if cell_w > 0.5 or rel_h < TerrainField.WATER_SURFACE_M:
+					on_water_count += 1
+				if absf(pos.y - rel_h) > 0.05:
+					bad_y_count += 1
+				print("AGENT_CHECK[%d] id=%d cell=(%d,%d) xz=(%.1f,%.1f) water=%.0f tf_h=%.2f rel_h=%.2f water_surf=%.3f" % [
+					i, int(rec.get("id", -1)), cx, cy, pos.x, pos.z, cell_w, tf_h, rel_h, TerrainField.WATER_SURFACE_M
+				])
+			print("OBSERVER_SMOKE_OK agents=%d lod_nodes=%d max_frame_ms=%.2f on_water=%d bad_y=%d" % [
 				_agents.count(),
 				_terrain.active_lod_count(),
 				_max_frame_ms,
+				on_water_count,
+				bad_y_count,
 			])
-			_ok = true
+			_ok = (bad_y_count == 0)
 			_done = true
 
 	if _done:

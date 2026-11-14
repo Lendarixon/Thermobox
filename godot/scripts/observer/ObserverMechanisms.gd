@@ -114,18 +114,10 @@ func update_around(cam_pos: Vector3) -> void:
 
 func _request_patch(pk: Vector2i) -> void:
 	_inflight[pk] = true
-	var cx: int = floori(float(pk.x) / float(PATCHES_PER_SIM_CELL))
-	var cy: int = floori(float(pk.y) / float(PATCHES_PER_SIM_CELL))
-	var sub_x: int = pk.x - cx * PATCHES_PER_SIM_CELL
-	var sub_z: int = pk.y - cy * PATCHES_PER_SIM_CELL
 	var params := {
-		"cx": cx,
-		"cy": cy,
-		"sub_x": sub_x,
-		"sub_z": sub_z,
-		"px": pk.x,
-		"pz": pk.y,
-		"patch_size_m": PATCH_SIZE_M,
+		"x0_m": float(pk.x) * PATCH_SIZE_M,
+		"z0_m": float(pk.y) * PATCH_SIZE_M,
+		"size_m": PATCH_SIZE_M,
 	}
 	_bridge.request("mechanisms_patch", params, func(resp: Dictionary) -> void:
 		_inflight.erase(pk)
@@ -135,7 +127,13 @@ func _request_patch(pk: Vector2i) -> void:
 				_rpc_supported = false
 			return
 		var data: Dictionary = resp.get("data", {}) as Dictionary
-		var recs: Array = data.get("records", data.get("mechanisms", data.get("props", []))) as Array
+		var recs: Array = []
+		if data.has("producers") and data["producers"] is Array:
+			recs.append_array(data["producers"] as Array)
+		if data.has("minerals") and data["minerals"] is Array:
+			recs.append_array(data["minerals"] as Array)
+		if recs.is_empty():
+			recs = data.get("records", data.get("mechanisms", data.get("props", []))) as Array
 		_patch_cache[pk] = recs
 		_lru_tick[pk] = _frame
 		_trim_cache()
@@ -155,11 +153,23 @@ func _spawn_patch_node(pk: Vector2i, records: Array) -> void:
 
 	var origin_x: float = float(pk.x) * PATCH_SIZE_M
 	var origin_z: float = float(pk.y) * PATCH_SIZE_M
+	var local_recs: Array = []
+	for item: Variant in records:
+		if not (item is Dictionary):
+			continue
+		var r: Dictionary = (item as Dictionary).duplicate()
+		if r.has("x_m") and r.has("z_m"):
+			r["pos_local"] = [
+				(float(r["x_m"]) - origin_x) / PATCH_SIZE_M,
+				(float(r["z_m"]) - origin_z) / PATCH_SIZE_M,
+			]
+		local_recs.append(r)
+
 	var mr := MechanismRenderer.new()
 	mr.name = "Patch_%d_%d" % [pk.x, pk.y]
 	mr.position = Vector3(origin_x, 0.0, origin_z)
 	add_child(mr)
-	mr.render_records(records, PATCH_SIZE_M, func(lx: float, lz: float) -> float:
+	mr.render_records(local_recs, PATCH_SIZE_M, func(lx: float, lz: float) -> float:
 		if _relief != null:
 			return _relief.height_m(origin_x + lx, origin_z + lz, 4)
 		return _field.height_m(origin_x + lx, origin_z + lz, 4)

@@ -500,6 +500,30 @@ class GeographyLayer(Layer):
 
         return costs
 
+    def update_diurnal_insolation(self, tick: int) -> None:
+        """Update terrain['insol'], eco.solar_factor, and eco._producer_insol for `tick`."""
+        if not getattr(self.sim, "diurnal_cycle", False):
+            return
+        planet = getattr(self, "planet", None)
+        if not planet or not self.terrain:
+            return
+        params = planet.get("params", {})
+        tpd = max(1, int(getattr(self.sim.cfg, "ticks_per_day", 24)))
+        year_days = float(params.get("year_length_days", 365.2422))
+        tilt_deg = float(params.get("tilt_deg", 23.44))
+        hour_frac = float(int(tick) % tpd) / float(tpd)
+        season_phase = (float(tick) / (float(tpd) * max(1.0, year_days))) % 1.0
+        h, w = self.terrain["elevation"].shape
+        lat = np.linspace(-np.pi / 2, np.pi / 2, h, dtype=np.float64)[:, None]
+        lat_grid = np.broadcast_to(lat, (h, w))
+        q_inst = planet_gen.instantaneous_insolation(lat_grid, hour_frac, season_phase, tilt_deg)
+        self.terrain["insol"] = q_inst.astype(np.float32)
+        q_flat = np.ascontiguousarray(q_inst.ravel(), dtype=np.float64)
+        if getattr(self.sim.eco, "solar_factor", None) is not None:
+            self.sim.eco.solar_factor = q_flat
+        if getattr(self.sim.eco, "_producer_insol", None) is not None:
+            self.sim.eco._producer_insol = q_flat
+
     def metrics(self):
         """Summary metrics for the geography layer."""
         if not self.terrain:

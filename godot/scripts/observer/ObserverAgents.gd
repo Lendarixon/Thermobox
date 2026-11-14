@@ -115,10 +115,12 @@ func _element_color(sym: String) -> Color:
 
 
 func _agent_target_xz(ad: Dictionary) -> Vector2:
+	if ad.has("x_m") and ad.has("z_m"):
+		return Vector2(float(ad["x_m"]), float(ad["z_m"]))
 	if ad.has("wx") and ad.has("wz"):
 		return Vector2(float(ad["wx"]), float(ad["wz"]))
-	var cx: int = int(ad.get("x", 0))
-	var cy: int = int(ad.get("y", 0))
+	var cx: int = int(ad.get("cx", ad.get("x", 0)))
+	var cy: int = int(ad.get("cy", ad.get("y", 0)))
 	var aid: int = int(ad.get("id", 0))
 	var seed_val: int = _field.world_seed if _field != null else 1
 	var jx: float = TerrainField._hash_signed(aid, 17, seed_val) * 180.0
@@ -131,10 +133,10 @@ func _agent_target_xz(ad: Dictionary) -> Vector2:
 
 func _sample_ground_y(xz: Vector2) -> float:
 	if _relief != null:
-		return maxf(_relief.height_m(xz.x, xz.y, 4), TerrainField.WATER_SURFACE_M - 0.3)
+		return _relief.height_m(xz.x, xz.y, 4)
 	if _field == null:
 		return TerrainField.WATER_SURFACE_M
-	return maxf(_field.height_m(xz.x, xz.y, 4), TerrainField.WATER_SURFACE_M - 0.3)
+	return _field.height_m(xz.x, xz.y, 4)
 
 
 func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false) -> void:
@@ -250,7 +252,9 @@ func update_visuals(delta: float, cam_pos: Vector3) -> void:
 func _create_agent_body_node(rec: Dictionary) -> Node3D:
 	var ad: Dictionary = rec["data"]
 	var shape: Dictionary = {}
-	if ad.has("body_shape") and ad["body_shape"] is Dictionary:
+	if ad.has("shape") and ad["shape"] is Dictionary:
+		shape = (ad["shape"] as Dictionary).duplicate()
+	elif ad.has("body_shape") and ad["body_shape"] is Dictionary:
 		shape = (ad["body_shape"] as Dictionary).duplicate()
 	else:
 		# Neutral fallback body geometry when `agents_all` / `body_shape` is not yet provided by server
@@ -310,6 +314,13 @@ func get_first_agent_id() -> int:
 	var keys: Array = _agents.keys()
 	keys.sort()
 	return int(keys[0])
+
+
+func get_all_agent_records() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for aid_v: Variant in _agents.keys():
+		out.append(_agents[aid_v] as Dictionary)
+	return out
 
 
 func count() -> int:

@@ -34,12 +34,58 @@ func configure(tf: TerrainField, ov_data: Dictionary = {}) -> void:
 func height_m(x_m: float, z_m: float, octaves: int = 4) -> float:
 	if field == null:
 		return TerrainField.WATER_SURFACE_M
-	var base_h: float = field.height_m(x_m, z_m, 1)
-	if octaves <= 1:
-		return TerrainField.WATER_SURFACE_M + (base_h - TerrainField.WATER_SURFACE_M) * macro_scale
-	var full_h: float = field.height_m(x_m, z_m, octaves)
-	var detail_h: float = full_h - base_h
-	return TerrainField.WATER_SURFACE_M + (base_h - TerrainField.WATER_SURFACE_M) * macro_scale + detail_h * detail_scale
+
+	var gx: float = x_m / TerrainField.CELL_SIZE_M - 0.5
+	var gz: float = z_m / TerrainField.CELL_SIZE_M - 0.5
+	var ix: int = floori(gx)
+	var iz: int = floori(gz)
+	var fx: float = gx - float(ix)
+	var fz: float = gz - float(iz)
+	var ux: float = fx * fx * (3.0 - 2.0 * fx)
+	var uz: float = fz * fz * (3.0 - 2.0 * fz)
+
+	var elev: float = field._sample_bicubic_elev(gx, gz)
+
+	var r00: float = field._cell_rough(ix, iz)
+	var r10: float = field._cell_rough(ix + 1, iz)
+	var r01: float = field._cell_rough(ix, iz + 1)
+	var r11: float = field._cell_rough(ix + 1, iz + 1)
+	var rough: float = lerpf(lerpf(r00, r10, ux), lerpf(r01, r11, ux), uz)
+
+	var w00: float = field._cell_water(ix, iz)
+	var w10: float = field._cell_water(ix + 1, iz)
+	var w01: float = field._cell_water(ix, iz + 1)
+	var w11: float = field._cell_water(ix + 1, iz + 1)
+	var water_f: float = lerpf(lerpf(w00, w10, ux), lerpf(w01, w11, ux), uz)
+
+	# Smooth macro elevation from sim data (zero sub-cell noise multiplied by macro_scale)
+	var macro_raw_m: float = 5.0 + elev * 10.2
+	if elev < 0.27 or water_f > 0.35:
+		var basin_e: float = clampf((0.28 - elev) / 0.14, 0.0, 1.0)
+		var basin_t: float = maxf(basin_e, clampf((water_f - 0.25) / 0.55, 0.0, 1.0))
+		basin_t = basin_t * basin_t * (3.0 - 2.0 * basin_t)
+		var sea_bed_m: float = lerpf(6.5, 4.6, clampf(water_f, 0.0, 1.0))
+		macro_raw_m = lerpf(macro_raw_m, sea_bed_m, basin_t)
+
+	var h_m: float = TerrainField.WATER_SURFACE_M + (macro_raw_m - TerrainField.WATER_SURFACE_M) * macro_scale
+
+	# Sub-cell detail noise only below cell scale (< 1000 m), small amplitude, zero-mean
+	if octaves > 1:
+		var detail_sum: float = 0.0
+		var amp: float = 0.55
+		var freq: float = 1.0 / 320.0
+		var norm: float = 0.0
+		var n_oct: int = mini(octaves, 4)
+		for i: int in range(n_oct):
+			detail_sum += amp * TerrainField._value_noise2(x_m * freq, z_m * freq, field.world_seed + i * 1013)
+			norm += amp
+			freq *= 2.35
+			amp *= 0.48
+		var detail_n: float = detail_sum / maxf(norm, 1e-6)
+		var detail_amp_m: float = (4.0 + rough * 18.0) * (1.0 - water_f * 0.75)
+		h_m += detail_n * detail_amp_m
+
+	return h_m
 
 
 func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:

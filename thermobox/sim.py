@@ -463,6 +463,9 @@ class Sim:
         self._player_dead = None
         self.messages = []
         self.active_limit = cfg.max_agents
+        self.diurnal_cycle = bool(getattr(cfg, "diurnal_cycle", False))
+        self._agent_target_x = np.full(int(cfg.max_agents), -1, dtype=np.int32)
+        self._agent_target_y = np.full(int(cfg.max_agents), -1, dtype=np.int32)
         self._budget_elapsed = 0.0
         self._budget_ticks = 0
         self.last_tps = 0.0
@@ -2587,6 +2590,10 @@ class Sim:
         return trades
 
     def step(self):
+        if getattr(self, "diurnal_cycle", False):
+            for layer in getattr(self, "layers", ()):
+                if hasattr(layer, "update_diurnal_insolation"):
+                    layer.update_diurnal_insolation(self.tick + 1)
         _is_form = getattr(self, "thermodynamics", "legacy") == "formation"
         if _is_form:
             # Exactly one per-cell solar work budget, before any before_step hook.
@@ -2649,6 +2656,9 @@ class Sim:
             act = int(d.get("act", A_REST))
             a["last_action"][i] = act
             self.action_counts[act] += 1
+            if hasattr(self, "_agent_target_x"):
+                self._agent_target_x[i] = int(a["x"][i])
+                self._agent_target_y[i] = int(a["y"][i])
             if act in (A_OFFER, A_ACCEPT):
                 self._offers[i] = dict(d)
             else:
@@ -2661,6 +2671,9 @@ class Sim:
                 x0, y0 = int(a["x"][i]), int(a["y"][i])
                 nx = min(self.cfg.width - 1, max(0, x0 + dx))
                 ny = min(self.cfg.height - 1, max(0, y0 + dy))
+                if hasattr(self, "_agent_target_x"):
+                    self._agent_target_x[i] = nx
+                    self._agent_target_y[i] = ny
                 passable = True
                 for layer in getattr(self, "layers", []):
                     p = layer.passable(np.array([nx]), np.array([ny]))

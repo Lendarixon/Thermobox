@@ -31,6 +31,8 @@ from .contracts import (
 from . import genetics
 from . import inventory as inv
 from . import matter_effects
+from . import mechanisms
+from . import planet_gen
 from .sim import Sim
 from .terrain import BIOME_NAMES, ZONE_NAMES
 from .world_geo import load_world_scale, parcel_moles
@@ -270,6 +272,11 @@ def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
         sim.layers.append(MatterLayer(sim))
     if want_matter or _find_matter_layer(sim) is not None:
         _ensure_bridge_sim(sim)
+    if "diurnal" in flag_tokens:
+        sim.diurnal_cycle = True
+        for layer in sim.layers:
+            if hasattr(layer, "update_diurnal_insolation"):
+                layer.update_diurnal_insolation(int(getattr(sim, "tick", 0)))
 
 
 _ELEM_NATURAL_RGB: dict[str, tuple[float, float, float]] = {
@@ -897,6 +904,10 @@ class WorldSession:
         self._catalog_cids: set[int] = set(range(int(getattr(sim.chem, "n_compounds", 0))))
         self._compound_summary_cache: dict[int, dict[str, Any]] = {}
         self.milestones: list[dict[str, Any]] = []
+        self.chronicle: list[dict[str, Any]] = []
+        self._max_gen_recorded: int = 0
+        self._agent_shape_cache: dict[int, tuple[float, dict[str, Any]]] = {}
+        self._last_known_cell: dict[int, tuple[int, int]] = {}
         self.notes: list[str] = []
         self._event_cursor = len(getattr(sim, "events", []))
         self._seen_trade_keys: set[tuple[Any, ...]] = set()
@@ -908,6 +919,8 @@ class WorldSession:
             self.tracker.pid = pv.get("id")
             self.tracker.observe(pv, [], [], pv.get("id"))
         self._sync_lineage()
+        if self.generations:
+            self._max_gen_recorded = max(self.generations.values(), default=0)
 
     @classmethod
     def create(
@@ -926,7 +939,7 @@ class WorldSession:
 
         flag_tokens = _parse_flags(flags)
         is_legacy = bool(extra_args and "--legacy" in extra_args)
-        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter")
+        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter", "diurnal")
         post_tokens = [t for t in flag_tokens if t in post_flags]
         other_tokens = [t for t in flag_tokens if t not in post_flags]
 
@@ -982,6 +995,9 @@ class WorldSession:
             "generations": {str(k): int(v) for k, v in self.generations.items()},
             "lineage": {str(k): int(v) for k, v in self.lineage.items()},
             "milestones": self.milestones[-256:],
+            "chronicle": self.chronicle[-4096:],
+            "max_gen_recorded": int(self._max_gen_recorded),
+            "diurnal_cycle": bool(getattr(self.sim, "diurnal_cycle", False)),
             "notes": self.notes[-64:],
             "tracker": _json_scalar(self.tracker.to_dict()),
             "delta_journal": {f"{cx},{cy}": entries for (cx, cy), entries in self.delta_journal.items()},
@@ -1011,6 +1027,10 @@ class WorldSession:
             for k, v in meta.get("lineage", {}).items():
                 session.lineage[int(k)] = int(v)
             session.milestones = list(meta.get("milestones", []))[-256:]
+            session.chronicle = list(meta.get("chronicle", []))[-4096:]
+            session._max_gen_recorded = int(meta.get("max_gen_recorded", session._max_gen_recorded))
+            if meta.get("diurnal_cycle", False):
+                sim.diurnal_cycle = True
             session.notes = list(meta.get("notes", []))[-64:]
             if "tracker" in meta:
                 session.tracker = LifeTracker.from_dict(meta["tracker"])
@@ -1052,6 +1072,10 @@ class WorldSession:
         self._catalog_cids = set(other._catalog_cids)
         self._compound_summary_cache = dict(other._compound_summary_cache)
         self.milestones = other.milestones
+        self.chronicle = other.chronicle
+        self._max_gen_recorded = other._max_gen_recorded
+        self._agent_shape_cache = dict(other._agent_shape_cache)
+        self._last_known_cell = dict(other._last_known_cell)
         self.notes = other.notes
         self.tracker = other.tracker
         self._event_cursor = len(self.sim.events)
@@ -1083,6 +1107,68 @@ class WorldSession:
                 return layer
         return None
 
+    def _solar_clock(self) -> dict[str, Any]:
+        """Compute current hour, day, season_phase, and 3D sun_dir from sim.tick & planet params."""
+        tpd = max(1, int(getattr(self.sim.cfg, "ticks_per_day", 24)))
+        tick = int(self.sim.tick)
+        hour = int(tick % tpd)
+        day = int(tick // tpd)
+        hour_frac = float(hour) / float(tpd)
+        geo = self._geo_layer()
+        params = geo.planet.get("params", {}) if (geo is not None and isinstance(geo.planet, dict)) else {}
+        tilt_deg = float(params.get("tilt_deg", 23.44))
+        year_days = float(params.get("year_length_days", 365.2422))
+        season_phase = (float(tick) / (float(tpd) * max(1.0, year_days))) % 1.0
+        sun_dir = list(planet_gen.sun_direction(hour_frac, season_phase, tilt_deg))
+        return {
+            "hour": hour,
+            "day": day,
+            "season_phase": float(season_phase),
+            "sun_dir": sun_dir,
+        }
+
+    def _agent_cell_by_id(self, aid: int) -> tuple[int, int]:
+        a = self.sim.a
+        matches = np.flatnonzero(a["id"] == int(aid))
+        if matches.size > 0:
+            idx = int(matches[0])
+            cx, cy = int(a["x"][idx]), int(a["y"][idx])
+            self._last_known_cell[int(aid)] = (cx, cy)
+            return cx, cy
+        return self._last_known_cell.get(int(aid), (0, 0))
+
+    def _agent_world_xz(
+        self,
+        aid: int,
+        cx: int,
+        cy: int,
+        tick: int,
+        act: int = -1,
+        target_cx: int = -1,
+        target_cy: int = -1,
+    ) -> tuple[float, float]:
+        cell_edge = float(getattr(self.sim.eco, "cell_edge_m", 1000.0))
+        s = mix_seed(int(aid), int(tick), "pos")
+        ux = _unit_float(s, 1)
+        uz = _unit_float(s, 2)
+        x_m = cx * cell_edge + (0.15 + 0.70 * ux) * cell_edge
+        z_m = cy * cell_edge + (0.15 + 0.70 * uz) * cell_edge
+        if act == A_MOVE and target_cx >= 0 and target_cy >= 0 and (target_cx != cx or target_cy != cy):
+            dx = max(-1, min(1, int(target_cx) - int(cx)))
+            dz = max(-1, min(1, int(target_cy) - int(cy)))
+            x_m = min((cx + 1) * cell_edge - 20.0, max(cx * cell_edge + 20.0, x_m + 0.40 * cell_edge * dx))
+            z_m = min((cy + 1) * cell_edge - 20.0, max(cy * cell_edge + 20.0, z_m + 0.40 * cell_edge * dz))
+        elif act == A_HARVEST:
+            rs = mix_seed(self.world_seed, cx, cy, "resource_anchor")
+            rx = cx * cell_edge + (0.20 + 0.60 * _unit_float(rs, 1)) * cell_edge
+            rz = cy * cell_edge + (0.20 + 0.60 * _unit_float(rs, 2)) * cell_edge
+            x_m = 0.70 * x_m + 0.30 * rx
+            z_m = 0.70 * z_m + 0.30 * rz
+        elif act in (A_OFFER, A_ACCEPT):
+            x_m = 0.70 * x_m + 0.30 * ((cx + 0.5) * cell_edge)
+            z_m = 0.70 * z_m + 0.30 * ((cy + 0.5) * cell_edge)
+        return float(x_m), float(z_m)
+
     def _append_note(self, text: str) -> None:
         self.notes.append(text)
         if len(self.notes) > 64:
@@ -1099,6 +1185,69 @@ class WorldSession:
                     self.milestones = self.milestones[-256:]
             detail = ev.get("detail") or {}
             ag = ev.get("agent")
+            ev_tick = int(ev.get("tick", self.sim.tick))
+            if typ in ("birth", "death", "body_trade") and ag is not None:
+                aid = int(ag)
+                cx, cy = self._agent_cell_by_id(aid)
+                x_m, z_m = self._agent_world_xz(aid, cx, cy, ev_tick)
+                if typ == "birth":
+                    pid = int(detail.get("parent", -1)) if isinstance(detail, dict) else -1
+                    parents = [pid] if pid >= 0 else []
+                    gen = self.generation_of(aid)
+                    self.chronicle.append({
+                        "tick": ev_tick,
+                        "type": "birth",
+                        "agent": aid,
+                        "parents": parents,
+                        "gen": gen,
+                        "cx": cx,
+                        "cy": cy,
+                        "x_m": x_m,
+                        "z_m": z_m,
+                    })
+                    if gen > self._max_gen_recorded:
+                        self._max_gen_recorded = gen
+                        self.chronicle.append({
+                            "tick": ev_tick,
+                            "type": "gen_record",
+                            "agent": aid,
+                            "parents": parents,
+                            "gen": gen,
+                            "cx": cx,
+                            "cy": cy,
+                            "x_m": x_m,
+                            "z_m": z_m,
+                        })
+                elif typ == "death":
+                    cause = str(detail.get("cause", "unknown")) if isinstance(detail, dict) else "unknown"
+                    self.chronicle.append({
+                        "tick": ev_tick,
+                        "type": "death",
+                        "agent": aid,
+                        "cause": cause,
+                        "cx": cx,
+                        "cy": cy,
+                        "x_m": x_m,
+                        "z_m": z_m,
+                    })
+                elif typ == "body_trade" and isinstance(detail, dict):
+                    who = [int(x) for x in detail.get("ids", [aid])]
+                    what = [int(c) for c in detail.get("cids", [])]
+                    how_much = [float(q) for q in detail.get("quantities", [])]
+                    self.chronicle.append({
+                        "tick": ev_tick,
+                        "type": "trade",
+                        "who": who,
+                        "what": what,
+                        "formulas": [compound_formula(self.sim, c) for c in what],
+                        "how_much": how_much,
+                        "cx": cx,
+                        "cy": cy,
+                        "x_m": x_m,
+                        "z_m": z_m,
+                    })
+                if len(self.chronicle) > 4096:
+                    self.chronicle = self.chronicle[-4096:]
             if prev_pid is not None and isinstance(detail, dict):
                 if typ == "birth" and detail.get("parent") == prev_pid and ag != prev_pid:
                     self._append_note(f"t={self.sim.tick}: Child #{ag} born!")
@@ -1156,9 +1305,14 @@ class WorldSession:
         alive = np.flatnonzero(a["alive"])
         gens = [self.generation_of(int(a["id"][i])) for i in alive.tolist()]
         led = self.sim.ledger()
+        clk = self._solar_clock()
         return {
             "schema": "thermobox.status.v1",
             "tick": int(self.sim.tick),
+            "hour": clk["hour"],
+            "day": clk["day"],
+            "season_phase": clk["season_phase"],
+            "sun_dir": clk["sun_dir"],
             "alive": int(len(alive)),
             "births": int(self.sim.births),
             "deaths": int(self.sim.deaths),
@@ -1231,9 +1385,14 @@ class WorldSession:
                 "last_action_name": ACTION_NAME_BY_ID.get(int(a["last_action"][idx]), "unknown"),
             })
         bio_grid = np.asarray(s.eco.bio, dtype=np.float64).sum(axis=1).reshape(h, w)
+        clk = self._solar_clock()
         return {
             "schema": "thermobox.overworld.v1",
             "tick": int(s.tick),
+            "hour": clk["hour"],
+            "day": clk["day"],
+            "season_phase": clk["season_phase"],
+            "sun_dir": clk["sun_dir"],
             "world_seed": self.world_seed,
             "chem_hash": self.chem_hash,
             "width": w,
@@ -2039,6 +2198,330 @@ class WorldSession:
             "player": self.player_state(),
         }
 
+    def _planet_gravity_m_s2(self) -> float:
+        """Return planet surface gravity (m/s^2) from params, mass/radius, or 9.81 fallback."""
+        geo = self._geo_layer()
+        params = geo.planet.get("params", {}) if (geo is not None and isinstance(geo.planet, dict)) else {}
+        if "gravity_m_s2" in params and params["gravity_m_s2"] is not None:
+            return float(params["gravity_m_s2"])
+        mass = params.get("planet_mass_kg")
+        radius = params.get("planet_radius_m")
+        if mass is not None and radius is not None and float(radius) > 0.0:
+            G_SI = 6.67430e-11  # CODATA 2018
+            return float(G_SI * float(mass) / (float(radius) ** 2))
+        return 9.81
+
+    def _mineral_element_indices(self) -> list[int]:
+        """Indices of rock/mineral-forming elements (valence >= 2 and eneg < 3.0)."""
+        n_elem = int(self.sim.cfg.n_elements)
+        syms = list(self.sim.chem.element_symbols[:n_elem])
+        real_elems = {e["symbol"]: e for e in planet_gen.load_real_elements()["elements"]}
+        out: list[int] = []
+        for e, sym in enumerate(syms):
+            info = real_elems.get(sym)
+            if info is not None:
+                if int(info.get("valence", 0)) >= 2 and float(info.get("eneg", 4.0)) < 3.0:
+                    out.append(e)
+            else:
+                out.append(e)
+        return out
+
+    def agents_all(self) -> dict[str, Any]:
+        """Fast vectorized snapshot of all living agents with cached body_shape."""
+        s = self.sim
+        a = s.a
+        alive = np.flatnonzero(a["alive"])
+        tick = int(s.tick)
+        n_alive = int(alive.size)
+        if n_alive == 0:
+            return {"schema": "thermobox.agents_all.v1", "tick": tick, "agents": []}
+
+        cell_edge = float(getattr(s.eco, "cell_edge_m", 1000.0))
+        n_elem = int(s.cfg.n_elements)
+        syms = list(s.chem.element_symbols[:n_elem])
+        pm = float(getattr(s.eco, "parcel_moles", 0.0) or parcel_moles())
+
+        ids = a["id"][alive].astype(np.int64)
+        cxs = a["x"][alive].astype(np.int64)
+        cys = a["y"][alive].astype(np.int64)
+        parents_arr = a["parent"][alive].astype(np.int64)
+        acts = a["last_action"][alive].astype(np.int64)
+
+        tx_arr = getattr(s, "_agent_target_x", None)
+        ty_arr = getattr(s, "_agent_target_y", None)
+        if tx_arr is not None and ty_arr is not None:
+            tcx = tx_arr[alive].astype(np.int64)
+            tcy = ty_arr[alive].astype(np.int64)
+            tcx = np.where(tcx >= 0, tcx, cxs)
+            tcy = np.where(tcy >= 0, tcy, cys)
+        else:
+            tcx = cxs
+            tcy = cys
+
+        # Vectorized deterministic SplitMix-style positions inside each cell
+        with np.errstate(over="ignore"):
+            aid_u = ids.astype(np.uint64)
+            tick_u = np.uint64(tick)
+            hx = (aid_u * np.uint64(0x9E3779B97F4A7C15) + tick_u * np.uint64(0xBF58476D1CE4E5B9)) >> np.uint64(16)
+            hz = (aid_u * np.uint64(0x94D049BB133111EB) + tick_u * np.uint64(0xD6E8FEB86659FD93)) >> np.uint64(16)
+            ux = (hx & np.uint64(0xFFFF)).astype(np.float64) / 65536.0
+            uz = (hz & np.uint64(0xFFFF)).astype(np.float64) / 65536.0
+
+            x_m = cxs.astype(np.float64) * cell_edge + (0.15 + 0.70 * ux) * cell_edge
+            z_m = cys.astype(np.float64) * cell_edge + (0.15 + 0.70 * uz) * cell_edge
+
+            move_mask = (acts == A_MOVE) & ((tcx != cxs) | (tcy != cys))
+            if np.any(move_mask):
+                dx = np.clip(tcx[move_mask] - cxs[move_mask], -1, 1).astype(np.float64)
+                dz = np.clip(tcy[move_mask] - cys[move_mask], -1, 1).astype(np.float64)
+                x_m[move_mask] = np.clip(
+                    x_m[move_mask] + 0.40 * cell_edge * dx,
+                    cxs[move_mask] * cell_edge + 20.0,
+                    (cxs[move_mask] + 1) * cell_edge - 20.0,
+                )
+                z_m[move_mask] = np.clip(
+                    z_m[move_mask] + 0.40 * cell_edge * dz,
+                    cys[move_mask] * cell_edge + 20.0,
+                    (cys[move_mask] + 1) * cell_edge - 20.0,
+                )
+
+            harv_mask = acts == A_HARVEST
+            if np.any(harv_mask):
+                cx_h = cxs[harv_mask].astype(np.uint64)
+                cy_h = cys[harv_mask].astype(np.uint64)
+                ws_u = np.uint64(self.world_seed)
+                rhx = ((ws_u ^ (cx_h * np.uint64(0x9E3779B97F4A7C15)) ^ (cy_h * np.uint64(0xBF58476D1CE4E5B9))) >> np.uint64(16)) & np.uint64(0xFFFF)
+                rhz = ((ws_u ^ (cx_h * np.uint64(0x94D049BB133111EB)) ^ (cy_h * np.uint64(0xD6E8FEB86659FD93))) >> np.uint64(16)) & np.uint64(0xFFFF)
+                rx = cxs[harv_mask] * cell_edge + (0.20 + 0.60 * (rhx.astype(np.float64) / 65536.0)) * cell_edge
+                rz = cys[harv_mask] * cell_edge + (0.20 + 0.60 * (rhz.astype(np.float64) / 65536.0)) * cell_edge
+                x_m[harv_mask] = 0.70 * x_m[harv_mask] + 0.30 * rx
+                z_m[harv_mask] = 0.70 * z_m[harv_mask] + 0.30 * rz
+
+            trade_mask = (acts == A_OFFER) | (acts == A_ACCEPT)
+            if np.any(trade_mask):
+                x_m[trade_mask] = 0.70 * x_m[trade_mask] + 0.30 * ((cxs[trade_mask] + 0.5) * cell_edge)
+                z_m[trade_mask] = 0.70 * z_m[trade_mask] + 0.30 * ((cys[trade_mask] + 0.5) * cell_edge)
+
+        has_body = "body" in a
+        if has_body:
+            b_mat = np.asarray(a["body"][alive, :n_elem], dtype=np.float64)
+            bb_mat = np.asarray(a["body_birth"][alive, :n_elem], dtype=np.float64)
+            elem_mass = np.asarray(s.body_mass[:n_elem], dtype=np.float64)
+            masses_kg = (b_mat @ elem_mass) * (pm / 1000.0)
+            ratios = np.where(bb_mat > 0.0, b_mat / np.maximum(bb_mat, 1e-12), np.inf)
+            lim_indices = np.argmin(ratios, axis=1)
+        else:
+            masses_kg = np.ones(n_alive, dtype=np.float64)
+            lim_indices = np.zeros(n_alive, dtype=np.int64)
+
+        e_raw = np.asarray(a["energy"][alive], dtype=np.float64)
+        e_cap = float(getattr(s, "body_energy_cap", np.inf))
+        if np.isfinite(e_cap) and e_cap > 0.0:
+            e_fracs = np.clip(e_raw / e_cap, 0.0, 1.0)
+        else:
+            e_fracs = np.clip(e_raw / max(1.0, float(s.cfg.base_metab) * 80.0), 0.0, 1.0)
+
+        gens = self.generations
+        cache = self._agent_shape_cache
+        genomes = a["genome"]
+
+        ids_list = ids.tolist()
+        cxs_list = cxs.tolist()
+        cys_list = cys.tolist()
+        xm_list = x_m.tolist()
+        zm_list = z_m.tolist()
+        acts_list = acts.tolist()
+        tcx_list = tcx.tolist()
+        tcy_list = tcy.tolist()
+        masses_list = masses_kg.tolist()
+        parents_list = parents_arr.tolist()
+        efrac_list = e_fracs.tolist()
+        lim_list = lim_indices.tolist()
+
+        agents_out: list[dict[str, Any]] = []
+        for k in range(n_alive):
+            aid = ids_list[k]
+            mass_kg = masses_list[k]
+            cached = cache.get(aid)
+            if cached is None or abs(mass_kg - cached[0]) / max(cached[0], 1e-9) > 0.05:
+                idx = int(alive[k])
+                if has_body:
+                    b_elem_kg = {syms[e]: float(b_mat[k, e] * elem_mass[e] * pm / 1000.0) for e in range(n_elem)}
+                else:
+                    b_elem_kg = {syms[0]: float(mass_kg)} if syms else {"C": float(mass_kg)}
+                shape = mechanisms.body_shape(b_elem_kg, genomes[idx])
+                cache[aid] = (mass_kg, shape)
+            else:
+                shape = cached[1]
+            pid = parents_list[k]
+            lim_i = lim_list[k]
+            agents_out.append({
+                "id": aid,
+                "cx": cxs_list[k],
+                "cy": cys_list[k],
+                "x_m": xm_list[k],
+                "z_m": zm_list[k],
+                "act": ACTION_NAME_BY_ID.get(acts_list[k], "unknown"),
+                "target_cx": tcx_list[k],
+                "target_cy": tcy_list[k],
+                "mass_kg": mass_kg,
+                "gen": gens.get(aid, 0),
+                "parents": [pid] if pid >= 0 else [],
+                "energy_frac": efrac_list[k],
+                "limiting": syms[lim_i] if lim_i < len(syms) else str(lim_i),
+                "shape": shape,
+            })
+
+        if len(cache) > 2 * n_alive + 256:
+            alive_set = set(ids_list)
+            for dead_id in [k for k in cache if k not in alive_set]:
+                del cache[dead_id]
+
+        return {
+            "schema": "thermobox.agents_all.v1",
+            "tick": tick,
+            "agents": agents_out,
+        }
+
+    def events_since(self, since_tick: int = 0) -> dict[str, Any]:
+        """Return chronicle events (births, deaths, trades, generation records) from `since_tick`."""
+        st = int(since_tick)
+        return {
+            "schema": "thermobox.events.v1",
+            "tick": int(self.sim.tick),
+            "since_tick": st,
+            "events": [e for e in self.chronicle if int(e["tick"]) >= st],
+        }
+
+    def mechanisms_patch(self, x0_m: float, z0_m: float, size_m: float) -> dict[str, Any]:
+        """Generate deterministic producer & mineral mechanism records for world square [x0_m, x0_m+size_m] x [z0_m, z0_m+size_m]."""
+        s = self.sim
+        x0 = float(x0_m)
+        z0 = float(z0_m)
+        sz = float(size_m)
+        if sz <= 0.0:
+            return {"schema": "thermobox.mechanisms_patch.v1", "x0_m": x0, "z0_m": z0, "size_m": sz, "producers": [], "minerals": []}
+
+        x1 = x0 + sz
+        z1 = z0 + sz
+        w, h = int(s.cfg.width), int(s.cfg.height)
+        cell_edge = float(getattr(s.eco, "cell_edge_m", 1000.0))
+        cell_area = cell_edge * cell_edge
+        pm = float(getattr(s.eco, "parcel_moles", 0.0) or parcel_moles())
+        gravity = self._planet_gravity_m_s2()
+        geo = self._geo_layer()
+        mineral_elems = self._mineral_element_indices()
+        elem_mass = np.asarray(s.chem.elem_mass, dtype=np.float64)
+
+        cx_min = max(0, int(math.floor(x0 / cell_edge)))
+        cx_max = min(w - 1, int(math.floor((x1 - 1e-12) / cell_edge)))
+        cy_min = max(0, int(math.floor(z0 / cell_edge)))
+        cy_max = min(h - 1, int(math.floor((z1 - 1e-12) / cell_edge)))
+
+        producers_out: list[dict[str, Any]] = []
+        minerals_out: list[dict[str, Any]] = []
+        px_floor = math.floor(x0)
+        pz_floor = math.floor(z0)
+
+        for cy in range(cy_min, cy_max + 1):
+            oz0 = max(z0, cy * cell_edge)
+            oz1 = min(z1, (cy + 1) * cell_edge)
+            if oz1 <= oz0:
+                continue
+            for cx in range(cx_min, cx_max + 1):
+                ox0 = max(x0, cx * cell_edge)
+                ox1 = min(x1, (cx + 1) * cell_edge)
+                if ox1 <= ox0:
+                    continue
+                area_frac = ((ox1 - ox0) * (oz1 - oz0)) / cell_area
+                cell = cy * w + cx
+                patch_seed = mix_seed("patch", self.world_seed, cx, cy, px_floor, pz_floor)
+                light = float(geo.terrain["insol"][cy, cx]) if (geo is not None and "insol" in geo.terrain) else 1.0
+
+                # Producers: cell bio mass (kg) * area_frac
+                tissue_kg: dict[int, float] = {}
+                cell_bio_kg = 0.0
+                for slot, cid_raw in enumerate(s.eco.bio_cids):
+                    qty = float(s.eco.bio[cell, slot])
+                    if qty > 0.0:
+                        cid = int(cid_raw)
+                        slot_kg = qty * float(s.chem.mass(cid)) * (pm / 1000.0)
+                        if slot_kg > 0.0:
+                            tissue_kg[cid] = tissue_kg.get(cid, 0.0) + slot_kg
+                            cell_bio_kg += slot_kg
+                if cell_bio_kg > 0.0:
+                    patch_bio_kg = cell_bio_kg * area_frac
+                    tissue_frac = {cid: m / cell_bio_kg for cid, m in tissue_kg.items()}
+                    prods = mechanisms.producer_individuals(
+                        patch_bio_kg,
+                        tissue_frac,
+                        s.chem.properties,
+                        light=light,
+                        gravity_m_s2=gravity,
+                        seed=patch_seed,
+                        cx=cx,
+                        cy=cy,
+                    )
+                    for rec in prods:
+                        u, v = rec["pos_local"]
+                        rec["x_m"] = float(ox0 + u * (ox1 - ox0))
+                        rec["z_m"] = float(oz0 + v * (oz1 - oz0))
+                        rec["cx"] = cx
+                        rec["cy"] = cy
+                        rec["id"] = f"prod_{cx}_{cy}_{px_floor}_{pz_floor}_{rec['id']}"
+                        desc = mechanisms.describe_entity(rec)
+                        rec["label_en"] = desc["label_en"]
+                        rec["label_ru"] = desc["label_ru"]
+                        rec["why"] = desc["why"]
+                        producers_out.append(rec)
+
+                # Minerals: mineral elements of eco.stock * area_frac + solid MatterLayer deposits * area_frac
+                mineral_kg_by_cid: dict[int, float] = {}
+                for e in mineral_elems:
+                    q_elem = float(s.eco.stock[cell, e])
+                    if q_elem > 0.0:
+                        m_kg = q_elem * float(elem_mass[e]) * (pm / 1000.0) * area_frac
+                        if m_kg > 1e-12:
+                            mineral_kg_by_cid[e] = m_kg
+                cell_T = self._cell_temp_K(cx, cy)
+                for dep in self._matter_deposits_at(cell):
+                    cid = int(dep["cid"])
+                    qty = float(dep["qty"])
+                    if qty > 0.0 and _compound_melt_K(compound_formula(s, cid), s.chem.properties(cid)) > cell_T:
+                        m_kg = qty * float(s.chem.mass(cid)) * (pm / 1000.0) * area_frac
+                        if m_kg > 1e-12:
+                            mineral_kg_by_cid[cid] = mineral_kg_by_cid.get(cid, 0.0) + m_kg
+                if mineral_kg_by_cid:
+                    mins = mechanisms.mineral_pieces(
+                        mineral_kg_by_cid,
+                        s.chem.properties,
+                        seed=patch_seed,
+                        cx=cx,
+                        cy=cy,
+                    )
+                    for rec in mins:
+                        u, v = rec["pos_local"]
+                        rec["x_m"] = float(ox0 + u * (ox1 - ox0))
+                        rec["z_m"] = float(oz0 + v * (oz1 - oz0))
+                        rec["cx"] = cx
+                        rec["cy"] = cy
+                        rec["id"] = f"min_{cx}_{cy}_{px_floor}_{pz_floor}_{rec['id']}"
+                        desc = mechanisms.describe_entity(rec)
+                        rec["label_en"] = desc["label_en"]
+                        rec["label_ru"] = desc["label_ru"]
+                        rec["why"] = desc["why"]
+                        minerals_out.append(rec)
+
+        return {
+            "schema": "thermobox.mechanisms_patch.v1",
+            "x0_m": x0,
+            "z0_m": z0,
+            "size_m": sz,
+            "gravity_m_s2": gravity,
+            "producers": producers_out,
+            "minerals": minerals_out,
+        }
+
     def rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         """Handle a single JSON RPC command from Godot."""
         cmd = str(req.get("cmd", "")).strip().lower()
@@ -2050,6 +2533,19 @@ class WorldSession:
             return {"ok": True, "data": self.step(int(req.get("ticks", 1)))}
         if cmd == "overworld":
             return {"ok": True, "data": self.overworld_snapshot()}
+        if cmd == "agents_all":
+            return {"ok": True, "data": self.agents_all()}
+        if cmd == "events_since":
+            return {"ok": True, "data": self.events_since(int(req.get("tick", 0)))}
+        if cmd == "mechanisms_patch":
+            return {
+                "ok": True,
+                "data": self.mechanisms_patch(
+                    float(req["x0_m"]),
+                    float(req["z0_m"]),
+                    float(req["size_m"]),
+                ),
+            }
         if cmd == "compounds":
             return {"ok": True, "data": self.compounds_catalog()}
         if cmd == "chunk":
@@ -2122,6 +2618,7 @@ class WorldSession:
             fresh = self.create(
                 seed=int(req.get("seed", self.world_seed)),
                 size=str(req.get("size", "small")),
+                with_player=bool(req.get("with_player", self.sim.player is not None)),
                 flags=req.get("flags", self._flags),
             )
             return {"ok": True, "data": self._replace_with(fresh)}

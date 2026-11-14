@@ -30,6 +30,7 @@ var _supports_agents_all: bool = true
 
 var _selected_agent_id: int = -1
 var _follow_agent_id: int = -1
+var _last_ov: Dictionary = {}
 
 # CLI screenshot automation
 var _screenshot_path: String = ""
@@ -97,6 +98,7 @@ func _on_bridge_connected() -> void:
 
 
 func _init_world_from_overworld(ov: Dictionary) -> void:
+	_last_ov = ov
 	field.set_from_overworld(ov)
 	relief.configure(field, ov)
 	_terrain.set_terrain_field(field, ov, relief)
@@ -134,7 +136,7 @@ func _apply_camera_preset(ov: Dictionary) -> void:
 		var target_pos: Vector3 = _pick_interesting_close_pos(ov)
 		_camera.set_close_preset(target_pos)
 	elif _cam_preset == "follow":
-		var aid: int = _agents.get_first_agent_id()
+		var aid: int = _pick_best_land_agent_id(ov)
 		if aid >= 0:
 			_follow_agent_id = aid
 			_selected_agent_id = aid
@@ -148,17 +150,56 @@ func _apply_camera_preset(ov: Dictionary) -> void:
 
 
 func _apply_camera_preset_after_step() -> void:
-	if _cam_preset == "follow" and _follow_agent_id >= 0 and _agents.has_agent(_follow_agent_id):
-		_camera.start_follow(_agents.get_agent_world_pos(_follow_agent_id))
-		_camera.snap_now()
-	elif _cam_preset == "close":
-		var aid: int = _agents.get_first_agent_id()
+	if _cam_preset == "follow":
+		var aid: int = _follow_agent_id if (_follow_agent_id >= 0 and _agents.has_agent(_follow_agent_id)) else _pick_best_land_agent_id(_last_ov)
 		if aid >= 0:
-			_camera.set_close_preset(_agents.get_agent_world_pos(aid))
+			_follow_agent_id = aid
+			_selected_agent_id = aid
+			_hud.set_following_agent(aid)
+			_camera.start_follow(_agents.get_agent_world_pos(aid))
+			_camera.snap_now()
+	elif _cam_preset == "close":
+		_camera.set_close_preset(_pick_interesting_close_pos(_last_ov))
+
+
+func _pick_best_land_agent_id(ov: Dictionary) -> int:
+	var recs: Array[Dictionary] = _agents.get_all_agent_records()
+	if recs.is_empty():
+		return -1
+
+	var cell_counts: Dictionary = {}
+	var cell_first_id: Dictionary = {}
+	var fallback_land_id: int = -1
+
+	for rec: Dictionary in recs:
+		var aid: int = int(rec.get("id", -1))
+		var ad: Dictionary = rec.get("data", {}) as Dictionary
+		var cx: int = int(ad.get("cx", ad.get("x", 0)))
+		var cy: int = int(ad.get("cy", ad.get("y", 0)))
+		if field._cell_water(cx, cy) > 0.5:
+			continue
+		if fallback_land_id < 0:
+			fallback_land_id = aid
+		var ckey := Vector2i(cx, cy)
+		cell_counts[ckey] = int(cell_counts.get(ckey, 0)) + 1
+		if not cell_first_id.has(ckey):
+			cell_first_id[ckey] = aid
+
+	var best_count: int = -1
+	var best_id: int = fallback_land_id
+	for ckey: Variant in cell_counts.keys():
+		var cnt: int = int(cell_counts[ckey])
+		if cnt > best_count:
+			best_count = cnt
+			best_id = int(cell_first_id[ckey])
+
+	if best_id >= 0:
+		return best_id
+	return _agents.get_first_agent_id()
 
 
 func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
-	var aid: int = _agents.get_first_agent_id()
+	var aid: int = _pick_best_land_agent_id(ov)
 	if aid >= 0:
 		return _agents.get_agent_world_pos(aid)
 	# Otherwise pick highest-biomass land cell
@@ -172,6 +213,8 @@ func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
 			if rows[y] is Array:
 				var row: Array = rows[y] as Array
 				for x: int in range(row.size()):
+					if field._cell_water(x, y) > 0.5:
+						continue
 					var b: float = float(row[x])
 					if b > best_bio:
 						best_bio = b
@@ -230,7 +273,7 @@ func _process(delta: float) -> void:
 		_shot_timeout += delta
 		if (_terrain.pending_job_count() == 0 and _terrain.active_lod_count() > 0) or _shot_timeout > 10.0:
 			_shot_state = "capturing"
-			_shot_wait_frames = 3
+			_shot_wait_frames = 12
 		return
 	elif _shot_state == "capturing":
 		_shot_wait_frames -= 1
@@ -297,8 +340,9 @@ func _update_atmosphere_for_altitude(cam_pos: Vector3) -> void:
 	var ground_y: float = maxf(relief.height_m(cam_pos.x, cam_pos.z, 2), TerrainField.WATER_SURFACE_M)
 	var alt: float = maxf(5.0, cam_pos.y - ground_y)
 	if _world_env != null and _world_env.environment != null:
-		# Keep orbit ultra-crisp, gentle aerial haze only near ground/horizon
-		_world_env.environment.fog_density = clampf(0.004 / alt, 0.0000018, 0.00022)
+		# Distance fog: keep foreground/planet crisp, blend distant 260 km ocean into sky horizon
+		_world_env.environment.fog_depth_begin = clampf(alt * 1.6, 900.0, 22000.0)
+		_world_env.environment.fog_depth_end = clampf(maxf(alt * 4.8, 32000.0), 32000.0, 95000.0)
 	if _sun != null:
 		_sun.directional_shadow_max_distance = clampf(alt * 2.4, 220.0, 38000.0)
 
