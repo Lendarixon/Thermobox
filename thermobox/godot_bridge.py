@@ -288,6 +288,10 @@ def _attach_world_flags(sim: Sim, flag_tokens: list[str]) -> None:
         for layer in sim.layers:
             if hasattr(layer, "update_diurnal_insolation"):
                 layer.update_diurnal_insolation(int(getattr(sim, "tick", 0)))
+    if "climate" in flag_tokens:
+        sim.cfg.climate = True
+        if getattr(sim, "climate_state", None) is None:
+            sim._init_climate()
 
 
 _ELEM_NATURAL_RGB: dict[str, tuple[float, float, float]] = {
@@ -1053,7 +1057,7 @@ class WorldSession:
 
         flag_tokens = _parse_flags(flags)
         is_legacy = bool(extra_args and "--legacy" in extra_args)
-        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter", "diurnal", "sexes")
+        post_flags = () if is_legacy else ("modifiers", "matter_effects", "matter", "diurnal", "sexes", "climate")
         post_tokens = [t for t in flag_tokens if t in post_flags]
         other_tokens = [t for t in flag_tokens if t not in post_flags]
 
@@ -1114,6 +1118,7 @@ class WorldSession:
             "chronicle": self.chronicle[-4096:],
             "max_gen_recorded": int(self._max_gen_recorded),
             "diurnal_cycle": bool(getattr(self.sim, "diurnal_cycle", False)),
+            "climate": bool(getattr(self.sim.cfg, "climate", False)),
             "notes": self.notes[-64:],
             "tracker": _json_scalar(self.tracker.to_dict()),
             "delta_journal": {f"{cx},{cy}": entries for (cx, cy), entries in self.delta_journal.items()},
@@ -1151,6 +1156,10 @@ class WorldSession:
             session._max_gen_recorded = int(meta.get("max_gen_recorded", session._max_gen_recorded))
             if meta.get("diurnal_cycle", False):
                 sim.diurnal_cycle = True
+            if meta.get("climate", False):
+                sim.cfg.climate = True
+                if getattr(sim, "climate_state", None) is None:
+                    sim._init_climate()
             session.notes = list(meta.get("notes", []))[-64:]
             if "tracker" in meta:
                 session.tracker = LifeTracker.from_dict(meta["tracker"])
@@ -1423,6 +1432,28 @@ class WorldSession:
                         "x_m": x_m,
                         "z_m": z_m,
                     })
+                if len(self.chronicle) > 4096:
+                    self.chronicle = self.chronicle[-4096:]
+            elif typ in ("lightning", "fire_start", "fire_out") and "cell" in ev:
+                cell = int(ev["cell"])
+                w = max(1, int(self.sim.cfg.width))
+                cx = int(ev.get("cx", cell % w))
+                cy = int(ev.get("cy", cell // w))
+                cell_edge = float(getattr(self.sim.eco, "cell_edge_m", 1000.0))
+                entry: dict[str, Any] = {
+                    "tick": ev_tick,
+                    "type": typ,
+                    "kind": typ,
+                    "cell": cell,
+                    "cx": cx,
+                    "cy": cy,
+                    "x_m": (cx + 0.5) * cell_edge,
+                    "z_m": (cy + 0.5) * cell_edge,
+                }
+                for k in ("cape_J_kg", "energy_J", "fuel_mol", "heat_J", "T_K"):
+                    if k in ev:
+                        entry[k] = float(ev[k])
+                self.chronicle.append(entry)
                 if len(self.chronicle) > 4096:
                     self.chronicle = self.chronicle[-4096:]
             if prev_pid is not None and isinstance(detail, dict):
@@ -1707,13 +1738,16 @@ class WorldSession:
     def _cell_temp_K(self, cx: int, cy: int) -> float:
         ix, iy, cell = self._validate_cell(cx, cy)
         base_T = 288.15
-        geo = self._geo_layer()
-        if geo is not None and "temperature_K" in geo.terrain:
-            base_T = float(geo.terrain["temperature_K"][iy, ix])
+        if getattr(self.sim, "climate_state", None) is not None:
+            base_T = float(self.sim.climate_state.T_air_K[cell])
         else:
-            cell_t = self.sim.cell_temperature(np.array([cell], dtype=np.int64))
-            if cell_t is not None and len(cell_t) > 0:
-                base_T = 288.15 * float(cell_t[0])
+            geo = self._geo_layer()
+            if geo is not None and "temperature_K" in geo.terrain:
+                base_T = float(geo.terrain["temperature_K"][iy, ix])
+            else:
+                cell_t = self.sim.cell_temperature(np.array([cell], dtype=np.int64))
+                if cell_t is not None and len(cell_t) > 0:
+                    base_T = 288.15 * float(cell_t[0])
         offset = float(self.cell_temp_offsets.get((ix, iy), 0.0))
         return float(max(1.0, base_T + offset))
 
@@ -2640,6 +2674,21 @@ class WorldSession:
             "events": [e for e in self.chronicle if int(e["tick"]) >= st],
         }
 
+    def climate_overlay(self) -> dict[str, Any]:
+        """Return per-cell climate overlay (precip, wind u/v, T_air_K, q_cloud, active fires)."""
+        st = getattr(self.sim, "climate_state", None)
+        if st is None:
+            return {
+                "schema": "thermobox.climate_overlay.v1",
+                "enabled": False,
+                "tick": int(self.sim.tick),
+            }
+        from . import climate
+        data = climate.climate_overlay(st, st.planet)
+        data["schema"] = "thermobox.climate_overlay.v1"
+        data["enabled"] = True
+        return data
+
     def mechanisms_patch(self, x0_m: float, z0_m: float, size_m: float) -> dict[str, Any]:
         """Generate deterministic producer & mineral mechanism records for world square [x0_m, x0_m+size_m] x [z0_m, z0_m+size_m]."""
         s = self.sim
@@ -2789,6 +2838,8 @@ class WorldSession:
             return {"ok": True, "data": self.agents_all()}
         if cmd == "events_since":
             return {"ok": True, "data": self.events_since(int(req.get("tick", 0)))}
+        if cmd == "climate_overlay":
+            return {"ok": True, "data": self.climate_overlay()}
         if cmd == "mechanisms_patch":
             return {
                 "ok": True,

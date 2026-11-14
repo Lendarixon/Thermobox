@@ -489,6 +489,9 @@ class Sim:
             self._init_body()
         if getattr(cfg, "blocks", False):
             self._init_blocks()
+        self.climate_state = None
+        if getattr(cfg, "climate", False):
+            self._init_climate()
         self._snapshot()
 
     # ---------------- primitive-block action programs (cfg.blocks) ----------------
@@ -835,6 +838,8 @@ class Sim:
         for (_, c), q in self.eco.overflow.items():
             total += counts[c] * q
         total += self.a['body'].sum(axis=0)[:self.cfg.n_elements]
+        if getattr(self, "climate_state", None) is not None:
+            total += self._climate_mass_and_elements()[1]
         return total
 
     def _body_boundary_step(self):
@@ -1286,6 +1291,8 @@ class Sim:
             total += float(self.a['body'].sum(axis=0)[:self.cfg.n_elements] @ self.chem.elem_mass)
         for layer in getattr(self, "layers", []):
             total += float(layer.mass_total())
+        if getattr(self, "climate_state", None) is not None:
+            total += self._climate_mass_and_elements()[0]
         return total
 
     def _pool_layer(self):
@@ -2383,11 +2390,189 @@ class Sim:
     def cell_temperature(self, cells):
         """float array of temperatures for given cell indices, or None if no layer models it."""
         cells_arr = np.atleast_1d(np.asarray(cells, dtype=np.int64))
+        if getattr(self, "climate_state", None) is not None:
+            return np.asarray(self.climate_state.T_air_K[cells_arr] / 288.15, dtype=np.float32)
         for layer in getattr(self, "layers", []):
             t = layer.cell_temperature(cells_arr)
             if t is not None:
                 return np.asarray(t, dtype=np.float32)
         return None
+
+    def _climate_mass_and_elements(self):
+        """Return (mass, elem_counts) of the atmospheric gas column in parcel units."""
+        st = getattr(self, "climate_state", None)
+        n_e = int(self.cfg.n_elements)
+        if st is None:
+            return 0.0, np.zeros(n_e, dtype=np.float64)
+        pm = float(getattr(self.eco, "parcel_moles", 0.0) or 0.0)
+        if pm <= 0.0:
+            if getattr(self.eco, "physical_units", False):
+                from .world_geo import parcel_moles
+                pm = float(parcel_moles())
+            else:
+                pm = 1.0
+        syms = getattr(self.chem, "element_symbols", None)
+        elem_mass = np.asarray(self.chem.elem_mass, dtype=np.float64)
+        species_sums = st.gas_mol.sum(axis=0, dtype=np.float64) / pm
+        elems = np.zeros(n_e, dtype=np.float64)
+        mass = 0.0
+        from .world_geo import _parse_formula
+        for k, name in enumerate(st.species):
+            q = float(species_sums[k])
+            if q == 0.0:
+                continue
+            counts = _parse_formula(name)
+            if syms and counts and all(s in syms for s in counts):
+                vec = np.zeros(n_e, dtype=np.float64)
+                for s, cnt in counts.items():
+                    vec[syms.index(s)] += float(cnt)
+                elems += q * vec
+                mass += q * float(vec @ elem_mass)
+            else:
+                mm_kg = float(getattr(st, "molar_mass", {}).get(name, 0.0289647))
+                mass += q * (mm_kg * 1000.0)
+        return float(mass), elems
+
+    def _init_climate(self):
+        """Initialise ClimateState from the world's planet and register its mass/elements."""
+        if getattr(self, "climate_state", None) is not None:
+            return
+        from . import climate
+        geo = next(
+            (l for l in getattr(self, "layers", ()) if hasattr(l, "terrain") and hasattr(l, "planet")),
+            None,
+        )
+        planet = getattr(geo, "planet", None) if geo is not None else None
+        terrain = getattr(geo, "terrain", None) if geo is not None else None
+        water = terrain.get("water") if isinstance(terrain, dict) else None
+        if planet is None:
+            from .terrain import generate_planet, planet_for
+            t = generate_planet(self.cfg.width, self.cfg.height, self.cfg.n_elements, rng=self.cfg.seed + 1000)
+            planet = planet_for(
+                self.cfg.seed + 1000,
+                self.cfg.width,
+                self.cfg.height,
+                t["elevation"],
+                t["water"],
+                t["river"],
+                t["coast"],
+            )
+            if water is None:
+                water = t["water"]
+        cell_edge_m = float(getattr(self.eco, "cell_edge_m", 0.0) or 0.0) or None
+        self.climate_state = climate.from_planet(
+            planet,
+            width=self.cfg.width,
+            height=self.cfg.height,
+            cell_edge_m=cell_edge_m,
+            water=water,
+            seed=int(self.cfg.seed),
+        )
+        gas_mass, gas_elems = self._climate_mass_and_elements()
+        self._mass_initial = float(getattr(self, "_mass_initial", 0.0)) + gas_mass
+        if hasattr(self, "_body_initial_elements"):
+            self._body_initial_elements = self._body_initial_elements + gas_elems
+
+    def _step_climate(self):
+        """Advance climate one tick after ecology, sync T_air_K, and emit events."""
+        st = getattr(self, "climate_state", None)
+        if st is None:
+            return
+        from . import climate, planet_gen
+        geo = next(
+            (l for l in getattr(self, "layers", ()) if hasattr(l, "terrain") and hasattr(l, "planet")),
+            None,
+        )
+        terrain = getattr(geo, "terrain", None) if geo is not None else None
+        insol_factor = terrain["insol"].ravel() if (isinstance(terrain, dict) and "insol" in terrain) else None
+
+        fuel_cid = int(self.food_cid)
+        slot = None
+        for idx_s, c_val in enumerate(getattr(self.eco, "bio_cids", ())):
+            if int(c_val) == fuel_cid:
+                slot = idx_s
+                break
+        pm = float(getattr(self.eco, "parcel_moles", 0.0) or 0.0)
+        if pm <= 0.0:
+            if getattr(self.eco, "physical_units", False):
+                from .world_geo import parcel_moles
+                pm = float(parcel_moles())
+            else:
+                pm = 1.0
+        fuel_mol = self.eco.bio[:, slot].astype(np.float64) * pm if slot is not None else None
+
+        prev_burning = getattr(st, "_burning_prev", np.zeros(st.n_cells, dtype=np.float64)) > 0.0
+        tpd = max(1, int(getattr(self.cfg, "ticks_per_day", 24)))
+        dt_s = 86400.0 / float(tpd) if tpd != 24 else None
+        cell_edge_m = float(getattr(self.eco, "cell_edge_m", 0.0) or 0.0) or None
+
+        climate_events = climate.step_climate(
+            st,
+            None,
+            self.chem,
+            st.planet,
+            self.tick,
+            dt_s=dt_s,
+            cell_edge_m=cell_edge_m,
+            seed=int(self.cfg.seed),
+            fuel_mol=fuel_mol,
+            fuel_cid=fuel_cid if slot is not None else None,
+            ox_name="O2",
+            insol_factor=insol_factor,
+            events=[],
+        )
+
+        if slot is not None and np.any(st.fire > 0.0):
+            burn_parcels = st.fire / pm
+            self.eco.bio[:, slot] = np.maximum(
+                self.eco.bio[:, slot] - burn_parcels.astype(self.eco.bio.dtype), 0.0
+            )
+
+        h, w = int(self.cfg.height), int(self.cfg.width)
+        if isinstance(terrain, dict) and "temperature_K" in terrain:
+            terrain["temperature_K"][:] = st.T_air_K.reshape(h, w).astype(terrain["temperature_K"].dtype)
+        if getattr(self.eco, "producer_mode", False):
+            self.eco._producer_T = np.ascontiguousarray(
+                np.maximum(st.T_air_K / planet_gen.T_REF_K, 1e-6), dtype=np.float64
+            )
+
+        for ev in climate_events:
+            typ = ev.get("type")
+            cell = int(ev.get("cell", -1))
+            if cell < 0:
+                continue
+            cx, cy = cell % w, cell // w
+            if typ == "lightning":
+                self.events.append({
+                    "tick": int(self.tick),
+                    "type": "lightning",
+                    "cell": cell,
+                    "cx": cx,
+                    "cy": cy,
+                    "cape_J_kg": float(ev.get("cape_J_kg", 0.0)),
+                    "energy_J": float(ev.get("energy_J", 0.0)),
+                })
+            elif typ == "fire" and not bool(prev_burning[cell]):
+                self.events.append({
+                    "tick": int(self.tick),
+                    "type": "fire_start",
+                    "cell": cell,
+                    "cx": cx,
+                    "cy": cy,
+                    "fuel_mol": float(ev.get("fuel_mol", 0.0)),
+                    "heat_J": float(ev.get("heat_J", 0.0)),
+                    "T_K": float(ev.get("T_K", 0.0)),
+                })
+            elif typ == "extinguish":
+                self.events.append({
+                    "tick": int(self.tick),
+                    "type": "fire_out",
+                    "cell": cell,
+                    "cx": cx,
+                    "cy": cy,
+                })
+        if len(self.events) > 5000:
+            del self.events[:len(self.events) - 5000]
 
     def _knowledge(self, idx, occupants):
         a = self.a
@@ -2891,6 +3076,8 @@ class Sim:
             self.eco.step(self.tick)
             self.energy_heat += self.eco.n_cells * self.eco.sunlight - (
                 self._chemical_energy_local_ecology() - chemical_before)
+        if getattr(self, "climate_state", None) is not None:
+            self._step_climate()
         for cid in np.unique(self.eco.waste_cid):
             if cid >= self.cfg.n_elements:
                 self._note(int(cid))

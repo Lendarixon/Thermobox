@@ -66,6 +66,7 @@ class WorldConfig:
     soil: bool = False
     planet: bool = False
     tribes: bool = False
+    climate: bool = False            # climate.ClimateState: atmospheric gas columns, wind, water cycle, lightning, fire
     chem_barrier: str = "legacy"    # "legacy" formula or "bonds" (transition-state barrier, docs/KINETICS_DESIGN.md)
     chem_canonical: str = "legacy"  # "legacy" or "fast" (thermobox/canon_fast.py)
     chem_elements: str = "random"   # "random" (default) or "real" (thermobox/data/real_elements.json)
@@ -87,12 +88,15 @@ class WorldConfig:
             state.pop('thermodynamics', None)
         if not state.get('established_population', False):
             state.pop('established_population', None)
+        if not state.get('climate', False):
+            state.pop('climate', None)
         return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
         for name, default in (('blocks', False), ('body_model', 'off'),
-                              ('thermodynamics', 'legacy'), ('established_population', False)):
+                              ('thermodynamics', 'legacy'), ('established_population', False),
+                              ('climate', False)):
             if name not in self.__dict__:
                 setattr(self, name, default)
 
