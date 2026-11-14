@@ -2361,7 +2361,7 @@ class Sim:
         def work_for(genome, x, y, energy):
             if getattr(self.eco, 'physical_units', False):
                 for layer in self.layers:
-                    if hasattr(layer, 'passable') and not bool(layer.passable(x, y)[0]):
+                    if hasattr(layer, 'passable') and not bool(np.asarray(layer.passable(x, y)).flat[0]):
                         # Previewed child locations must be habitable. An
                         # unaffordable finite quote refuses without committing
                         # inheritance/RNG or creating a child in deep water.

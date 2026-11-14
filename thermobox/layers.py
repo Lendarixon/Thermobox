@@ -30,8 +30,11 @@ class Layer:
 
     # --- world / movement -----------------------------------------
     def passable(self, x, y):
-        """bool array: may an agent stand at cell (x,y) (int arrays)? Default all True."""
-        return np.ones(len(x), dtype=bool)
+        """bool or bool array: may an agent stand at cell (x,y) (scalars or int arrays)? Default all True."""
+        xa = np.asarray(x)
+        if xa.ndim == 0:
+            return True
+        return np.ones(len(xa), dtype=bool)
 
     def move_cost_multiplier(self, idx, x0, y0, x1, y1, load):
         """float array >0: multiplier on the energy cost of moving idx from (x0,y0) to (x1,y1) carrying `load` mass."""
