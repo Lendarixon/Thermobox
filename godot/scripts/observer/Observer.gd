@@ -561,6 +561,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					_agents.set_selected_agent(-1)
 				else:
 					_open_pause()
+			elif ke.keycode == KEY_H:
+				_hud.toggle_legend()
+			elif ke.keycode == KEY_L:
+				_hud.toggle_chronicle()
+			elif ke.keycode == KEY_M:
+				_hud.toggle_map()
 			elif ke.keycode == KEY_F:
 				var target_id: int = _selected_agent_id if _selected_agent_id >= 0 else _agents.get_first_agent_id()
 				if target_id >= 0:
