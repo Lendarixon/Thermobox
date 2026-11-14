@@ -1,0 +1,91 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://scripts/observer/Observer.gd" id="1_obs"]
+[ext_resource type="Script" path="res://scripts/observer/PlanetQuadtreeTerrain.gd" id="2_terrain"]
+[ext_resource type="Script" path="res://scripts/observer/ObserverAgents.gd" id="3_agents"]
+[ext_resource type="Script" path="res://scripts/observer/ObserverMechanisms.gd" id="4_mechs"]
+[ext_resource type="Script" path="res://scripts/observer/ObserverCamera.gd" id="5_cam"]
+[ext_resource type="Script" path="res://scripts/observer/ObserverHUD.gd" id="6_hud"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_obs"]
+sky_top_color = Color(0.06, 0.14, 0.3, 1)
+sky_horizon_color = Color(0.46, 0.68, 0.86, 1)
+ground_bottom_color = Color(0.03, 0.08, 0.16, 1)
+ground_horizon_color = Color(0.36, 0.56, 0.74, 1)
+
+[sub_resource type="Sky" id="Sky_obs"]
+sky_material = SubResource("ProceduralSkyMaterial_obs")
+
+[sub_resource type="Environment" id="Environment_obs"]
+background_mode = 2
+sky = SubResource("Sky_obs")
+ambient_light_source = 3
+ambient_light_energy = 0.28
+tonemap_mode = 3
+tonemap_exposure = 1.05
+fog_enabled = true
+fog_light_color = Color(0.58, 0.74, 0.88, 1)
+fog_density = 0.000003
+fog_sky_affect = 0.0
+
+[node name="Observer" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_obs")
+
+[node name="ViewportContainer" type="SubViewportContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+stretch = true
+
+[node name="SubViewport" type="SubViewport" parent="ViewportContainer"]
+own_world_3d = true
+handle_input_locally = false
+msaa_3d = 1
+size = Vector2i(1360, 800)
+render_target_update_mode = 4
+
+[node name="World3D" type="Node3D" parent="ViewportContainer/SubViewport"]
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="ViewportContainer/SubViewport/World3D"]
+transform = Transform3D(0.766044, -0.321394, 0.55667, 0, 0.866025, 0.5, -0.642788, -0.383022, 0.663414, 0, 1500, 0)
+light_color = Color(1, 0.96, 0.88, 1)
+light_energy = 1.9
+shadow_enabled = true
+directional_shadow_max_distance = 24000.0
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="ViewportContainer/SubViewport/World3D"]
+environment = SubResource("Environment_obs")
+
+[node name="PlanetTerrain" type="Node3D" parent="ViewportContainer/SubViewport/World3D"]
+script = ExtResource("2_terrain")
+
+[node name="ObserverAgents" type="Node3D" parent="ViewportContainer/SubViewport/World3D"]
+script = ExtResource("3_agents")
+
+[node name="ObserverMechanisms" type="Node3D" parent="ViewportContainer/SubViewport/World3D"]
+script = ExtResource("4_mechs")
+
+[node name="ObserverCamera" type="Camera3D" parent="ViewportContainer/SubViewport/World3D"]
+current = true
+near = 1.0
+far = 95000.0
+script = ExtResource("5_cam")
+
+[node name="ObserverHUD" type="Control" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("6_hud")

@@ -93,6 +93,9 @@ def main() -> int:
     rows.append(measure("step 1", lambda: rpc("step", ticks=1), args.reps))
     rows.append(measure("step 10", lambda: rpc("step", ticks=10), args.reps))
     rows.append(measure("overworld", lambda: rpc("overworld"), args.reps))
+    rows.append(measure("agents_all", lambda: rpc("agents_all"), args.reps))
+    rows.append(measure("events_since(0)", lambda: rpc("events_since", tick=0), args.reps))
+    rows.append(measure("mechanisms_patch(250m)", lambda: rpc("mechanisms_patch", x0_m=px * 1000.0, z0_m=py * 1000.0, size_m=250.0), args.reps))
     rows.append(measure("chunk grid16 @player", lambda: rpc("chunk", cx=px, cy=py, grid_size=16), args.reps))
     rows.append(measure("player", lambda: rpc("player"), args.reps))
     idx = int(sim.player) if sim.player is not None else 0
@@ -109,6 +112,9 @@ def main() -> int:
         ("ping", lambda: rpc("ping")),
         ("status", lambda: rpc("status")),
         ("overworld", lambda: rpc("overworld")),
+        ("agents_all", lambda: rpc("agents_all")),
+        ("events_since", lambda: rpc("events_since", tick=0)),
+        ("mechanisms_patch", lambda: rpc("mechanisms_patch", x0_m=px * 1000.0, z0_m=py * 1000.0, size_m=250.0)),
         ("chunk grid16", lambda: rpc("chunk", cx=px, cy=py, grid_size=16)),
         ("player", lambda: rpc("player")),
         ("agent", lambda: rpc("agent", agent_idx=idx)),
