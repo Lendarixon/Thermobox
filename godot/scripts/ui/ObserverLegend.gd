@@ -27,6 +27,7 @@ var _rows_box: VBoxContainer = VBoxContainer.new()
 var _lbl_title: Label = Label.new()
 var _btn_close: Button = Button.new()
 var _rows: Array[Dictionary] = []
+var _swatches: Dictionary = {}
 
 
 func _init() -> void:
@@ -80,14 +81,16 @@ func _build_rows() -> void:
 	_row("legend_agent_ring", Color(0.25, 0.92, 1.0))
 
 	_section("legend_sec_terrain")
-	_row("legend_terrain_dry", Color(0.66, 0.50, 0.32))
-	_row("legend_terrain_loam", Color(0.32, 0.28, 0.20))
-	_row("legend_terrain_bio", Color(0.17, 0.46, 0.21))
-	_row("legend_terrain_lush", Color(0.12, 0.38, 0.16))
-	_row("legend_terrain_rock", Color(0.38, 0.37, 0.39))
-	_row("legend_terrain_sand", Color(0.76, 0.69, 0.50))
-	_row("legend_terrain_frost", Color(0.90, 0.94, 0.98))
-	_row("legend_terrain_hot", Color(0.54, 0.24, 0.15))
+	# Neutral defaults before world data arrives; updated by set_world_colors(ov).
+	var neutral_col := Color(0.5, 0.5, 0.5)
+	_row("legend_terrain_dry", neutral_col)
+	_row("legend_terrain_loam", neutral_col * 0.62)
+	_row("legend_terrain_bio", neutral_col)
+	_row("legend_terrain_lush", neutral_col)
+	_row("legend_terrain_rock", neutral_col)
+	_row("legend_terrain_sand", neutral_col)
+	_row("legend_terrain_frost", neutral_col)
+	_row("legend_terrain_hot", neutral_col)
 
 	_section("legend_sec_water")
 	_row("legend_water_shallow", Color(0.08, 0.40, 0.52))
@@ -133,6 +136,62 @@ func _row(key: String, col: Color) -> void:
 	h.add_child(lbl)
 	_rows_box.add_child(h)
 	_rows.append({"key": key, "label": lbl})
+	_swatches[key] = sw
+
+
+## Update terrain legend swatches from the actual planet's overworld data
+## (mineral_rgb, producer_rgb, solvent ice_rgb) so the legend matches TerrainField.
+func set_world_colors(ov: Dictionary) -> void:
+	if ov.is_empty():
+		return
+	var mineral_col := Color(0.5, 0.5, 0.5)
+	var terrain: Dictionary = ov.get("terrain", {}) as Dictionary
+	var mgrid: Variant = terrain.get("mineral_rgb", null)
+	if mgrid is Array:
+		var sum_c := Color(0.0, 0.0, 0.0, 0.0)
+		var cnt: int = 0
+		for row_v: Variant in (mgrid as Array):
+			if row_v is Array:
+				for cell_v: Variant in (row_v as Array):
+					if cell_v is Array and (cell_v as Array).size() >= 3:
+						var ca: Array = cell_v as Array
+						sum_c += Color(float(ca[0]), float(ca[1]), float(ca[2]), 1.0)
+						cnt += 1
+		if cnt > 0:
+			mineral_col = Color(sum_c.r / float(cnt), sum_c.g / float(cnt), sum_c.b / float(cnt), 1.0)
+
+	var prod_col: Color = mineral_col
+	var prod_v: Variant = ov.get("producer_rgb", null)
+	if prod_v is Array and (prod_v as Array).size() >= 3:
+		var pa: Array = prod_v as Array
+		prod_col = Color(clampf(float(pa[0]), 0.0, 1.0), clampf(float(pa[1]), 0.0, 1.0), clampf(float(pa[2]), 0.0, 1.0), 1.0)
+
+	var ice_col: Color = mineral_col
+	var planet: Dictionary = ov.get("planet", {}) as Dictionary
+	var solv_wrap: Dictionary = planet.get("solvent", {}) as Dictionary
+	var solv: Dictionary = solv_wrap.get("solvent", solv_wrap) as Dictionary
+	for k: String in ["ice_rgb", "solid_rgb", "color_rgb"]:
+		var cv: Variant = solv.get(k, null)
+		if cv is Array and (cv as Array).size() >= 3:
+			var ia: Array = cv as Array
+			ice_col = Color(clampf(float(ia[0]), 0.0, 1.0), clampf(float(ia[1]), 0.0, 1.0), clampf(float(ia[2]), 0.0, 1.0), 1.0)
+			break
+
+	var updates: Dictionary = {
+		"legend_terrain_dry": mineral_col,
+		"legend_terrain_loam": mineral_col * 0.62,
+		"legend_terrain_bio": mineral_col.lerp(prod_col, 0.5),
+		"legend_terrain_lush": prod_col,
+		"legend_terrain_rock": mineral_col,
+		"legend_terrain_sand": mineral_col,
+		"legend_terrain_frost": ice_col,
+		"legend_terrain_hot": mineral_col,
+	}
+	for key: Variant in updates.keys():
+		if _swatches.has(key):
+			var sw: ColorRect = _swatches[key] as ColorRect
+			if sw != null and is_instance_valid(sw):
+				sw.color = updates[key] as Color
 
 
 func refresh_labels() -> void:

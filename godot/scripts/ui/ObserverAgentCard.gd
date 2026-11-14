@@ -35,6 +35,7 @@ var _summary: Dictionary = {}
 var _details: Dictionary = {}
 var _children: Array[int] = []
 var _following: bool = false
+var _ticks_per_day: int = 0
 
 
 func _init() -> void:
@@ -141,6 +142,10 @@ func set_following(agent_id: int) -> void:
 	refresh_labels()
 
 
+func set_ticks_per_day(tpd: int) -> void:
+	_ticks_per_day = maxi(0, tpd)
+
+
 func agent_id() -> int:
 	return _agent_id
 
@@ -182,8 +187,11 @@ func _rebuild() -> void:
 
 	# --- identity -----------------------------------------------------------
 	var age_ticks: int = int(si.get("age_ticks", 0))
-	var tpd: int = maxi(1, int(si.get("ticks_per_day", 24)))
-	lines.append("[color=#e2e8f0]%s[/color]" % Loc.t("obs_agent_age", [age_ticks, float(age_ticks) / float(tpd)]))
+	var tpd: int = int(si.get("ticks_per_day", _ticks_per_day))
+	if tpd > 0:
+		lines.append("[color=#e2e8f0]%s[/color]" % Loc.t("obs_agent_age", [age_ticks, float(age_ticks) / float(tpd)]))
+	else:
+		lines.append("[color=#e2e8f0]%d t[/color]" % age_ticks)
 	lines.append("[color=#e2e8f0]%s[/color]" % Loc.t("obs_agent_gen", [int(_details.get("generation", 0))]))
 
 	var parents: Array = _summary.get("parents", []) as Array
@@ -219,7 +227,7 @@ func _rebuild() -> void:
 		]))
 	else:
 		bot.append("[color=#86efac]%s[/color]" % Loc.t("obs_agent_homeostasis", [phi]))
-	var hrs: Variant = ObserverFormat.reserve_hours(si)
+	var hrs: Variant = ObserverFormat.reserve_hours(si, _ticks_per_day)
 	if hrs != null:
 		bot.append("[color=#86efac]%s[/color]" % Loc.t("obs_agent_reserve", [float(hrs)]))
 
@@ -258,7 +266,7 @@ func _rebuild() -> void:
 	var trpg: Dictionary = _details.get("trpg", {}) as Dictionary
 	var tips: Dictionary = ObserverFormat.trpg_tooltips(_details)
 	var row: Array[String] = []
-	for abbr: String in ObserverFormat.TRPG_ORDER:
+	for abbr: String in ObserverFormat.trpg_order(_details):
 		if not trpg.has(abbr):
 			continue
 		var entry: Dictionary = trpg[abbr] as Dictionary
@@ -340,7 +348,7 @@ func _on_meta_clicked(meta: Variant) -> void:
 	var s: String = String(meta)
 	if s.begins_with("agent:"):
 		focus_agent_requested.emit(int(s.substr(6)))
-	elif s in ObserverFormat.TRPG_ORDER:
+	elif s in ObserverFormat.trpg_order(_details):
 		# Tooltip text is already on the stat; clicking re-opens it as a hint
 		# line is not needed — keep the click inert for stats.
 		pass

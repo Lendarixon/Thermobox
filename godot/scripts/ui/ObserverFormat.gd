@@ -64,14 +64,17 @@ static func world_hour_angle_deg(hour: int, ticks_per_day: int) -> float:
 
 
 ## Energy reserve in hours: stored energy / basal rate. Exact division of two
-## bridge fields (`si.energy_kJ`, `si.bmr_kJ_per_day`); null when either is
-## absent (the bridge only fills them in SI mode).
-static func reserve_hours(si: Dictionary) -> Variant:
+## bridge fields (`si.energy_kJ`, `si.bmr_kJ_per_day`); `bmr_kJ_per_day` is scaled
+## by `ticks_per_day` on the bridge, so we divide by `ticks_per_day` (not 24).
+static func reserve_hours(si: Dictionary, ticks_per_day: int = 0) -> Variant:
 	var e: Variant = si.get("energy_kJ", null)
 	var bmr_day: Variant = si.get("bmr_kJ_per_day", null)
 	if e == null or bmr_day == null:
 		return null
-	var bmr_h: float = float(bmr_day) / 24.0
+	var tpd: int = int(si.get("ticks_per_day", ticks_per_day))
+	if tpd <= 0:
+		return null
+	var bmr_h: float = float(bmr_day) / float(tpd)
 	if bmr_h <= 0.0:
 		return null
 	return float(e) / bmr_h
@@ -95,10 +98,18 @@ static func body_rows(agent_data: Dictionary) -> Array[Dictionary]:
 	return rows
 
 
-## TRPG axes in the order the bridge emits them (`_TRPG_GENE_AXES` + VIT/STA).
-const TRPG_ORDER: Array[String] = [
-	"VIT", "STA", "STR", "END", "DEX", "MET", "INT", "PER", "TRU", "AGG", "FEC", "LON",
-]
+## TRPG axis order: use the bridge-provided `trpg_order`, or fall back to keys in `trpg`.
+static func trpg_order(agent_data: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var raw_order: Variant = agent_data.get("trpg_order", null)
+	if raw_order is Array and not (raw_order as Array).is_empty():
+		for item: Variant in (raw_order as Array):
+			out.append(String(item))
+		return out
+	var trpg: Dictionary = agent_data.get("trpg", {}) as Dictionary
+	for k: Variant in trpg.keys():
+		out.append(String(k))
+	return out
 
 
 ## Causal tooltip for one `x/128 # y` stat, built strictly from bridge fields.
@@ -153,7 +164,7 @@ static func trpg_tooltips(agent_data: Dictionary) -> Dictionary:
 	var si: Dictionary = agent_data.get("si", {}) as Dictionary
 	var trpg: Dictionary = agent_data.get("trpg", {}) as Dictionary
 	var out: Dictionary = {}
-	for abbr: String in TRPG_ORDER:
+	for abbr: String in trpg_order(agent_data):
 		if trpg.has(abbr):
 			out[abbr] = trpg_tooltip(abbr, trpg[abbr] as Dictionary, si)
 	return out
@@ -224,4 +235,10 @@ static func format_event(ev: Dictionary) -> String:
 			return Loc.t("obs_feed_trade", [partners, body])
 		"gen_record":
 			return Loc.t("obs_feed_gen_record", [int(ev.get("gen", 0)), who_ref])
-	return ""
+		_:
+			if typ.is_empty():
+				return ""
+			var msg: String = String(ev.get("text", ev.get("message", ""))).strip_edges()
+			if not msg.is_empty():
+				return "%s: %s" % [typ, msg]
+			return "%s %s" % [typ, who_ref] if agent >= 0 else typ

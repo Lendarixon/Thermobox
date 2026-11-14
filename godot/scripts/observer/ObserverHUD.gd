@@ -351,6 +351,7 @@ func update_status(st: Dictionary) -> void:
 	var first_status: bool = _last_status.is_empty()
 	_last_status = st
 	_ticks_per_day = maxi(1, int(st.get("ticks_per_day", _ticks_per_day)))
+	_card.set_ticks_per_day(_ticks_per_day)
 	var tick: int = int(st.get("tick", 0))
 	if st.has("day") and st.has("hour"):
 		_lbl_time.text = "%s • %02d:00  (t=%d)" % [Loc.t("obs_top_day", [int(st["day"])]), int(st["hour"]), tick]
@@ -379,6 +380,7 @@ func update_status(st: Dictionary) -> void:
 func set_overworld(ov: Dictionary) -> void:
 	_last_ov = ov
 	_map.set_overworld(ov)
+	_legend.set_world_colors(ov)
 	if _season_ring != null:
 		_season_ring.queue_redraw()
 

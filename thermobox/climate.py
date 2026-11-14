@@ -677,6 +677,42 @@ def relative_humidity(state, gravity_m_s2, area_m2):
     return e / np.maximum(es, 1e-9)
 
 
+def _cape_J_kg_vec(T_surf_K, T_dew_K, lapse_env_K_per_m, gravity_m_s2, p_surf_Pa,
+                   depth_scale_m):
+    """Vectorized CAPE over all cells, matching scalar cape_J_kg bit-for-bit."""
+    g = float(gravity_m_s2)
+    p0 = np.asarray(p_surf_Pa, dtype=np.float64)
+    depth = np.maximum(np.asarray(depth_scale_m, dtype=np.float64), 1.0)
+    n = 24
+    dz = depth / n
+    gamma_d = dry_lapse_K_per_m(g)
+    gamma_env = float(lapse_env_K_per_m)
+    t_par = np.asarray(T_surf_K, dtype=np.float64).copy()
+    t_env = t_par.copy()
+    gamma_dew = 1.7e-3
+    z_lcl = np.maximum(0.0, (t_par - np.asarray(T_dew_K, dtype=np.float64)) / max(gamma_d - gamma_dew, 1e-6))
+    acc = np.zeros_like(t_par)
+    z = np.zeros_like(t_par)
+    for _ in range(n):
+        z += dz
+        t_env -= gamma_env * dz
+        dry = z < z_lcl
+        if dry.all():
+            t_par -= gamma_d * dz
+        elif not dry.any():
+            p = p0 * np.exp(-z / depth)
+            t_par -= moist_lapse_K_per_m(t_par, p) * dz
+        else:
+            moist = ~dry
+            t_par[dry] -= gamma_d * dz[dry]
+            p_m = p0[moist] * np.exp(-z[moist] / depth[moist])
+            t_par[moist] -= moist_lapse_K_per_m(t_par[moist], p_m) * dz[moist]
+        pos = t_par > t_env
+        if pos.any():
+            acc[pos] += (t_par[pos] - t_env[pos]) / t_env[pos] * dz[pos]
+    return np.maximum(0.0, g * acc)
+
+
 def cape_field(state, planet, area_m2):
     """CAPE per cell (J/kg) from the surface parcel and the planet's lapse rate."""
     params = planet["params"]
@@ -686,11 +722,8 @@ def cape_field(state, planet, area_m2):
     rh = relative_humidity(state, g, area_m2)
     td = dew_point_K(state.T_air_K, rh)
     depth = state.column_height_m(g)
-    out = np.zeros(state.n_cells, dtype=np.float64)
-    for i in range(state.n_cells):
-        out[i] = cape_J_kg(state.T_air_K[i], min(td[i], state.T_air_K[i]),
-                           lapse_env, g, p[i], depth[i])
-    return out
+    t_surf = np.asarray(state.T_air_K, dtype=np.float64)
+    return _cape_J_kg_vec(t_surf, np.minimum(td, t_surf), lapse_env, g, p, depth)
 
 
 def lightning(state, cape, precip_kg, dt_s, area_m2, seed, tick, events):
@@ -1081,8 +1114,11 @@ def step_climate(state, eco_view, chem, planet, tick, *, dt_s=None,
 
     Returns ``events``: a list of dicts (lightning, fire, extinction).
     """
-    from .world_geo import load_world_scale
-    scale = load_world_scale()
+    if cell_edge_m is None or dt_s is None:
+        from .world_geo import load_world_scale
+        scale = load_world_scale()
+    else:
+        scale = None
     edge = float(cell_edge_m if cell_edge_m is not None else scale["cell_edge_m"])
     area = edge * edge
     if dt_s is None:

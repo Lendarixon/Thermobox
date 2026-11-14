@@ -684,6 +684,7 @@ def derive_agent_stats(sim: Sim, agent_idx: int, generation: int = 0) -> dict[st
         "cargo_formulas": {str(int(c)): compound_formula(sim, int(c)) for c in cargo},
         "si": si,
         "trpg": trpg,
+        "trpg_order": ["VIT", "STA"] + [abbr for abbr, _, _ in _TRPG_GENE_AXES],
     }
 
 
@@ -723,7 +724,8 @@ def reconstruct_chunk(
     roughness = float(cell_snapshot.get("roughness", 0.1))
     raw_liquid = cell_snapshot.get("liquid")
     liquid = float(raw_liquid) if raw_liquid is not None else None
-    temp_k = float(cell_snapshot.get("temperature_K", 288.15))
+    raw_temp = cell_snapshot.get("temperature_K")
+    temp_k = float(raw_temp) if raw_temp is not None else None
     zone_id = int(cell_snapshot.get("zone_label", cell_snapshot.get("zone", 0)))
     zone_name = ZONE_NAMES[zone_id] if 0 <= zone_id < len(ZONE_NAMES) else "unknown"
 
@@ -1501,15 +1503,19 @@ class WorldSession:
                     terrain_payload[key] = np.asarray(t[key], dtype=np.int32).tolist()
             terrain_payload["mineral_rgb"] = self._cell_mineral_rgb_grid()
             pl = geo.planet
+            t_range = self._planet_T_range()
+            mean_t = pl.get("mean_T_K", t_range.get("T_mean_K") if isinstance(t_range, dict) else None)
+            min_t = pl.get("T_min_K", t_range.get("T_min_K") if isinstance(t_range, dict) else mean_t)
+            max_t = pl.get("T_max_K", t_range.get("T_max_K") if isinstance(t_range, dict) else mean_t)
             planet_payload = {
                 "solvent": _json_scalar(pl.get("solvent", {})),
                 "life": _json_scalar(pl.get("life", {})),
                 "star": _json_scalar(pl.get("star", {})),
                 "atmosphere": _json_scalar(pl.get("atmosphere", {})),
-                "mean_T_K": float(pl.get("mean_T_K", 288.15)),
-                "T_min_K": float(pl.get("T_min_K", pl.get("mean_T_K", 288.15))),
-                "T_max_K": float(pl.get("T_max_K", pl.get("mean_T_K", 288.15))),
-                "T_range": _json_scalar(pl.get("T_range", self._planet_T_range())),
+                "mean_T_K": float(mean_t) if mean_t is not None else None,
+                "T_min_K": float(min_t) if min_t is not None else None,
+                "T_max_K": float(max_t) if max_t is not None else None,
+                "T_range": _json_scalar(pl.get("T_range", t_range)),
                 "params": _json_scalar(pl.get("params", {})),
                 "summary": _json_scalar(pl.get("summary", {})),
             }

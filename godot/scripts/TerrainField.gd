@@ -9,7 +9,7 @@ const MAX_HEIGHT_M: float = 18.0
 var world_w: int = 16
 var world_h: int = 16
 var world_seed: int = 1
-var planet_mean_t_k: float = 288.15
+var planet_mean_t_k: float = NAN
 var solvent_melt_k: float = -1.0
 var solvent_boil_k: float = -1.0
 var planet_t_span_k: float = 0.0
@@ -38,7 +38,8 @@ func set_from_overworld(ov: Dictionary) -> void:
 	world_h = maxi(4, int(ov.get("height", 16)))
 	world_seed = int(ov.get("world_seed", 1))
 	var planet: Dictionary = ov.get("planet", {}) as Dictionary
-	planet_mean_t_k = float(planet.get("mean_T_K", 288.15))
+	var mean_t_v: Variant = planet.get("mean_T_K", null)
+	planet_mean_t_k = float(mean_t_v) if mean_t_v != null else NAN
 
 	solvent_melt_k = -1.0
 	solvent_boil_k = -1.0
@@ -504,7 +505,7 @@ func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 	if h_m >= WATER_SURFACE_M and _has_producer_col and f_cover > 0.0:
 		col = col.lerp(_producer_col, f_cover * cliff_mask)
 
-	if solvent_melt_k > 0.0 and temp_k < solvent_melt_k and h_m >= WATER_SURFACE_M:
+	if solvent_melt_k > 0.0 and is_finite(temp_k) and temp_k < solvent_melt_k and h_m >= WATER_SURFACE_M:
 		var frost_col: Color = _solvent_ice_col if _has_solvent_ice_col else mineral_col
 		var cold_t: float = clampf((solvent_melt_k - temp_k) / frost_scale_k(), 0.0, 0.92)
 		cold_t *= clampf(1.0 - slope * 1.5, 0.25, 1.0)

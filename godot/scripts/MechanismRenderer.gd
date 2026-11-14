@@ -325,11 +325,29 @@ func build_body_node(rec: Dictionary) -> Node3D:
 	eye_mat.albedo_color = Color(0.08, 0.08, 0.08, 1.0)
 	eye_mat.roughness = 0.3
 
-	var torso_r: float = maxf(0.04, float(rec["torso_radius_m"])) if rec.has("torso_radius_m") else 0.18 # нет данных
-	var torso_h: float = maxf(0.10, float(rec["torso_height_m"])) if rec.has("torso_height_m") else 0.65 # нет данных
-	var limb_r: float = maxf(0.02, float(rec["limb_radius_m"])) if rec.has("limb_radius_m") else 0.06 # нет данных
-	var limb_l: float = maxf(0.08, float(rec["limb_length_m"])) if rec.has("limb_length_m") else 0.65 # нет данных
-	var n_sup: int = clampi(int(rec["n_supports"]), 2, 6) if rec.has("n_supports") else 2 # нет данных
+	if not (rec.has("torso_radius_m") and rec.has("torso_height_m") and rec.has("limb_radius_m") and rec.has("limb_length_m") and rec.has("n_supports")):
+		# нет данных о морфологии: нейтральная сфера вместо выдуманного гуманоида
+		var fallback_mesh := SphereMesh.new()
+		fallback_mesh.radius = 0.35
+		fallback_mesh.height = 0.70
+		fallback_mesh.radial_segments = 10
+		fallback_mesh.rings = 5
+		var fallback_inst := MeshInstance3D.new()
+		fallback_inst.mesh = fallback_mesh
+		fallback_inst.material_override = torso_mat
+		fallback_inst.position = Vector3(0.0, 0.35, 0.0)
+		root.add_child(fallback_inst)
+		root.set_meta("limb_pivots", [] as Array[Node3D])
+		root.set_meta("n_supports", 0)
+		root.set_meta("limb_length_m", 0.0)
+		root.set_meta("head_top_y", 0.70)
+		return root
+
+	var torso_r: float = maxf(0.04, float(rec["torso_radius_m"]))
+	var torso_h: float = maxf(0.10, float(rec["torso_height_m"]))
+	var limb_r: float = maxf(0.02, float(rec["limb_radius_m"]))
+	var limb_l: float = maxf(0.08, float(rec["limb_length_m"]))
+	var n_sup: int = clampi(int(rec["n_supports"]), 2, 6)
 
 	var limb_pivots: Array[Node3D] = []
 	var head_r: float = maxf(0.05, torso_r * 0.66)

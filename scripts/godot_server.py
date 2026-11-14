@@ -114,6 +114,10 @@ def main(argv: list[str] | None = None) -> int:
         tokens = [t.strip() for t in str(flags).split(",") if t.strip()]
         if "diurnal" not in tokens and "no_diurnal" not in tokens:
             tokens.append("diurnal")
+        if "climate" not in tokens and "no_climate" not in tokens:
+            tokens.append("climate")
+        # "no_<flag>" only suppresses a default above; it is not a sim flag.
+        tokens = [t for t in tokens if not t.startswith("no_")]
         session = WorldSession.create(
             seed=args.seed,
             size=args.size,

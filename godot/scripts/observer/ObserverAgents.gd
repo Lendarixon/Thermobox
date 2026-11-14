@@ -9,11 +9,12 @@ const BODY_LOD_DIST_M: float = 220.0
 const BADGE_MIN_DIST_M: float = 12.0
 const MAX_3D_BODIES: int = 64
 const NEUTRAL_BODY_COLOR := Color(0.5, 0.5, 0.5, 1.0) # нет данных (нейтральный серый)
-const REF_MASS_KG: float = 60.0
 const MASS_SCALE_MIN: float = 0.72
 const MASS_SCALE_MAX: float = 1.38
 const MARKER_SCREEN_FRAC: float = 0.020
 const BEACON_HEIGHT_UNITS: float = 1.8
+
+var _ref_mass_kg: float = 1.0
 
 var _field: TerrainField = null
 var _relief: ObserverRelief = null
@@ -158,9 +159,9 @@ func _marker_color_from_data(ad: Dictionary, base_col: Color) -> Color:
 ## readable range [MASS_SCALE_MIN, MASS_SCALE_MAX].
 func _marker_mass_scale(ad: Dictionary) -> float:
 	var m_kg: float = float(ad.get("mass_kg", 0.0))
-	if m_kg <= 0.0:
+	if m_kg <= 0.0 or _ref_mass_kg <= 0.0:
 		return 1.0
-	return clampf(pow(m_kg / REF_MASS_KG, 1.0 / 3.0), MASS_SCALE_MIN, MASS_SCALE_MAX)
+	return clampf(pow(m_kg / _ref_mass_kg, 1.0 / 3.0), MASS_SCALE_MIN, MASS_SCALE_MAX)
 
 
 func _agent_target_xz(ad: Dictionary) -> Vector2:
@@ -192,6 +193,16 @@ func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false)
 	_ensure_initialized()
 	_interp_duration = clampf(tick_duration_s, 0.08, 3.0)
 	_interp_t = 1.0 if snap else 0.0
+
+	var masses: Array[float] = []
+	for item_m: Variant in agents_list:
+		if item_m is Dictionary:
+			var mk: float = float((item_m as Dictionary).get("mass_kg", 0.0))
+			if mk > 0.0:
+				masses.append(mk)
+	if not masses.is_empty():
+		masses.sort()
+		_ref_mass_kg = masses[masses.size() / 2]
 
 	var seen: Dictionary = {}
 	for item: Variant in agents_list:
@@ -342,15 +353,10 @@ func _create_agent_body_node(rec: Dictionary) -> Node3D:
 	elif ad.has("body_shape") and ad["body_shape"] is Dictionary:
 		shape = (ad["body_shape"] as Dictionary).duplicate()
 	else:
-		# нет данных (`agents_all` / `body_shape` не переданы мостом) — нейтральный серый и базовая капсула
+		# нет данных (`agents_all` / `body_shape` не переданы мостом) — нейтральный маркер без выдуманной анатомии
 		var col: Color = rec["color"] as Color
 		shape = {
 			"kind": "body",
-			"torso_radius_m": 0.24, # нет данных
-			"torso_height_m": 0.72, # нет данных
-			"limb_radius_m": 0.08, # нет данных
-			"limb_length_m": 0.65, # нет данных
-			"n_supports": 2, # нет данных
 			"color_rgb": [col.r, col.g, col.b],
 		}
 	if not shape.has("color_rgb"):
