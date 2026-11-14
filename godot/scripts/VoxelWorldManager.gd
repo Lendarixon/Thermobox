@@ -4,44 +4,74 @@ extends Node3D
 signal voxel_harvested(cid: int, wpos: Vector3i, moles: float)
 signal chemistry_event(message: String, exothermic: bool)
 
-const STREAM_RADIUS: int = 1 # 3x3 active voxel chunks (48m x 48m continuous 3D world)
-const THERMAL_TICK_SEC: float = 0.25
+const STREAM_RADIUS: int = 2 # 5x5 active voxel chunks (80m x 80m near-field around player)
+const MAX_MESH_UPLOADS_PER_FRAME: int = 2
 
 var player: PlayerBody3D = PlayerBody3D.new()
 var overworld_data: Dictionary = {}
-var chunk_nodes: Dictionary = {} # Vector2i -> VoxelChunk
+var chunk_nodes: Dictionary = {} # Vector2i (16m voxel chunk) -> VoxelChunk
 
 var world_w: int = 16
 var world_h: int = 16
+var last_mesh_build_ms: float = 0.0
 
 var _chunks_root := Node3D.new()
 var _debris_root := Node3D.new()
 var _world_env := WorldEnvironment.new()
 var _sky_mat := ProceduralSkyMaterial.new()
 var _sun := DirectionalLight3D.new()
+var _terrain_field := TerrainField.new()
+var _far_field := FarFieldTerrain.new()
 
-var _chunk_data_cache: Dictionary = {} # Vector2i -> Dictionary
-var _voxel_edits: Dictionary = {} # Vector2i -> Dictionary[String -> Dictionary{"cid": int, "temp_k": float, "sdf": float}]
-var _pending_requests: Dictionary = {} # Vector2i -> bool
+var _sim_chunk_cache: Dictionary = {} # Vector2i (1000m sim cell) -> Dictionary
+var _voxel_edits: Dictionary = {} # Vector2i (16m voxel chunk) -> Dictionary
+var _pending_requests: Dictionary = {} # Vector2i (1000m sim cell) -> bool
 var _compounds_requested: bool = false
 
-var _active_thermal_cells: Dictionary = {} # Vector3i -> bool
-var _hearth_voxels: Dictionary = {} # Vector3i -> bool
+var _mesh_mutex := Mutex.new()
+var _mesh_completed: Array[Dictionary] = []
+var _mesh_inflight: Dictionary = {} # Vector2i -> int (generation)
+var _cid_meta_cache: Dictionary = {}
+var _cid_meta_dirty: bool = true
 
 var _debris_list: Array[Dictionary] = []
 var _flash_lights: Array[Dictionary] = []
 var _anim_t: float = 0.0
-var _thermal_accum: float = 0.0
 var _time_of_day: int = 0
-var _center_chunk := Vector2i(-999, -999)
+var _center_voxel_chunk := Vector2i(-999999, -999999)
 
 
 func _ready() -> void:
 	_setup_atmosphere()
+	add_child(_far_field)
 	add_child(_chunks_root)
 	add_child(_debris_root)
 	player.bind_world(self)
+	player.voxel_chunk_crossed.connect(_on_player_voxel_chunk_crossed)
 	add_child(player)
+
+
+func get_terrain_field() -> TerrainField:
+	return _terrain_field
+
+
+func get_cid_meta_snapshot() -> Dictionary:
+	if _cid_meta_dirty or _cid_meta_cache.is_empty():
+		_cid_meta_cache.clear()
+		for cid: int in VoxelCatalog.all_cids():
+			var formula_s: String = VoxelCatalog.formula(cid)
+			var is_org: float = 1.0 if (formula_s.contains("C") and formula_s.contains("H")) else 0.0
+			var luster: float = clampf(VoxelCatalog.prop(cid, "luster", 0.25), 0.0, 1.0)
+			_cid_meta_cache[cid] = {
+				"base_col": VoxelCatalog.base_color(cid),
+				"hard": clampf(VoxelCatalog.prop(cid, "hardness", 0.4), 0.0, 1.0),
+				"luster": luster,
+				"org": is_org,
+				"melt_k": VoxelCatalog.melt_point_K(cid),
+				"boil_k": VoxelCatalog.boil_point_K(cid),
+			}
+		_cid_meta_dirty = false
+	return _cid_meta_cache
 
 
 func _setup_sky_and_sun() -> void:
@@ -67,8 +97,8 @@ func _setup_atmosphere() -> void:
 	env.ambient_light_sky_contribution = 0.64
 	env.fog_enabled = true
 	env.fog_light_color = Color("#9fd0eb")
-	env.fog_density = 0.0065
-	env.fog_sky_affect = 0.35
+	env.fog_density = 0.00042
+	env.fog_sky_affect = 0.28
 	env.glow_enabled = true
 	env.glow_intensity = 0.45
 	env.glow_strength = 0.72
@@ -151,11 +181,22 @@ func _process(delta: float) -> void:
 			(l_v as OmniLight3D).light_energy = maxf(0.0, float(f["ttl"]) * 10.0)
 		fi -= 1
 
-	# Throttled 3D thermal conduction & melting/freezing step
-	_thermal_accum += delta
-	if _thermal_accum >= THERMAL_TICK_SEC:
-		_thermal_accum = 0.0
-		_step_thermal_physics()
+	# Upload at most MAX_MESH_UPLOADS_PER_FRAME finished worker-thread meshes per frame
+	var uploads: int = 0
+	while uploads < MAX_MESH_UPLOADS_PER_FRAME:
+		var job: Dictionary = {}
+		_mesh_mutex.lock()
+		if not _mesh_completed.is_empty():
+			job = _mesh_completed.pop_front()
+		_mesh_mutex.unlock()
+		if job.is_empty():
+			break
+		var cc: Vector2i = job["chunk_coord"] as Vector2i
+		var ch: VoxelChunk = get_chunk_node(cc)
+		if ch != null:
+			ch.apply_mesh_job_result(job)
+			last_mesh_build_ms = float(job.get("build_ms", 0.0))
+		uploads += 1
 
 
 func get_chunk_node(cc: Vector2i) -> VoxelChunk:
@@ -217,7 +258,7 @@ func get_surface_height_m_at_world(wx_m: float, wz_m: float) -> float:
 	var loc: Vector3i = pair[1] as Vector3i
 	var ch: VoxelChunk = get_chunk_node(cc)
 	if ch == null:
-		return float(VoxelChunk.WATER_Y + 1) * VoxelChunk.VOXEL_SIZE
+		return _terrain_field.height_m(wx_m, wz_m, 4)
 	return ch.surface_height_m(loc.x, loc.z)
 
 
@@ -293,12 +334,30 @@ func _sync_border_sdf_sample(cc: Vector2i, lx: int, y: int, lz: int, sdf_val: fl
 			_record_edit(n_cc, n_loc, cid, temp_k, sdf_val)
 
 
+func _enqueue_mesh_job(cc: Vector2i) -> void:
+	var ch: VoxelChunk = get_chunk_node(cc)
+	if ch == null:
+		return
+	ch.dirty_mesh = false
+	var cid_meta: Dictionary = get_cid_meta_snapshot()
+	var snap: Dictionary = ch.make_mesh_snap(cid_meta)
+	var gen: int = int(snap["generation"])
+	_mesh_inflight[cc] = gen
+	var mutex: Mutex = _mesh_mutex
+	var completed: Array[Dictionary] = _mesh_completed
+	WorkerThreadPool.add_task(func() -> void:
+		var res: Dictionary = MeshJob.build_mesh_arrays(snap)
+		mutex.lock()
+		completed.append(res)
+		mutex.unlock()
+	)
+
+
 func _rebuild_touched_chunks(touched: Dictionary) -> void:
 	for cc_v: Variant in touched.keys():
 		var cc: Vector2i = cc_v as Vector2i
-		var ch: VoxelChunk = get_chunk_node(cc)
-		if ch != null:
-			ch.rebuild_mesh()
+		if get_chunk_node(cc) != null:
+			_enqueue_mesh_job(cc)
 
 
 func _write_world_sdf_sample(
@@ -346,8 +405,6 @@ func _set_voxel_internal(wpos: Vector3i, cid: int, temp_k: float, rebuild: bool,
 	ch.set_cid(loc.x, loc.y, loc.z, cid, use_temp)
 	var new_sdf: float = ch.get_sdf(loc.x, loc.y, loc.z)
 	_record_edit(cc, loc, cid, use_temp, new_sdf)
-	if absf(use_temp - ch.ambient_temp_k) > 1.5 and cid != VoxelCatalog.AIR_CID:
-		_active_thermal_cells[wpos] = true
 
 	var local_touched: Dictionary = touched_out
 	_sync_border_sdf_sample(cc, loc.x, loc.y, loc.z, new_sdf, cid, use_temp, true, local_touched)
@@ -443,8 +500,6 @@ func sculpt_sphere_at_world(
 						if is_solid:
 							cid_counts[cur_cid] = int(cid_counts.get(cur_cid, 0)) + 1
 							carved_count += 1
-						_hearth_voxels.erase(wp)
-						_active_thermal_cells.erase(wp)
 					elif is_solid and cur_sdf > 0.0:
 						cid_counts[cur_cid] = int(cid_counts.get(cur_cid, 0)) + 1
 
@@ -504,15 +559,12 @@ func sculpt_sphere_at_world(
 							ch.set_cid(loc.x, loc.y, loc.z, cid, use_temp)
 							_record_edit(cc, loc, cid, use_temp, ch.get_sdf(loc.x, loc.y, loc.z))
 							_sync_border_sdf_sample(cc, loc.x, loc.y, loc.z, ch.get_sdf(loc.x, loc.y, loc.z), cid, use_temp, true, touched_chunks)
-							_active_thermal_cells[wp] = true
 							built_count += 1
 					else:
 						var brush_sdf: float = falloff * 1.95 - 0.30
 						var new_sdf: float = clampf(maxf(cur_sdf + falloff * 1.25, brush_sdf), -2.5, 2.5)
 						var apply_cid: int = cid if (cur_cid == VoxelCatalog.AIR_CID or VoxelCatalog.is_liquid_at(cur_cid, ch.get_temp(loc.x, loc.y, loc.z)) or falloff > 0.45) else cur_cid
 						_write_world_sdf_sample(wx, sy, wz, new_sdf, apply_cid, use_temp, true, touched_chunks)
-						if absf(use_temp - ch.ambient_temp_k) > 2.0:
-							_active_thermal_cells[wp] = true
 						if new_sdf > 0.0:
 							built_count += 1
 
@@ -520,48 +572,43 @@ func sculpt_sphere_at_world(
 		return {"ok": built_count > 0, "cid": cid, "built": built_count}
 
 	elif mode == "flatten":
+		# Strictly volume-conserving flatten: carve solid voxels above plane and deposit exact same count below plane
 		var n: Vector3 = flatten_normal.normalized() if flatten_normal.length_squared() > 1e-6 else Vector3.UP
-		var fill_cid: int = cid
-		if fill_cid < 0 or not VoxelCatalog.has_cid(fill_cid):
-			var probe_cid: int = get_cid_at_world(world_pos_to_voxel(center_m - n * (vs * 0.6)))
-			if probe_cid != VoxelCatalog.AIR_CID and not VoxelCatalog.is_liquid_at(probe_cid, 290.0):
-				fill_cid = probe_cid
-			else:
-				fill_cid = VoxelCatalog.primary_solid_cid()
-
-		var mod_count: int = 0
+		var high_pts: Array[Dictionary] = []
+		var low_pts: Array[Vector3i] = []
 		for sy: int in range(min_sy, max_sy + 1):
 			for wz: int in range(min_sz, max_sz + 1):
 				for wx: int in range(min_sx, max_sx + 1):
 					var p_m := Vector3(float(wx), float(sy), float(wz)) * vs
-					var dist: float = p_m.distance_to(center_m)
-					if dist >= r_m:
+					if p_m.distance_to(center_m) >= r_m:
 						continue
 					var wp := Vector3i(wx, sy, wz)
 					var pair: Array = world_to_chunk_and_local(wp)
-					var cc: Vector2i = pair[0] as Vector2i
-					var loc: Vector3i = pair[1] as Vector3i
-					var ch: VoxelChunk = get_chunk_node(cc)
+					var ch: VoxelChunk = get_chunk_node(pair[0] as Vector2i)
 					if ch == null:
 						continue
-
+					var loc: Vector3i = pair[1] as Vector3i
 					var cur_sdf: float = ch.get_sdf(loc.x, loc.y, loc.z)
+					var cur_cid: int = ch.get_cid(loc.x, loc.y, loc.z)
+					var cur_t: float = ch.get_temp(loc.x, loc.y, loc.z)
 					var signed_plane_dist: float = (p_m - center_m).dot(n)
-					var target_sdf: float = clampf(-signed_plane_dist / vs, -2.0, 2.0)
-					if target_sdf > 0.0 and _is_point_in_player_capsule(wx, sy, wz):
-						continue
-					var falloff: float = clampf(1.0 - dist / r_m, 0.0, 1.0)
-					var new_sdf: float = lerpf(cur_sdf, target_sdf, clampf(falloff * 0.85, 0.0, 1.0))
-					var use_temp: float = temp_k if temp_k >= 0.0 else ch.ambient_temp_k
-					var assign_cid: int = fill_cid if (cur_sdf <= 0.0 and new_sdf > 0.0) else -1
-					_write_world_sdf_sample(wx, sy, wz, new_sdf, assign_cid, use_temp, true, touched_chunks)
-					if new_sdf <= 0.0 and cur_sdf > 0.0:
-						_hearth_voxels.erase(wp)
-						_active_thermal_cells.erase(wp)
-					mod_count += 1
+					if signed_plane_dist > vs * 0.25 and cur_sdf > 0.0 and cur_cid != VoxelCatalog.AIR_CID and not VoxelCatalog.is_liquid_at(cur_cid, cur_t):
+						high_pts.append({"wp": wp, "cid": cur_cid, "temp": cur_t, "dist": signed_plane_dist})
+					elif signed_plane_dist < -vs * 0.25 and cur_sdf <= 0.0 and not _is_point_in_player_capsule(wx, sy, wz):
+						low_pts.append(wp)
 
-		_rebuild_touched_chunks(touched_chunks)
-		return {"ok": mod_count > 0, "cid": fill_cid, "modified": mod_count}
+		high_pts.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["dist"]) > float(b["dist"]))
+		var transfer_n: int = mini(high_pts.size(), low_pts.size())
+		for i: int in range(transfer_n):
+			var src: Dictionary = high_pts[i]
+			var swp: Vector3i = src["wp"] as Vector3i
+			var dwp: Vector3i = low_pts[i]
+			_write_world_sdf_sample(swp.x, swp.y, swp.z, -1.0, VoxelCatalog.AIR_CID, float(src["temp"]), true, touched_chunks)
+			_write_world_sdf_sample(dwp.x, dwp.y, dwp.z, 1.0, int(src["cid"]), float(src["temp"]), true, touched_chunks)
+
+		if transfer_n > 0:
+			_rebuild_touched_chunks(touched_chunks)
+		return {"ok": true, "cid": cid, "modified": transfer_n * 2, "net_volume": 0}
 
 	return {"ok": false, "error": "unknown_mode"}
 
@@ -579,8 +626,6 @@ func break_voxel_at_world(wpos: Vector3i) -> int:
 	var col: Color = VoxelCatalog.thermal_color(VoxelCatalog.base_color(old_cid), old_temp)
 	var center_m: Vector3 = voxel_to_world_center(wpos)
 	_spawn_debris(center_m, col, 5)
-	_hearth_voxels.erase(wpos)
-	_active_thermal_cells.erase(wpos)
 
 	var touched: Dictionary = {}
 	var r_m: float = 0.72
@@ -613,46 +658,9 @@ func break_voxel_at_world(wpos: Vector3i) -> int:
 	if not _set_voxel_internal(wpos, VoxelCatalog.AIR_CID, old_temp, false, touched):
 		return VoxelCatalog.AIR_CID
 
-	_settle_loose_column(wpos.x, wpos.y + 1, wpos.z, touched)
 	_rebuild_touched_chunks(touched)
 	voxel_harvested.emit(old_cid, wpos, 1.0)
 	return old_cid
-
-
-func _is_loose_granular(cid: int, temp_k: float) -> bool:
-	if cid == VoxelCatalog.AIR_CID or VoxelCatalog.is_liquid_at(cid, temp_k):
-		return false
-	var hard: float = VoxelCatalog.prop(cid, "hardness", 0.5)
-	var stab: float = VoxelCatalog.prop(cid, "stability", 0.6)
-	var dens: float = VoxelCatalog.prop(cid, "density", 0.4)
-	return hard < 0.31 and stab < 0.56 and dens > 0.35
-
-
-func _settle_loose_column(wx: int, start_y: int, wz: int, touched_out: Dictionary = {}) -> void:
-	var changed_chunks: Dictionary = touched_out
-	for sy: int in range(start_y, VoxelChunk.CHUNK_H):
-		var cur_pos := Vector3i(wx, sy, wz)
-		var cid: int = get_cid_at_world(cur_pos)
-		if cid == VoxelCatalog.AIR_CID:
-			continue
-		var cur_t: float = get_temp_at_world(cur_pos)
-		if not _is_loose_granular(cid, cur_t):
-			continue
-		var drop_y: int = sy
-		while drop_y > 1:
-			var below_pos := Vector3i(wx, drop_y - 1, wz)
-			var below_cid: int = get_cid_at_world(below_pos)
-			var below_t: float = get_temp_at_world(below_pos)
-			if below_cid == VoxelCatalog.AIR_CID or VoxelCatalog.is_liquid_at(below_cid, below_t):
-				drop_y -= 1
-			else:
-				break
-		if drop_y != sy:
-			_set_voxel_internal(cur_pos, VoxelCatalog.AIR_CID, cur_t, false, changed_chunks)
-			_set_voxel_internal(Vector3i(wx, drop_y, wz), cid, cur_t, false, changed_chunks)
-
-	if touched_out.is_empty():
-		_rebuild_touched_chunks(changed_chunks)
 
 
 func place_cid_at_world(wpos: Vector3i, cid: int, temp_k: float = -1.0) -> bool:
@@ -711,21 +719,6 @@ func place_cid_at_world(wpos: Vector3i, cid: int, temp_k: float = -1.0) -> bool:
 	if not _set_voxel_internal(wpos, cid, use_temp, false, touched):
 		return false
 
-	# Register neighbors if placed voxel is noticeably warmer/cooler (e.g. liquid water cooling a hearth)
-	if absf(use_temp - ch.ambient_temp_k) > 2.0 or is_liq:
-		_active_thermal_cells[wpos] = true
-		for dir: Vector3i in [
-			Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
-			Vector3i(0, 1, 0), Vector3i(0, -1, 0),
-			Vector3i(0, 0, 1), Vector3i(0, 0, -1),
-		]:
-			var np: Vector3i = wpos + dir
-			if np.y >= 1 and np.y < VoxelChunk.CHUNK_H:
-				_active_thermal_cells[np] = true
-
-	if _is_loose_granular(cid, use_temp):
-		_settle_loose_column(wpos.x, wpos.y, wpos.z, touched)
-
 	_rebuild_touched_chunks(touched)
 	return true
 
@@ -758,8 +751,7 @@ func trigger_voxel_reaction_at(wpos: Vector3i, bridge: BridgeClient) -> void:
 		chemistry_event.emit("Мост Python Sim не подключён — реакция отменена.", false)
 		return
 
-	var pair: Array = world_to_chunk_and_local(wpos)
-	var cc: Vector2i = pair[0] as Vector2i
+	var sim_cc: Vector2i = _terrain_field.sim_cell_clamped(voxel_to_world_center(wpos))
 	var req_pos: Vector3i = wpos
 	var req_partner: Vector3i = partner_pos
 	var req_cid_a: int = cid_a
@@ -773,8 +765,8 @@ func trigger_voxel_reaction_at(wpos: Vector3i, bridge: BridgeClient) -> void:
 	bridge.request(
 		"voxel_react",
 		{
-			"cx": cc.x,
-			"cy": cc.y,
+			"cx": sim_cc.x,
+			"cy": sim_cc.y,
 			"cid_a": req_cid_a,
 			"cid_b": req_cid_b,
 			"temp_K": req_temp_k,
@@ -832,8 +824,7 @@ func _on_voxel_react_reply(
 		if cid_b >= 0 and partner_pos.y > 0:
 			_set_voxel_internal(partner_pos, VoxelCatalog.AIR_CID, new_temp, false, touched_chunks)
 
-	# Radiate real reaction heat_K delta into immediate neighbors
-	_active_thermal_cells[wpos] = true
+	# Radiate reaction heat_K delta into immediate neighbors
 	for d: Vector3i in [
 		Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
 		Vector3i(0, 1, 0), Vector3i(0, -1, 0),
@@ -852,7 +843,6 @@ func _on_voxel_react_reply(
 				var nb_new_t: float = clampf(n_ch.get_temp(n_loc.x, n_loc.y, n_loc.z) + heat_k * 0.45, 20.0, 4000.0)
 				n_ch.set_temp(n_loc.x, n_loc.y, n_loc.z, nb_new_t)
 				_record_temp_edit_if_modified(n_cc, n_loc, n_cid, nb_new_t, n_ch.ambient_temp_k, n_ch.get_sdf(n_loc.x, n_loc.y, n_loc.z))
-				_active_thermal_cells[np] = true
 				_mark_seam_neighbors_dirty(n_cc, n_loc.x, n_loc.z, touched_chunks)
 
 	_rebuild_touched_chunks(touched_chunks)
@@ -913,122 +903,28 @@ func _parse_produces_cids(raw_prod: Variant) -> Array[int]:
 	return out
 
 
-func _step_thermal_physics() -> void:
-	if _active_thermal_cells.is_empty():
-		return
-
-	var keys_all: Array = _active_thermal_cells.keys()
-	var limit: int = mini(240, keys_all.size())
-	var dirs: Array[Vector3i] = [
-		Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
-		Vector3i(0, 1, 0), Vector3i(0, -1, 0),
-		Vector3i(0, 0, 1), Vector3i(0, 0, -1),
-	]
-	var seam_touched: Dictionary = {}
-
-	for i: int in range(limit):
-		var wp: Vector3i = keys_all[i] as Vector3i
-		if wp.y < 1 or wp.y >= VoxelChunk.CHUNK_H:
-			_active_thermal_cells.erase(wp)
-			_hearth_voxels.erase(wp)
-			continue
-		var pair: Array = world_to_chunk_and_local(wp)
-		var cc: Vector2i = pair[0] as Vector2i
-		var loc: Vector3i = pair[1] as Vector3i
-		var ch: VoxelChunk = get_chunk_node(cc)
-		if ch == null:
-			_active_thermal_cells.erase(wp)
-			continue
-
-		var cid: int = ch.get_cid(loc.x, loc.y, loc.z)
-		if cid == VoxelCatalog.AIR_CID:
-			_active_thermal_cells.erase(wp)
-			_hearth_voxels.erase(wp)
-			continue
-
-		var ambient: float = ch.ambient_temp_k
-		var cur_t: float = ch.get_temp(loc.x, loc.y, loc.z)
-		var is_hearth: bool = _hearth_voxels.has(wp)
-		if is_hearth:
-			var target_hearth_t: float = ambient + 45.0
-			if cur_t < target_hearth_t:
-				cur_t = lerpf(cur_t, target_hearth_t, 0.35)
-				ch.set_temp(loc.x, loc.y, loc.z, cur_t)
-
-		var sum_nb_t: float = 0.0
-		var cnt_nb: int = 0
-		for d: Vector3i in dirs:
-			var np: Vector3i = wp + d
-			if np.y < 1 or np.y >= VoxelChunk.CHUNK_H:
-				continue
-			var np_pair: Array = world_to_chunk_and_local(np)
-			var n_cc: Vector2i = np_pair[0] as Vector2i
-			var n_loc: Vector3i = np_pair[1] as Vector3i
-			var n_ch: VoxelChunk = get_chunk_node(n_cc)
-			if n_ch == null:
-				continue
-			var n_cid: int = n_ch.get_cid(n_loc.x, n_loc.y, n_loc.z)
-			var n_t: float = n_ch.get_temp(n_loc.x, n_loc.y, n_loc.z)
-			if n_cid != VoxelCatalog.AIR_CID:
-				var cond: float = 0.24 if VoxelCatalog.is_liquid_at(n_cid, n_t) else 0.14
-				var next_nt: float = lerpf(n_t, cur_t, cond)
-				if absf(next_nt - n_t) > 0.35:
-					var old_liq: bool = VoxelCatalog.is_liquid_at(n_cid, n_t)
-					n_ch.set_temp(n_loc.x, n_loc.y, n_loc.z, next_nt)
-					var new_liq: bool = VoxelCatalog.is_liquid_at(n_cid, next_nt)
-					var nsdf: float = n_ch.get_sdf(n_loc.x, n_loc.y, n_loc.z)
-					if old_liq != new_liq:
-						_sync_border_sdf_sample(n_cc, n_loc.x, n_loc.y, n_loc.z, nsdf, n_cid, next_nt, true, seam_touched)
-					_record_temp_edit_if_modified(n_cc, n_loc, n_cid, next_nt, n_ch.ambient_temp_k, nsdf)
-					if absf(next_nt - n_ch.ambient_temp_k) > 2.0:
-						_active_thermal_cells[np] = true
-				sum_nb_t += next_nt
-			else:
-				sum_nb_t += n_ch.ambient_temp_k
-			cnt_nb += 1
-
-		if not is_hearth:
-			var avg_nb: float = (sum_nb_t / float(cnt_nb)) if cnt_nb > 0 else ambient
-			var target_t: float = avg_nb * 0.55 + ambient * 0.45
-			var next_t: float = lerpf(cur_t, target_t, 0.22)
-			if absf(next_t - ambient) < 1.5 and absf(avg_nb - ambient) < 1.5:
-				next_t = ambient
-				_active_thermal_cells.erase(wp)
-			var was_liq: bool = VoxelCatalog.is_liquid_at(cid, cur_t)
-			ch.set_temp(loc.x, loc.y, loc.z, next_t)
-			var now_liq: bool = VoxelCatalog.is_liquid_at(cid, next_t)
-			var csdf: float = ch.get_sdf(loc.x, loc.y, loc.z)
-			if was_liq != now_liq:
-				_sync_border_sdf_sample(cc, loc.x, loc.y, loc.z, csdf, cid, next_t, true, seam_touched)
-			_record_temp_edit_if_modified(cc, loc, cid, next_t, ambient, csdf)
-
-	for cc_v: Variant in chunk_nodes.keys():
-		var cc: Vector2i = cc_v as Vector2i
-		var ch: VoxelChunk = get_chunk_node(cc)
-		if ch != null:
-			if seam_touched.has(cc):
-				ch.rebuild_mesh()
-			else:
-				ch.rebuild_mesh_if_dirty()
-
-
 func reset_for_new_world(ov: Dictionary) -> void:
 	overworld_data = ov
 	world_w = maxi(4, int(ov.get("width", 16)))
 	world_h = maxi(4, int(ov.get("height", 16)))
+	_terrain_field.set_from_overworld(ov)
+	_far_field.set_terrain_field(_terrain_field)
 
 	for cc_v: Variant in chunk_nodes.keys():
 		var ch_v: Variant = chunk_nodes[cc_v]
 		if is_instance_valid(ch_v):
 			(ch_v as Node).queue_free()
 	chunk_nodes.clear()
-	_chunk_data_cache.clear()
+	_sim_chunk_cache.clear()
 	_voxel_edits.clear()
 	_pending_requests.clear()
-	_active_thermal_cells.clear()
-	_hearth_voxels.clear()
+	_mesh_mutex.lock()
+	_mesh_completed.clear()
+	_mesh_mutex.unlock()
+	_mesh_inflight.clear()
 	_compounds_requested = false
-	_center_chunk = Vector2i(-999, -999)
+	_cid_meta_dirty = true
+	_center_voxel_chunk = Vector2i(-999999, -999999)
 
 	for item: Dictionary in _debris_list:
 		var rb_v: Variant = item.get("node", null)
@@ -1047,110 +943,169 @@ func reset_for_new_world(ov: Dictionary) -> void:
 		VoxelCatalog.reset()
 	if ov.has("compounds") or ov.has("reactions"):
 		VoxelCatalog.load_from_bridge(ov)
+		_cid_meta_dirty = true
 	elif not VoxelCatalog.is_loaded_from_bridge():
 		var syms_raw: Variant = ov.get("element_symbols", [])
 		if syms_raw is Array:
 			VoxelCatalog.ensure_defaults(syms_raw as Array)
 		else:
 			VoxelCatalog.ensure_defaults([])
+		_cid_meta_dirty = true
 
 
 func spawn_player_at_cell(cx: int, cy: int, p_chunk: Dictionary, bridge: BridgeClient) -> void:
+	var sim_cc := Vector2i(cx, cy)
 	if not p_chunk.is_empty():
 		if p_chunk.has("compounds") or p_chunk.has("reactions"):
 			VoxelCatalog.load_from_bridge(p_chunk)
-		_chunk_data_cache[Vector2i(cx, cy)] = p_chunk
+			_cid_meta_dirty = true
+		_sim_chunk_cache[sim_cc] = p_chunk
 
 	_request_compounds_if_needed(bridge)
-	ensure_stream_around(cx, cy, bridge)
 
 	var tiles_raw: Variant = p_chunk.get("tiles", [])
 	var tiles_arr: Array = tiles_raw as Array if tiles_raw is Array else []
 	var src_grid: int = maxi(1, int(p_chunk.get("grid_size", tiles_arr.size() if not tiles_arr.is_empty() else 16)))
 
-	var lx: int = VoxelChunk.CHUNK_W / 2
-	var lz: int = VoxelChunk.CHUNK_D / 2
+	var raw_lx: int = src_grid / 2
+	var raw_ly: int = src_grid / 2
 	var actors_raw: Variant = p_chunk.get("actors", p_chunk.get("agents", []))
 	if actors_raw is Array:
 		for ag_v: Variant in (actors_raw as Array):
 			if ag_v is Dictionary:
 				var ag: Dictionary = ag_v as Dictionary
 				if bool(ag.get("is_player", false)):
-					lx = clampi(int(round((float(ag.get("lx", src_grid * 0.5)) + 0.5) * float(VoxelChunk.CHUNK_W) / float(src_grid))), 4, VoxelChunk.CHUNK_W - 5)
-					lz = clampi(int(round((float(ag.get("ly", src_grid * 0.5)) + 0.5) * float(VoxelChunk.CHUNK_D) / float(src_grid))), 4, VoxelChunk.CHUNK_D - 5)
+					raw_lx = int(ag.get("lx", raw_lx))
+					raw_ly = int(ag.get("ly", raw_ly))
 					break
 
-	var ch: VoxelChunk = get_chunk_node(Vector2i(cx, cy))
-	var gy_m: float = float(VoxelChunk.WATER_Y + 1) * VoxelChunk.VOXEL_SIZE
-	if ch != null:
-		if ch.solid_surface_voxel_y(lx, lz) <= VoxelChunk.WATER_Y:
-			var best_d2: int = 999999
-			var best_x: int = lx
-			var best_z: int = lz
-			for sz: int in range(3, VoxelChunk.CHUNK_D - 3):
-				for sx: int in range(3, VoxelChunk.CHUNK_W - 3):
-					if ch.solid_surface_voxel_y(sx, sz) > VoxelChunk.WATER_Y:
-						var d2: int = (sx - lx) * (sx - lx) + (sz - lz) * (sz - lz)
-						if d2 < best_d2:
-							best_d2 = d2
-							best_x = sx
-							best_z = sz
-			lx = best_x
-			lz = best_z
-		gy_m = maxf(float(VoxelChunk.WATER_Y + 1) * VoxelChunk.VOXEL_SIZE, ch.surface_height_m(lx, lz))
+	var spawn_wm: Vector3 = _terrain_field.prop_world_pos(cx, cy, raw_lx, raw_ly, src_grid, "player")
+	var wx_m: float = spawn_wm.x
+	var wz_m: float = spawn_wm.z
+	var gy_m: float = _terrain_field.height_m(wx_m, wz_m, 4)
 
-	var wx_m: float = (float(cx * VoxelChunk.CHUNK_W + lx) + 0.5) * VoxelChunk.VOXEL_SIZE
-	var wz_m: float = (float(cy * VoxelChunk.CHUNK_D + lz) + 0.5) * VoxelChunk.VOXEL_SIZE
-	var spawn_pos := Vector3(wx_m, gy_m + 0.18, wz_m)
-	if player.is_inside_tree():
-		player.global_position = spawn_pos
-	else:
-		player.position = spawn_pos
+	# If spawn point is underwater, search nearby in 25m steps within the 1000m cell for dry land
+	if gy_m <= TerrainField.WATER_SURFACE_M:
+		var best_d2: float = 1e18
+		var best_x: float = wx_m
+		var best_z: float = wz_m
+		var cell_min_x: float = float(cx) * TerrainField.CELL_SIZE_M + 20.0
+		var cell_max_x: float = float(cx + 1) * TerrainField.CELL_SIZE_M - 20.0
+		var cell_min_z: float = float(cy) * TerrainField.CELL_SIZE_M + 20.0
+		var cell_max_z: float = float(cy + 1) * TerrainField.CELL_SIZE_M - 20.0
+		var sz_m: float = cell_min_z
+		while sz_m <= cell_max_z:
+			var sx_m: float = cell_min_x
+			while sx_m <= cell_max_x:
+				var th: float = _terrain_field.height_m(sx_m, sz_m, 4)
+				if th > TerrainField.WATER_SURFACE_M + 0.15:
+					var d2: float = (sx_m - wx_m) * (sx_m - wx_m) + (sz_m - wz_m) * (sz_m - wz_m)
+					if d2 < best_d2:
+						best_d2 = d2
+						best_x = sx_m
+						best_z = sz_m
+				sx_m += 40.0
+			sz_m += 40.0
+		wx_m = best_x
+		wz_m = best_z
+		gy_m = _terrain_field.height_m(wx_m, wz_m, 4)
+
+	var spawn_pos := Vector3(wx_m, gy_m + 0.35, wz_m)
+	_set_player_world_pos(spawn_pos)
 	player.velocity = Vector3.ZERO
 	player.set_chunk_coord(cx, cy)
+
+	var chunk_span_m: float = float(VoxelChunk.CHUNK_W) * VoxelChunk.VOXEL_SIZE
+	var vcx: int = floori(wx_m / chunk_span_m)
+	var vcz: int = floori(wz_m / chunk_span_m)
+	_stream_voxel_chunks_around(Vector2i(vcx, vcz), bridge)
 
 
 func update_cached_chunk(cx: int, cy: int, c_data: Dictionary) -> void:
 	if c_data.has("compounds") or c_data.has("reactions"):
 		VoxelCatalog.load_from_bridge(c_data)
+		_cid_meta_dirty = true
 
-	var cc := Vector2i(cx, cy)
-	var prev: Dictionary = _chunk_data_cache.get(cc, {}) as Dictionary
+	var sim_cc := Vector2i(cx, cy)
+	var prev: Dictionary = _sim_chunk_cache.get(sim_cc, {}) as Dictionary
 	var prev_deps: String = JSON.stringify(prev.get("matter_deposits", []))
 	var next_deps: String = JSON.stringify(c_data.get("matter_deposits", []))
-	_chunk_data_cache[cc] = c_data
+	_sim_chunk_cache[sim_cc] = c_data
 
-	var ch: VoxelChunk = get_chunk_node(cc)
-	if ch != null:
-		if prev_deps != next_deps:
-			_build_chunk_from_cache(cc, ch, c_data, true)
-		else:
-			ch.rebuild_agents(c_data)
+	var touched: Dictionary = {}
+	for vcc_v: Variant in chunk_nodes.keys():
+		var vcc: Vector2i = vcc_v as Vector2i
+		var ch: VoxelChunk = get_chunk_node(vcc)
+		if ch != null and ch.sim_cell == sim_cc:
+			if prev_deps != next_deps or prev.is_empty():
+				_build_chunk_from_cache(vcc, ch, c_data, false)
+				touched[vcc] = true
+			else:
+				ch.rebuild_agents(c_data)
+	if not touched.is_empty():
+		_rebuild_touched_chunks(touched)
+
+
+func _on_player_voxel_chunk_crossed(_old_vc: Vector2i, new_vc: Vector2i) -> void:
+	_stream_voxel_chunks_around(new_vc, null)
 
 
 func ensure_stream_around(cx: int, cy: int, bridge: BridgeClient) -> void:
-	_center_chunk = Vector2i(cx, cy)
 	_request_compounds_if_needed(bridge)
+	var sim_cc := Vector2i(cx, cy)
+	if not _sim_chunk_cache.has(sim_cc) and bridge != null and bridge.is_bridge_ready() and not _pending_requests.has(sim_cc):
+		_request_sim_cell(sim_cc, bridge)
 
+	var p_pos: Vector3 = _get_player_world_pos()
+	var chunk_span_m: float = float(VoxelChunk.CHUNK_W) * VoxelChunk.VOXEL_SIZE
+	var p_sim: Vector2i = _terrain_field.sim_cell_clamped(p_pos)
+	var vcx: int
+	var vcz: int
+	if p_sim == sim_cc and p_pos != Vector3.ZERO:
+		vcx = floori(p_pos.x / chunk_span_m)
+		vcz = floori(p_pos.z / chunk_span_m)
+	else:
+		var center_x_m: float = (float(cx) + 0.5) * TerrainField.CELL_SIZE_M
+		var center_z_m: float = (float(cy) + 0.5) * TerrainField.CELL_SIZE_M
+		vcx = floori(center_x_m / chunk_span_m)
+		vcz = floori(center_z_m / chunk_span_m)
+	_stream_voxel_chunks_around(Vector2i(vcx, vcz), bridge)
+
+
+func _request_sim_cell(sim_cc: Vector2i, bridge: BridgeClient) -> void:
+	if bridge == null or not bridge.is_bridge_ready() or _pending_requests.has(sim_cc):
+		return
+	if sim_cc.x < 0 or sim_cc.x >= world_w or sim_cc.y < 0 or sim_cc.y >= world_h:
+		return
+	_pending_requests[sim_cc] = true
+	bridge.request(
+		"chunk",
+		{"cx": sim_cc.x, "cy": sim_cc.y, "grid_size": 16, "apply_deltas": true},
+		func(res: Dictionary) -> void:
+			_pending_requests.erase(sim_cc)
+			var d_v: Variant = res.get("data", {})
+			if d_v is Dictionary and not (d_v as Dictionary).is_empty():
+				update_cached_chunk(sim_cc.x, sim_cc.y, d_v as Dictionary)
+	)
+
+
+func _stream_voxel_chunks_around(center_vc: Vector2i, bridge: BridgeClient) -> void:
+	_center_voxel_chunk = center_vc
 	var needed: Dictionary = {}
-	for dy: int in range(-STREAM_RADIUS, STREAM_RADIUS + 1):
+	for dz: int in range(-STREAM_RADIUS, STREAM_RADIUS + 1):
 		for dx: int in range(-STREAM_RADIUS, STREAM_RADIUS + 1):
-			var nx: int = cx + dx
-			var ny: int = cy + dy
-			if nx >= 0 and nx < world_w and ny >= 0 and ny < world_h:
-				needed[Vector2i(nx, ny)] = true
+			needed[Vector2i(center_vc.x + dx, center_vc.y + dz)] = true
 
-	# Unload out-of-range chunks
+	# Unload out-of-range voxel chunks
 	for old_cc_v: Variant in chunk_nodes.keys():
 		var old_cc: Vector2i = old_cc_v as Vector2i
 		if not needed.has(old_cc):
 			var old_ch: VoxelChunk = chunk_nodes[old_cc] as VoxelChunk
-			_clear_chunk_thermal_refs(old_cc)
 			if is_instance_valid(old_ch):
 				old_ch.queue_free()
 			chunk_nodes.erase(old_cc)
 
-	# Pass 1: Spawn missing chunks and build their voxel/SDF data before meshing
+	var chunk_span_m: float = float(VoxelChunk.CHUNK_W) * VoxelChunk.VOXEL_SIZE
 	var spawned: Array[Vector2i] = []
 	for cc_v: Variant in needed.keys():
 		var cc: Vector2i = cc_v as Vector2i
@@ -1161,30 +1116,13 @@ func ensure_stream_around(cx: int, cy: int, bridge: BridgeClient) -> void:
 			chunk_nodes[cc] = ch
 			spawned.append(cc)
 
-			var c_data: Dictionary = _chunk_data_cache.get(cc, {}) as Dictionary
-			if c_data.is_empty():
-				c_data = _synth_placeholder_chunk(cc.x, cc.y)
-				if bridge != null and bridge.is_bridge_ready() and not _pending_requests.has(cc):
-					_pending_requests[cc] = true
-					var req_cc: Vector2i = cc
-					bridge.request(
-						"chunk",
-						{"cx": req_cc.x, "cy": req_cc.y, "grid_size": 16, "apply_deltas": true},
-						func(res: Dictionary) -> void:
-							_pending_requests.erase(req_cc)
-							var d_v: Variant = res.get("data", {})
-							if d_v is Dictionary and not (d_v as Dictionary).is_empty():
-								var d: Dictionary = d_v as Dictionary
-								if d.has("compounds") or d.has("reactions"):
-									VoxelCatalog.load_from_bridge(d)
-								_chunk_data_cache[req_cc] = d
-								var target_ch: VoxelChunk = get_chunk_node(req_cc)
-								if target_ch != null:
-									_build_chunk_from_cache(req_cc, target_ch, d, true)
-					)
+			var center_m := Vector3((float(cc.x) + 0.5) * chunk_span_m, 0.0, (float(cc.y) + 0.5) * chunk_span_m)
+			var sim_cc: Vector2i = _terrain_field.sim_cell_clamped(center_m)
+			var c_data: Dictionary = _sim_chunk_cache.get(sim_cc, {}) as Dictionary
+			if c_data.is_empty() and bridge != null:
+				_request_sim_cell(sim_cc, bridge)
 			_build_chunk_from_cache(cc, ch, c_data, false)
 
-	# Pass 2: Mesh newly spawned chunks and re-stitch immediate seam neighbors
 	if not spawned.is_empty():
 		var to_mesh: Dictionary = {}
 		for scc: Vector2i in spawned:
@@ -1193,6 +1131,12 @@ func ensure_stream_around(cx: int, cy: int, bridge: BridgeClient) -> void:
 			to_mesh[Vector2i(scc.x, scc.y - 1)] = true
 			to_mesh[Vector2i(scc.x - 1, scc.y - 1)] = true
 		_rebuild_touched_chunks(to_mesh)
+
+	var near_min_x: float = float(center_vc.x - STREAM_RADIUS) * chunk_span_m
+	var near_min_z: float = float(center_vc.y - STREAM_RADIUS) * chunk_span_m
+	var near_size: float = float(STREAM_RADIUS * 2 + 1) * chunk_span_m
+	var near_bounds := Rect2(near_min_x, near_min_z, near_size, near_size)
+	_far_field.update_around(_get_player_world_pos(), near_bounds)
 
 
 func _request_compounds_if_needed(bridge: BridgeClient) -> void:
@@ -1208,6 +1152,7 @@ func _request_compounds_if_needed(bridge: BridgeClient) -> void:
 		var payload: Variant = res.get("data", res)
 		if payload is Dictionary:
 			VoxelCatalog.load_from_bridge(payload as Dictionary)
+			_cid_meta_dirty = true
 			if VoxelCatalog.is_loaded_from_bridge():
 				_rebuild_all_loaded_chunks()
 			else:
@@ -1218,24 +1163,22 @@ func _request_compounds_if_needed(bridge: BridgeClient) -> void:
 
 
 func _rebuild_all_loaded_chunks() -> void:
+	var to_mesh: Dictionary = {}
 	for cc_v: Variant in chunk_nodes.keys():
 		var cc: Vector2i = cc_v as Vector2i
 		var ch: VoxelChunk = get_chunk_node(cc)
 		if ch != null:
-			var c_data: Dictionary = _chunk_data_cache.get(cc, _synth_placeholder_chunk(cc.x, cc.y)) as Dictionary
+			var c_data: Dictionary = _sim_chunk_cache.get(ch.sim_cell, {}) as Dictionary
 			_build_chunk_from_cache(cc, ch, c_data, false)
-	for cc_v: Variant in chunk_nodes.keys():
-		var ch: VoxelChunk = get_chunk_node(cc_v as Vector2i)
-		if ch != null:
-			ch.rebuild_mesh()
+			to_mesh[cc] = true
+	_rebuild_touched_chunks(to_mesh)
 
 
 func _build_chunk_from_cache(cc: Vector2i, ch: VoxelChunk, c_data: Dictionary, build_mesh_now: bool = true) -> void:
-	_clear_chunk_thermal_refs(cc)
 	ch.set_world_manager(self)
-	var ambient_k: float = float(c_data.get("temperature_K", _sample_overworld_temp(cc.x, cc.y)))
+	var ambient_k: float = float(c_data.get("temperature_K", _sample_overworld_temp(ch.sim_cell.x, ch.sim_cell.y)))
 	var edits: Dictionary = _voxel_edits.get(cc, {}) as Dictionary
-	ch.build_from_data(cc, overworld_data, c_data, edits, ambient_k, true)
+	ch.build_from_data(cc, overworld_data, c_data, edits, ambient_k, true, _terrain_field)
 
 	# Sync any sculpted border samples from already-loaded adjacent chunks
 	var n_xp: VoxelChunk = get_chunk_node(Vector2i(cc.x + 1, cc.y))
@@ -1254,48 +1197,12 @@ func _build_chunk_from_cache(cc: Vector2i, ch: VoxelChunk, c_data: Dictionary, b
 					ch.set_sdf(sx, sy, VoxelChunk.CHUNK_D, ns)
 
 	if build_mesh_now:
-		ch.rebuild_mesh()
 		var seam_neighbors: Dictionary = {}
+		seam_neighbors[cc] = true
 		seam_neighbors[Vector2i(cc.x - 1, cc.y)] = true
 		seam_neighbors[Vector2i(cc.x, cc.y - 1)] = true
 		seam_neighbors[Vector2i(cc.x - 1, cc.y - 1)] = true
 		_rebuild_touched_chunks(seam_neighbors)
-
-	for hloc: Vector3i in ch.get_hearth_locals():
-		var wpos := Vector3i(cc.x * VoxelChunk.CHUNK_W + hloc.x, hloc.y, cc.y * VoxelChunk.CHUNK_D + hloc.z)
-		_hearth_voxels[wpos] = true
-		_active_thermal_cells[wpos] = true
-
-	for ek: Variant in edits.keys():
-		var parts: PackedStringArray = String(ek).split(",")
-		if parts.size() == 3:
-			var ev: Variant = edits[ek]
-			if ev is Dictionary:
-				var ed: Dictionary = ev as Dictionary
-				var ecid: int = int(ed.get("cid", VoxelCatalog.AIR_CID))
-				var etemp: float = float(ed.get("temp_k", ambient_k))
-				if ecid != VoxelCatalog.AIR_CID and absf(etemp - ambient_k) > 2.0:
-					var wp := Vector3i(cc.x * VoxelChunk.CHUNK_W + int(parts[0]), int(parts[1]), cc.y * VoxelChunk.CHUNK_D + int(parts[2]))
-					_active_thermal_cells[wp] = true
-
-
-func _clear_chunk_thermal_refs(cc: Vector2i) -> void:
-	var min_x: int = cc.x * VoxelChunk.CHUNK_W
-	var max_x: int = min_x + VoxelChunk.CHUNK_W
-	var min_z: int = cc.y * VoxelChunk.CHUNK_D
-	var max_z: int = min_z + VoxelChunk.CHUNK_D
-
-	var h_keys: Array = _hearth_voxels.keys()
-	for hk: Variant in h_keys:
-		var wp: Vector3i = hk as Vector3i
-		if wp.x >= min_x and wp.x < max_x and wp.z >= min_z and wp.z < max_z:
-			_hearth_voxels.erase(wp)
-
-	var t_keys: Array = _active_thermal_cells.keys()
-	for tk: Variant in t_keys:
-		var wp: Vector3i = tk as Vector3i
-		if wp.x >= min_x and wp.x < max_x and wp.z >= min_z and wp.z < max_z:
-			_active_thermal_cells.erase(wp)
 
 
 func _sample_overworld_temp(cx: int, cy: int) -> float:
@@ -1309,27 +1216,6 @@ func _sample_overworld_temp(cx: int, cy: int) -> float:
 				return float(row[cx])
 	var planet: Dictionary = overworld_data.get("planet", {}) as Dictionary
 	return float(planet.get("mean_T_K", 290.0))
-
-
-func _synth_placeholder_chunk(cx: int, cy: int) -> Dictionary:
-	var zone_id: int = 5
-	var terrain: Dictionary = overworld_data.get("terrain", {}) as Dictionary
-	var zones: Array = terrain.get("zone_label", []) as Array
-	if cy >= 0 and cy < zones.size():
-		var zrow_v: Variant = zones[cy]
-		if zrow_v is Array:
-			var zrow: Array = zrow_v as Array
-			if cx >= 0 and cx < zrow.size():
-				zone_id = int(zrow[cx])
-	return {
-		"zone_id": zone_id,
-		"world_seed": int(overworld_data.get("world_seed", 1)),
-		"temperature_K": _sample_overworld_temp(cx, cy),
-		"tiles": [],
-		"props": [],
-		"actors": [],
-		"matter_deposits": [],
-	}
 
 
 func _spawn_debris(pos: Vector3, col: Color, count: int) -> void:
@@ -1422,8 +1308,6 @@ func export_state() -> Dictionary:
 
 func import_state(data: Dictionary) -> void:
 	_voxel_edits.clear()
-	_active_thermal_cells.clear()
-	_hearth_voxels.clear()
 
 	var ed_map_v: Variant = data.get("edits", {})
 	if ed_map_v is Dictionary:
@@ -1463,7 +1347,5 @@ func import_state(data: Dictionary) -> void:
 	player.set_creative(bool(data.get("creative_mode", false)))
 
 	var p_now: Vector3 = _get_player_world_pos()
-	var chunk_span_m: float = float(VoxelChunk.CHUNK_W) * VoxelChunk.VOXEL_SIZE
-	var pcx: int = floori(p_now.x / chunk_span_m)
-	var pcy: int = floori(p_now.z / chunk_span_m)
-	ensure_stream_around(pcx, pcy, null)
+	var p_sim: Vector2i = _terrain_field.sim_cell_clamped(p_now)
+	ensure_stream_around(p_sim.x, p_sim.y, null)

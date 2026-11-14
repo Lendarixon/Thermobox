@@ -1,0 +1,477 @@
+class_name MechanismRenderer
+extends Node3D
+
+## Constructivist low-poly flat-shaded renderer for physical mechanism records
+## produced by `thermobox/mechanisms.py` (producers, minerals, bodies).
+##
+## Supports bucketed MultiMeshInstance3D batching so 500+ producers and
+## minerals render in a handful of draw calls.
+
+var _shared_material: StandardMaterial3D = null
+var _mesh_cache: Dictionary = {}
+var _multimesh_nodes: Array[MultiMeshInstance3D] = []
+var _body_nodes: Array[Node3D] = []
+
+
+func _ensure_material() -> StandardMaterial3D:
+	if _shared_material == null:
+		_shared_material = StandardMaterial3D.new()
+		_shared_material.vertex_color_use_as_albedo = true
+		_shared_material.roughness = 0.86
+		_shared_material.metallic = 0.04
+		_shared_material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		_shared_material.cull_mode = BaseMaterial3D.CULL_BACK
+	return _shared_material
+
+
+func clear() -> void:
+	for mm in _multimesh_nodes:
+		if is_instance_valid(mm):
+			mm.queue_free()
+	_multimesh_nodes.clear()
+	for bn in _body_nodes:
+		if is_instance_valid(bn):
+			bn.queue_free()
+	_body_nodes.clear()
+
+
+func render_records(records: Array, cell_size_m: float = 16.0, terrain_height_fn: Callable = Callable()) -> void:
+	"""Batch-render an array of mechanism records using quantized MultiMesh buckets."""
+	clear()
+
+	# Group producers and minerals into quantized geometry buckets
+	var prod_buckets: Dictionary = {}
+	var min_buckets: Dictionary = {}
+
+	for item in records:
+		if not (item is Dictionary):
+			continue
+		var rec: Dictionary = item
+		var kind: String = String(rec.get("kind", ""))
+		if kind == "producer":
+			var bkey: String = _producer_bucket_key(rec)
+			if not prod_buckets.has(bkey):
+				prod_buckets[bkey] = {"sample": rec, "items": []}
+			(prod_buckets[bkey]["items"] as Array).append(rec)
+		elif kind == "mineral":
+			var mkey: String = _mineral_bucket_key(rec)
+			if not min_buckets.has(mkey):
+				min_buckets[mkey] = {"sample": rec, "items": []}
+			(min_buckets[mkey]["items"] as Array).append(rec)
+		elif kind == "body":
+			var body_node := build_body_node(rec)
+			var pos := _resolve_world_pos(rec, cell_size_m, terrain_height_fn)
+			body_node.position = pos
+			add_child(body_node)
+			_body_nodes.append(body_node)
+
+	# Emit MultiMeshInstance3D per producer bucket
+	for bkey in prod_buckets.keys():
+		var bucket: Dictionary = prod_buckets[bkey]
+		var sample: Dictionary = bucket["sample"]
+		var items: Array = bucket["items"]
+		var mesh: ArrayMesh = _get_or_build_producer_unit_mesh(bkey, sample)
+		_emit_multimesh_bucket(mesh, items, true, cell_size_m, terrain_height_fn)
+
+	# Emit MultiMeshInstance3D per mineral bucket
+	for mkey in min_buckets.keys():
+		var bucket: Dictionary = min_buckets[mkey]
+		var sample: Dictionary = bucket["sample"]
+		var items: Array = bucket["items"]
+		var mesh: ArrayMesh = _get_or_build_mineral_unit_mesh(mkey, sample)
+		_emit_multimesh_bucket(mesh, items, false, cell_size_m, terrain_height_fn)
+
+
+func _emit_multimesh_bucket(
+	mesh: ArrayMesh,
+	items: Array,
+	is_producer: bool,
+	cell_size_m: float,
+	terrain_height_fn: Callable
+) -> void:
+	if items.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = items.size()
+
+	for i in range(items.size()):
+		var rec: Dictionary = items[i]
+		var pos := _resolve_world_pos(rec, cell_size_m, terrain_height_fn)
+		var yaw: float = float(absi(hash(String(rec.get("id", str(i))))) % 628) * 0.01
+		var basis := Basis(Vector3.UP, yaw)
+		if is_producer:
+			var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
+			basis = basis.scaled(Vector3(h, h, h))
+		else:
+			var sz: float = maxf(0.02, float(rec.get("size_m", 0.4)))
+			basis = basis.scaled(Vector3(sz, sz, sz))
+		mm.set_instance_transform(i, Transform3D(basis, pos))
+		mm.set_instance_color(i, _record_color(rec))
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = _ensure_material()
+	add_child(mmi)
+	_multimesh_nodes.append(mmi)
+
+
+func _resolve_world_pos(rec: Dictionary, cell_size_m: float, terrain_height_fn: Callable) -> Vector3:
+	if rec.has("world_pos") and rec["world_pos"] is Array and (rec["world_pos"] as Array).size() >= 3:
+		var wp: Array = rec["world_pos"]
+		return Vector3(float(wp[0]), float(wp[1]), float(wp[2]))
+	var pl: Array = rec.get("pos_local", [0.5, 0.5])
+	var lx: float = float(pl[0]) * cell_size_m if pl.size() > 0 else cell_size_m * 0.5
+	var lz: float = float(pl[1]) * cell_size_m if pl.size() > 1 else cell_size_m * 0.5
+	var ly: float = 0.0
+	if terrain_height_fn.is_valid():
+		ly = float(terrain_height_fn.call(lx, lz))
+	return Vector3(lx, ly, lz)
+
+
+func _record_color(rec: Dictionary) -> Color:
+	var rgb: Array = rec.get("color_rgb", [0.5, 0.6, 0.5])
+	if rgb.size() >= 3:
+		return Color(float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
+	return Color(0.55, 0.6, 0.55, 1.0)
+
+
+# ---------------------------------------------------------------------------
+# Quantized Bucket Keys
+# ---------------------------------------------------------------------------
+
+func _producer_bucket_key(rec: Dictionary) -> String:
+	var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
+	var br: int = clampi(int(rec.get("branching", 0)), 0, 8)
+	var stem_ratio: float = clampf(float(rec.get("stem_radius_m", 0.05)) / h, 0.015, 0.35)
+	var crown_ratio: float = clampf(float(rec.get("crown_radius_m", 0.25)) / h, 0.08, 1.2)
+	var q_stem: int = int(round(stem_ratio * 25.0))
+	var q_crown: int = int(round(crown_ratio * 10.0))
+	return "p_%d_%d_%d" % [br, q_stem, q_crown]
+
+
+func _mineral_bucket_key(rec: Dictionary) -> String:
+	var cl: String = String(rec.get("cleavage", "cubic"))
+	var axes: Array = rec.get("cleavage_axes", [1.0, 1.0, 1.0])
+	var ax: int = int(round(float(axes[0]) * 4.0)) if axes.size() > 0 else 4
+	var ay: int = int(round(float(axes[1]) * 4.0)) if axes.size() > 1 else 4
+	var az: int = int(round(float(axes[2]) * 4.0)) if axes.size() > 2 else 4
+	return "m_%s_%d_%d_%d" % [cl, ax, ay, az]
+
+
+# ---------------------------------------------------------------------------
+# Unit-Scaled Procedural Low-Poly Mesh Builders
+# ---------------------------------------------------------------------------
+
+func _get_or_build_producer_unit_mesh(bkey: String, sample: Dictionary) -> ArrayMesh:
+	if _mesh_cache.has(bkey):
+		return _mesh_cache[bkey] as ArrayMesh
+	var mesh := build_producer_mesh(sample, true)
+	_mesh_cache[bkey] = mesh
+	return mesh
+
+
+func _get_or_build_mineral_unit_mesh(mkey: String, sample: Dictionary) -> ArrayMesh:
+	if _mesh_cache.has(mkey):
+		return _mesh_cache[mkey] as ArrayMesh
+	var mesh := build_mineral_mesh(sample, true)
+	_mesh_cache[mkey] = mesh
+	return mesh
+
+
+func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMesh:
+	"""Build flat-shaded low-poly trunk + branches + icosahedron crown cluster."""
+	var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
+	var inv_h: float = (1.0 / h) if unit_height else 1.0
+	var stem_r: float = clampf(float(rec.get("stem_radius_m", 0.05)) * inv_h, 0.018, 0.35)
+	var crown_r: float = clampf(float(rec.get("crown_radius_m", 0.25)) * inv_h, 0.08, 1.2)
+	var trunk_h: float = 1.0 if unit_height else h
+	var br: int = clampi(int(rec.get("branching", 0)), 0, 8)
+
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+
+	# Trunk color is slightly darker/warmer than photosynthetic crown
+	var trunk_col := Color(0.68, 0.62, 0.58, 1.0)
+	var crown_col := Color(1.0, 1.0, 1.0, 1.0)
+
+	# Main tapered trunk cylinder (6 sides for crisp low-poly look)
+	_append_tapered_cylinder(
+		verts, norms, cols,
+		Vector3.ZERO,
+		Vector3(0.0, trunk_h * 0.85, 0.0),
+		stem_r * 1.15,
+		stem_r * 0.65,
+		6,
+		trunk_col
+	)
+
+	# Branches + sub-crowns
+	for bi in range(br):
+		var frac: float = 0.42 + 0.42 * (float(bi) / maxf(1.0, float(br)))
+		var ang: float = float(bi) * 2.399963  # golden angle
+		var b_start := Vector3(0.0, trunk_h * frac, 0.0)
+		var b_len: float = trunk_h * (0.28 + 0.14 * (1.0 - frac)) + crown_r * 0.45
+		var b_end := b_start + Vector3(cos(ang) * b_len, b_len * 0.65, sin(ang) * b_len)
+		_append_tapered_cylinder(
+			verts, norms, cols,
+			b_start, b_end,
+			stem_r * 0.55, stem_r * 0.28,
+			5, trunk_col
+		)
+		_append_icosahedron(
+			verts, norms, cols,
+			b_end,
+			Vector3.ONE * (crown_r * 0.62),
+			crown_col
+		)
+
+	# Primary apex crown icosahedron (or low cushion for mat/herb)
+	var apex_pos := Vector3(0.0, trunk_h * 0.88 + crown_r * 0.25, 0.0)
+	var apex_scale := Vector3(crown_r, crown_r * (0.55 if br == 0 else 0.82), crown_r)
+	_append_icosahedron(verts, norms, cols, apex_pos, apex_scale, crown_col)
+
+	return _finalize_array_mesh(verts, norms, cols)
+
+
+func build_mineral_mesh(rec: Dictionary, unit_size: bool = false) -> ArrayMesh:
+	"""Build flat-shaded deformed convex polyhedron matching cleavage habit."""
+	var sz: float = 1.0 if unit_size else maxf(0.02, float(rec.get("size_m", 0.4)))
+	var axes_arr: Array = rec.get("cleavage_axes", [1.0, 1.0, 1.0])
+	var ax: float = float(axes_arr[0]) if axes_arr.size() > 0 else 1.0
+	var ay: float = float(axes_arr[1]) if axes_arr.size() > 1 else 1.0
+	var az: float = float(axes_arr[2]) if axes_arr.size() > 2 else 1.0
+	var cl: String = String(rec.get("cleavage", "cubic"))
+
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+
+	var base_scale := Vector3(ax, ay, az) * (sz * 0.5)
+	var center := Vector3(0.0, base_scale.y * 0.65, 0.0)
+	var col := Color(1.0, 1.0, 1.0, 1.0)
+
+	# Deterministic facet perturbation based on cleavage habit
+	if cl == "prismatic":
+		_append_tapered_cylinder(
+			verts, norms, cols,
+			Vector3.ZERO, Vector3(0.0, base_scale.y * 2.0, 0.0),
+			maxf(base_scale.x, base_scale.z),
+			maxf(base_scale.x, base_scale.z) * 0.35,
+			6, col
+		)
+	else:
+		_append_deformed_icosahedron(verts, norms, cols, center, base_scale, cl, col)
+
+	return _finalize_array_mesh(verts, norms, cols)
+
+
+func build_body_node(rec: Dictionary) -> Node3D:
+	"""Build an articulated low-poly capsule organism from `body_shape` (no spacesuit)."""
+	var root := Node3D.new()
+	var col := _record_color(rec)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = 0.78
+
+	var torso_r: float = maxf(0.04, float(rec.get("torso_radius_m", 0.18)))
+	var torso_h: float = maxf(0.10, float(rec.get("torso_height_m", 0.65)))
+	var limb_r: float = maxf(0.02, float(rec.get("limb_radius_m", 0.06)))
+	var limb_l: float = maxf(0.08, float(rec.get("limb_length_m", 0.65)))
+	var n_sup: int = clampi(int(rec.get("n_supports", 2)), 2, 6)
+
+	# Torso capsule
+	var torso_mesh := CapsuleMesh.new()
+	torso_mesh.radius = torso_r
+	torso_mesh.height = torso_h + torso_r * 2.0
+	torso_mesh.radial_segments = 8
+	torso_mesh.rings = 2
+	var torso_inst := MeshInstance3D.new()
+	torso_inst.mesh = torso_mesh
+	torso_inst.material_override = mat
+	torso_inst.position = Vector3(0.0, limb_l + torso_h * 0.5, 0.0)
+	root.add_child(torso_inst)
+
+	# Cranial/sensory capsule
+	var head_mesh := CapsuleMesh.new()
+	head_mesh.radius = torso_r * 0.58
+	head_mesh.height = torso_r * 1.4
+	head_mesh.radial_segments = 8
+	head_mesh.rings = 1
+	var head_inst := MeshInstance3D.new()
+	head_inst.mesh = head_mesh
+	head_inst.material_override = mat
+	head_inst.position = Vector3(0.0, limb_l + torso_h + torso_r * 0.85, 0.0)
+	root.add_child(head_inst)
+
+	# Support limbs arranged radially around torso base
+	var limb_mesh := CapsuleMesh.new()
+	limb_mesh.radius = limb_r
+	limb_mesh.height = limb_l
+	limb_mesh.radial_segments = 6
+	limb_mesh.rings = 1
+	for i in range(n_sup):
+		var ang: float = (float(i) / float(n_sup)) * TAU + (0.0 if n_sup == 2 else 0.4)
+		var l_inst := MeshInstance3D.new()
+		l_inst.mesh = limb_mesh
+		l_inst.material_override = mat
+		var offset_r: float = torso_r * (0.75 if n_sup == 2 else 1.15)
+		l_inst.position = Vector3(cos(ang) * offset_r, limb_l * 0.5, sin(ang) * offset_r)
+		root.add_child(l_inst)
+
+	return root
+
+
+# ---------------------------------------------------------------------------
+# Low-Level Flat-Shaded Geometry Helpers
+# ---------------------------------------------------------------------------
+
+func _finalize_array_mesh(verts: PackedVector3Array, norms: PackedVector3Array, cols: PackedColorArray) -> ArrayMesh:
+	var arr: Array = []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = norms
+	arr[Mesh.ARRAY_COLOR] = cols
+	var mesh := ArrayMesh.new()
+	if verts.size() > 0:
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return mesh
+
+
+func _push_flat_tri(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	outward_hint: Vector3,
+	col: Color
+) -> void:
+	# In Godot 4 (CW front-face), (c - a).cross(b - a) points outward.
+	var n: Vector3 = (c - a).cross(b - a)
+	if n.length_squared() < 1e-12:
+		return
+	if n.dot(outward_hint) < 0.0:
+		var tmp: Vector3 = b
+		b = c
+		c = tmp
+		n = -n
+	n = n.normalized()
+	verts.append(a)
+	verts.append(b)
+	verts.append(c)
+	norms.append(n)
+	norms.append(n)
+	norms.append(n)
+	cols.append(col)
+	cols.append(col)
+	cols.append(col)
+
+
+func _append_tapered_cylinder(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	p0: Vector3,
+	p1: Vector3,
+	r0: float,
+	r1: float,
+	sides: int,
+	col: Color
+) -> void:
+	var axis: Vector3 = p1 - p0
+	var length: float = axis.length()
+	if length < 1e-6:
+		return
+	var dir: Vector3 = axis / length
+	var ref: Vector3 = Vector3.RIGHT if absf(dir.y) > 0.9 else Vector3.UP
+	var tangent: Vector3 = dir.cross(ref).normalized()
+	var bitangent: Vector3 = dir.cross(tangent).normalized()
+	var mid: Vector3 = (p0 + p1) * 0.5
+
+	for i in range(sides):
+		var a0: float = (float(i) / float(sides)) * TAU
+		var a1: float = (float(i + 1) / float(sides)) * TAU
+		var d0: Vector3 = tangent * cos(a0) + bitangent * sin(a0)
+		var d1: Vector3 = tangent * cos(a1) + bitangent * sin(a1)
+		var b0: Vector3 = p0 + d0 * r0
+		var b1: Vector3 = p0 + d1 * r0
+		var t0: Vector3 = p1 + d0 * r1
+		var t1: Vector3 = p1 + d1 * r1
+		var out_dir: Vector3 = (d0 + d1) * 0.5
+		_push_flat_tri(verts, norms, cols, b0, t0, t1, out_dir, col)
+		_push_flat_tri(verts, norms, cols, b0, t1, b1, out_dir, col)
+		# Top cap
+		_push_flat_tri(verts, norms, cols, p1, t1, t0, dir, col)
+		# Bottom cap
+		_push_flat_tri(verts, norms, cols, p0, b0, b1, -dir, col)
+	var _unused := mid
+
+
+const _ICO_PHI: float = 1.61803398875
+const _ICO_VERTS: Array[Vector3] = [
+	Vector3(-1, _ICO_PHI, 0), Vector3(1, _ICO_PHI, 0), Vector3(-1, -_ICO_PHI, 0), Vector3(1, -_ICO_PHI, 0),
+	Vector3(0, -1, _ICO_PHI), Vector3(0, 1, _ICO_PHI), Vector3(0, -1, -_ICO_PHI), Vector3(0, 1, -_ICO_PHI),
+	Vector3(_ICO_PHI, 0, -1), Vector3(_ICO_PHI, 0, 1), Vector3(-_ICO_PHI, 0, -1), Vector3(-_ICO_PHI, 0, 1),
+]
+const _ICO_FACES: Array[Vector3i] = [
+	Vector3i(0, 11, 5), Vector3i(0, 5, 1), Vector3i(0, 1, 7), Vector3i(0, 7, 10), Vector3i(0, 10, 11),
+	Vector3i(1, 5, 9), Vector3i(5, 11, 4), Vector3i(11, 10, 2), Vector3i(10, 7, 6), Vector3i(7, 1, 8),
+	Vector3i(3, 9, 4), Vector3i(3, 4, 2), Vector3i(3, 2, 6), Vector3i(3, 6, 8), Vector3i(3, 8, 9),
+	Vector3i(4, 9, 5), Vector3i(2, 4, 11), Vector3i(6, 2, 10), Vector3i(8, 6, 7), Vector3i(9, 8, 1),
+]
+
+
+func _append_icosahedron(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	center: Vector3,
+	scale_v: Vector3,
+	col: Color
+) -> void:
+	for f in _ICO_FACES:
+		var va: Vector3 = _ICO_VERTS[f.x].normalized() * scale_v + center
+		var vb: Vector3 = _ICO_VERTS[f.y].normalized() * scale_v + center
+		var vc: Vector3 = _ICO_VERTS[f.z].normalized() * scale_v + center
+		var out_dir: Vector3 = ((va + vb + vc) / 3.0) - center
+		_push_flat_tri(verts, norms, cols, va, vb, vc, out_dir, col)
+
+
+func _append_deformed_icosahedron(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	center: Vector3,
+	scale_v: Vector3,
+	cleavage: String,
+	col: Color
+) -> void:
+	var pts: Array[Vector3] = []
+	for i in range(_ICO_VERTS.size()):
+		var v: Vector3 = _ICO_VERTS[i].normalized()
+		if cleavage == "tabular":
+			v.y = clampf(v.y, -0.55, 0.55)
+		elif cleavage == "cubic":
+			v = Vector3(
+				signf(v.x) * pow(absf(v.x), 0.7),
+				signf(v.y) * pow(absf(v.y), 0.7),
+				signf(v.z) * pow(absf(v.z), 0.7)
+			)
+		elif cleavage == "conchoidal":
+			var ripple: float = 1.0 + 0.18 * sin(float(i) * 2.1)
+			v *= ripple
+		else:
+			v *= 0.85 + 0.25 * float((i * 7) % 5) / 4.0
+		pts.append(v * scale_v + center)
+
+	for f in _ICO_FACES:
+		var va: Vector3 = pts[f.x]
+		var vb: Vector3 = pts[f.y]
+		var vc: Vector3 = pts[f.z]
+		var out_dir: Vector3 = ((va + vb + vc) / 3.0) - center
+		_push_flat_tri(verts, norms, cols, va, vb, vc, out_dir, col)

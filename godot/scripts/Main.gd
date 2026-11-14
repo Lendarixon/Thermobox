@@ -5,12 +5,11 @@ const PROP_KEYS: Array[String] = [
 	"stability", "threshold", "retention", "power", "defense",
 ]
 const ROLE_KEYS: Array[String] = ["move", "carry", "harvest", "store", "react", "defend"]
-const SPEED_INTERVALS: Array[float] = [0.45, 0.22, 0.09]
-const SPEED_LABELS: Array[String] = ["1x", "2x", "5x"]
+const SPEED_INTERVALS: Array[float] = [0.50, 0.14, 0.04]
+const SPEED_LABELS: Array[String] = ["1×", "4×", "16×"]
 
 var bridge: BridgeClient = BridgeClient.new()
 var world: VoxelWorldManager = VoxelWorldManager.new()
-var overworld_view: OverworldView = OverworldView.new()
 
 var _viewport_container: SubViewportContainer = SubViewportContainer.new()
 var _subviewport: SubViewport = SubViewport.new()
@@ -21,9 +20,15 @@ var _speed_idx: int = 0
 var _busy_step: bool = false
 var _world_spawned: bool = false
 var _world_reset_done: bool = false
+var _player_was_alive: bool = false
+
+var _walking_to_cell: bool = false
+var _walk_target: Vector2i = Vector2i(-1, -1)
+var _walk_accum: float = 0.0
 
 var _screenshot_path: String = ""
 var _step_before_shot: int = 0
+var _open_ui_arg: String = ""
 var _shot_pending: bool = false
 
 var _status_data: Dictionary = {}
@@ -46,9 +51,10 @@ var _aim_temp_k: float = 288.15
 var _selected_actor_data: Dictionary = {}
 var _selected_target_id: int = -1
 
-# Minimal corner HUD widgets (>91% open 3D viewport)
+# Minimal corner HUD widgets (>88% open 3D viewport)
 var _crosshair: Control = Control.new()
 var _lbl_zone_meta: Label = Label.new()
+var _lbl_clock_sub: Label = Label.new()
 var _btn_mode: Button = Button.new()
 var _btn_play: Button = Button.new()
 var _btn_speed: Button = Button.new()
@@ -56,9 +62,16 @@ var _btn_time: Button = Button.new()
 
 var _lbl_aim: Label = Label.new()
 
-var _lbl_telemetry: Label = Label.new()
+var _trpg_stat_labels: Dictionary = {}
+var _lbl_telemetry_sub: Label = Label.new()
 var _lbl_goal_pill: Label = Label.new()
 var _btn_autopilot: Button = Button.new()
+var _btn_lang: Button = Button.new()
+var _btn_hints_toggle: Button = Button.new()
+
+var _needs_panel: BodyNeedsPanel = BodyNeedsPanel.new()
+var _event_feed: EventFeedPanel = EventFeedPanel.new()
+var _hints_panel: ContextualHints = ContextualHints.new()
 
 var _hotbar_panel: PanelContainer = PanelContainer.new()
 var _hotbar_btns: Array[Button] = []
@@ -81,14 +94,14 @@ var _matter_modal: PanelContainer = PanelContainer.new()
 var _lbl_matter_title: Label = Label.new()
 var _matter_body: VBoxContainer = VBoxContainer.new()
 
-var _map_modal: PanelContainer = PanelContainer.new()
-var _lbl_map_meta: Label = Label.new()
-
-var _chronicle_modal: PanelContainer = PanelContainer.new()
-var _txt_chronicle: RichTextLabel = RichTextLabel.new()
+var _map_modal: OverworldMapModal = OverworldMapModal.new()
+var _chronicle_modal: ChronicleModal = ChronicleModal.new()
+var _agent_modal: AgentCardModal = AgentCardModal.new()
+var _death_modal: DeathRecapModal = DeathRecapModal.new()
 
 var _settings_modal: PanelContainer = PanelContainer.new()
 var _help_modal: PanelContainer = PanelContainer.new()
+var _htxt_help: RichTextLabel = RichTextLabel.new()
 var _new_world_modal: PanelContainer = PanelContainer.new()
 var _spin_seed: SpinBox = SpinBox.new()
 var _opt_size: OptionButton = OptionButton.new()
@@ -118,7 +131,7 @@ func _ready() -> void:
 	_build_ui()
 	_rebuild_hotbar_from_sim()
 	_refresh_hotbar_ui()
-	_toast("Запуск Thermobox Sim Bridge на порту %d..." % bridge.port, "#74c0fc")
+	_toast(Loc.t("msg_bridge_start", [bridge.port]), "#74c0fc")
 	bridge.start_bridge()
 
 
@@ -133,6 +146,8 @@ func _parse_screenshot_args() -> void:
 			_screenshot_path = arg.substr(13)
 		elif arg.begins_with("--step-before-shot="):
 			_step_before_shot = int(arg.substr(19))
+		elif arg.begins_with("--open-ui="):
+			_open_ui_arg = arg.substr(10).strip_edges().to_lower()
 
 
 func _save_dir_path() -> String:
@@ -172,6 +187,7 @@ func _build_ui() -> void:
 	_build_top_left_badge(hud)
 	_build_top_center_aim_pill(hud)
 	_build_top_right_pill(hud)
+	_build_side_panels(hud)
 	_build_hotbar_hud(hud)
 	_build_toast_feed(hud)
 	_build_modals(hud)
@@ -198,36 +214,42 @@ func _build_top_left_badge(parent: Control) -> void:
 	parent.add_child(card)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 4)
+	v.add_theme_constant_override("separation", 3)
 	card.add_child(v)
 
-	_lbl_zone_meta.text = "Зона: —  (0,0)  288.2 K  t=0"
+	_lbl_zone_meta.text = "Plain • (0,0) • 288.2K"
 	_lbl_zone_meta.add_theme_font_size_override("font_size", 11)
 	_lbl_zone_meta.add_theme_color_override("font_color", Color("#dbeafe"))
 	v.add_child(_lbl_zone_meta)
+
+	_lbl_clock_sub.text = "Day 1 • 00:00 (t=0) • 1 tick = 1 hour"
+	_lbl_clock_sub.add_theme_font_size_override("font_size", 10)
+	_lbl_clock_sub.add_theme_color_override("font_color", Color("#93c5fd"))
+	v.add_child(_lbl_clock_sub)
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
 	v.add_child(row)
 
-	_btn_mode.text = "Выжив [F2]"
+	_btn_mode.text = Loc.t("mode_surv")
 	_btn_mode.add_theme_font_size_override("font_size", 10)
 	ThemeHelper.style_button(_btn_mode, Color("#1b4332"))
 	_btn_mode.pressed.connect(_toggle_game_mode)
 	row.add_child(_btn_mode)
 
-	_btn_play.text = "Пуск [Enter]"
+	_btn_play.text = Loc.t("play")
 	_btn_play.add_theme_font_size_override("font_size", 10)
 	ThemeHelper.style_button(_btn_play, Color("#184e43"))
 	_btn_play.pressed.connect(_toggle_autoplay)
 	row.add_child(_btn_play)
 
-	_btn_speed.text = "1x"
+	_btn_speed.text = SPEED_LABELS[_speed_idx]
+	_btn_speed.tooltip_text = Loc.t("tick_hour_note")
 	_btn_speed.add_theme_font_size_override("font_size", 10)
 	_btn_speed.pressed.connect(_cycle_speed)
 	row.add_child(_btn_speed)
 
-	_btn_time.text = "День [T]"
+	_btn_time.text = Loc.t("tod_day")
 	_btn_time.add_theme_font_size_override("font_size", 10)
 	ThemeHelper.style_button(_btn_time, Color("#243b55"))
 	_btn_time.pressed.connect(_cycle_time_of_day)
@@ -251,7 +273,7 @@ func _build_top_center_aim_pill(parent: Control) -> void:
 	)
 	wrap.add_child(pill)
 
-	_lbl_aim.text = "[ЛКМ] Добыть  [ПКМ] Ставить  [R] Реакция"
+	_lbl_aim.text = Loc.t("aim_default")
 	_lbl_aim.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lbl_aim.add_theme_font_size_override("font_size", 11)
 	_lbl_aim.add_theme_color_override("font_color", Color("#e2e8f0"))
@@ -262,7 +284,7 @@ func _build_top_right_pill(parent: Control) -> void:
 	var card := PanelContainer.new()
 	card.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	card.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	card.offset_left = -380
+	card.offset_left = -430
 	card.offset_top = 10
 	card.offset_right = -10
 	card.add_theme_stylebox_override(
@@ -272,65 +294,108 @@ func _build_top_right_pill(parent: Control) -> void:
 	parent.add_child(card)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 3)
+	v.add_theme_constant_override("separation", 4)
 	card.add_child(v)
 
-	_lbl_telemetry.text = "HP 100%  •  0.0 кДж  •  0.0 кг"
-	_lbl_telemetry.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_lbl_telemetry.add_theme_font_size_override("font_size", 11)
-	_lbl_telemetry.add_theme_color_override("font_color", Color("#a5f3fc"))
-	v.add_child(_lbl_telemetry)
+	# Reverse-TRPG x/128 # y sensor badges (hover for causal SI breakdown)
+	var trpg_row := HBoxContainer.new()
+	trpg_row.alignment = BoxContainer.ALIGNMENT_END
+	trpg_row.add_theme_constant_override("separation", 6)
+	v.add_child(trpg_row)
 
-	_lbl_goal_pill.text = "Цель 0/5: —"
+	_trpg_stat_labels.clear()
+	for abbr: String in ["VIT", "STA", "STR", "MET"]:
+		var pill := PanelContainer.new()
+		pill.mouse_filter = Control.MOUSE_FILTER_PASS
+		pill.add_theme_stylebox_override(
+			"panel",
+			ThemeHelper.make_panel_style(Color(0.08, 0.13, 0.21, 0.90), Color(0.30, 0.50, 0.72, 0.70), 6, 6, 2)
+		)
+		trpg_row.add_child(pill)
+
+		var lbl := Label.new()
+		lbl.text = "%s --/128" % abbr
+		lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+		lbl.add_theme_font_size_override("font_size", 10)
+		lbl.add_theme_color_override("font_color", Color("#a5f3fc") if abbr in ["VIT", "STA"] else Color("#cbd5e1"))
+		pill.add_child(lbl)
+		_trpg_stat_labels[abbr] = {"pill": pill, "label": lbl}
+
+	_lbl_telemetry_sub.text = "Lim:— • φ=1.00 • —"
+	_lbl_telemetry_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_lbl_telemetry_sub.add_theme_font_size_override("font_size", 10)
+	_lbl_telemetry_sub.add_theme_color_override("font_color", Color("#fde68a"))
+	v.add_child(_lbl_telemetry_sub)
+
+	_lbl_goal_pill.text = Loc.t("goals_fmt", [0, 5, "—"])
 	_lbl_goal_pill.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_lbl_goal_pill.clip_text = true
 	_lbl_goal_pill.add_theme_font_size_override("font_size", 10)
-	_lbl_goal_pill.add_theme_color_override("font_color", Color("#ffe066"))
+	_lbl_goal_pill.add_theme_color_override("font_color", Color("#99f6e4"))
 	v.add_child(_lbl_goal_pill)
 
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_END
 	row.add_theme_constant_override("separation", 4)
+	row.name = "TopNavRow"
 	v.add_child(row)
 
 	var b_map := Button.new()
-	b_map.text = "Карта [M]"
+	b_map.name = "BtnMap"
+	b_map.text = Loc.t("btn_map")
 	b_map.add_theme_font_size_override("font_size", 10)
 	b_map.pressed.connect(_toggle_map_modal)
 	row.add_child(b_map)
 
 	var b_chr := Button.new()
-	b_chr.text = "Хроника [N]"
+	b_chr.name = "BtnChron"
+	b_chr.text = Loc.t("btn_chronicle")
 	b_chr.add_theme_font_size_override("font_size", 10)
 	b_chr.pressed.connect(_toggle_chronicle_modal)
 	row.add_child(b_chr)
 
 	var b_cat := Button.new()
-	b_cat.text = "Соед [B]"
+	b_cat.name = "BtnCat"
+	b_cat.text = Loc.t("btn_catalog")
 	b_cat.add_theme_font_size_override("font_size", 10)
 	ThemeHelper.style_button(b_cat, Color("#3b2d54"))
 	b_cat.pressed.connect(_toggle_catalog_modal)
 	row.add_child(b_cat)
 
 	var b_sci := Button.new()
-	b_sci.text = "Наука [Tab]"
+	b_sci.name = "BtnSci"
+	b_sci.text = Loc.t("btn_science")
 	b_sci.add_theme_font_size_override("font_size", 10)
 	b_sci.pressed.connect(_toggle_science_modal)
 	row.add_child(b_sci)
 
 	var b_lab := Button.new()
-	b_lab.text = "Лаб [E]"
+	b_lab.name = "BtnLab"
+	b_lab.text = Loc.t("btn_lab")
 	b_lab.add_theme_font_size_override("font_size", 10)
 	ThemeHelper.style_button(b_lab, Color("#4c285e"))
 	b_lab.pressed.connect(_toggle_matter_modal)
 	row.add_child(b_lab)
 
 	var b_esc := Button.new()
-	b_esc.text = "Меню [Esc]"
+	b_esc.name = "BtnMenu"
+	b_esc.text = Loc.t("btn_menu")
 	b_esc.add_theme_font_size_override("font_size", 10)
 	ThemeHelper.style_button(b_esc, Color("#243b55"))
 	b_esc.pressed.connect(_toggle_settings_modal)
 	row.add_child(b_esc)
+
+
+func _build_side_panels(parent: Control) -> void:
+	_needs_panel.harvest_requested.connect(_harvest_limiting_element)
+	_needs_panel.consume_requested.connect(_consume_best_food)
+	_needs_panel.focus_map_cell.connect(_open_map_at_cell)
+	parent.add_child(_needs_panel)
+
+	_event_feed.event_clicked.connect(_open_map_at_cell)
+	parent.add_child(_event_feed)
+
+	parent.add_child(_hints_panel)
 
 
 func _build_hotbar_hud(parent: Control) -> void:
@@ -550,58 +615,31 @@ func _build_modals(parent: Control) -> void:
 	_matter_body.add_theme_constant_override("separation", 8)
 	mscroll.add_child(_matter_body)
 
-	# 4. [M] Overworld Map Modal
-	_configure_center_modal(_map_modal, 380.0, 410.0, Color("#38bdf8"))
+	# 4. [M] Overworld Map Modal (lenses, cell card, walk-to)
+	_map_modal.close_requested.connect(_close_all_modals)
+	_map_modal.cell_inspected.connect(_on_overworld_cell_selected)
+	_map_modal.walk_to_requested.connect(_start_walk_to_cell)
+	_map_modal.stop_walk_requested.connect(_stop_walk_to_cell)
+	_map_modal.agent_clicked.connect(_open_agent_card_by_idx)
 	parent.add_child(_map_modal)
 
-	var map_v := VBoxContainer.new()
-	map_v.add_theme_constant_override("separation", 8)
-	_map_modal.add_child(map_v)
-	var map_hdr := HBoxContainer.new()
-	map_v.add_child(map_hdr)
-	var map_t := Label.new()
-	map_t.text = "Карта мира (Overworld)"
-	map_t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	map_t.add_theme_font_size_override("font_size", 14)
-	map_t.add_theme_color_override("font_color", Color("#8fd8ea"))
-	map_hdr.add_child(map_t)
-	var b_mapc := Button.new()
-	b_mapc.text = "Закрыть [M]"
-	b_mapc.pressed.connect(_close_all_modals)
-	map_hdr.add_child(b_mapc)
-
-	overworld_view.custom_minimum_size = Vector2(310, 310)
-	overworld_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	overworld_view.cell_selected.connect(_on_overworld_cell_selected)
-	map_v.add_child(overworld_view)
-
-	_lbl_map_meta.text = "Кликните на клетку для перехода в чанк"
-	_lbl_map_meta.add_theme_font_size_override("font_size", 11)
-	_lbl_map_meta.add_theme_color_override("font_color", Color("#cbd5e1"))
-	map_v.add_child(_lbl_map_meta)
-
-	# 5. [N] Chronicle Modal
-	_configure_center_modal(_chronicle_modal, 560.0, 380.0, Color("#a78bfa"))
+	# 5. [L / N] World Chronicle Modal
+	_chronicle_modal.close_requested.connect(_close_all_modals)
 	parent.add_child(_chronicle_modal)
 
-	var chrv := VBoxContainer.new()
-	chrv.add_theme_constant_override("separation", 8)
-	_chronicle_modal.add_child(chrv)
-	var chrhdr := HBoxContainer.new()
-	chrv.add_child(chrhdr)
-	var chrt := Label.new()
-	chrt.text = "Хроника мира и ключевые события [N]"
-	chrt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	chrt.add_theme_font_size_override("font_size", 14)
-	chrt.add_theme_color_override("font_color", Color("#d0bfff"))
-	chrhdr.add_child(chrt)
-	var b_chrc := Button.new()
-	b_chrc.text = "Закрыть [N]"
-	b_chrc.pressed.connect(_close_all_modals)
-	chrhdr.add_child(b_chrc)
-	_txt_chronicle.bbcode_enabled = true
-	_txt_chronicle.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	chrv.add_child(_txt_chronicle)
+	# 5b. Agent Card Modal
+	_agent_modal.close_requested.connect(_close_all_modals)
+	_agent_modal.social_action_requested.connect(func(act_n: String, tid: int) -> void:
+		_selected_target_id = tid
+		_send_social_action(act_n)
+	)
+	_agent_modal.locate_on_map_requested.connect(_open_map_at_cell)
+	parent.add_child(_agent_modal)
+
+	# 5c. Death & Succession Modal
+	_death_modal.succeed_requested.connect(_request_succeed_player)
+	_death_modal.chronicle_requested.connect(_toggle_chronicle_modal)
+	parent.add_child(_death_modal)
 
 	# 6. [Esc] Settings & Pause Modal
 	_configure_center_modal(_settings_modal, 420.0, 380.0, Color("#74c0fc"))
@@ -666,10 +704,28 @@ func _build_modals(parent: Control) -> void:
 	)
 	setv.add_child(b_new)
 
+	_btn_lang.text = Loc.t("set_lang")
+	ThemeHelper.style_button(_btn_lang, Color("#1e3a5f"))
+	_btn_lang.pressed.connect(func() -> void:
+		Loc.toggle_lang()
+		_refresh_all_ui_language()
+	)
+	setv.add_child(_btn_lang)
+
+	_btn_hints_toggle.text = Loc.t("set_hints", [Loc.t("set_on") if _hints_panel.hints_enabled else Loc.t("set_off")])
+	_btn_hints_toggle.pressed.connect(func() -> void:
+		_hints_panel.hints_enabled = not _hints_panel.hints_enabled
+		if not _hints_panel.hints_enabled:
+			_hints_panel.visible = false
+		_btn_hints_toggle.text = Loc.t("set_hints", [Loc.t("set_on") if _hints_panel.hints_enabled else Loc.t("set_off")])
+	)
+	setv.add_child(_btn_hints_toggle)
+
 	var b_help_open := Button.new()
-	b_help_open.text = "Справка по управлению [F1]"
+	b_help_open.text = Loc.t("set_help")
 	b_help_open.pressed.connect(func() -> void:
 		_close_all_modals()
+		_htxt_help.text = Loc.t("help_body")
 		_help_modal.visible = true
 		_sync_modal_input_lock()
 	)
@@ -682,25 +738,12 @@ func _build_modals(parent: Control) -> void:
 	var hv := VBoxContainer.new()
 	hv.add_theme_constant_override("separation", 8)
 	_help_modal.add_child(hv)
-	var htxt := RichTextLabel.new()
-	htxt.bbcode_enabled = true
-	htxt.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	htxt.text = (
-		"[b]Thermobox 3D — Субвоксельная Химическая Песочница (0.5 м)[/b]\n\n"
-		+ "• [b]W A S D[/b] — шаг/бег (+Shift) | [b]Space[/b] — прыжок / плавание / 2xSpace полёт\n"
-		+ "• [b]Стрелки[/b], [b]Q / Z[/b], [b]ПКМ-перетаскивание[/b] или [b]L[/b] (захват) — вращение камеры\n"
-		+ "• [b]Колесо мыши / V[/b] — зум 3-е/1-е лицо | [b]1..9[/b] — слот хотбара\n"
-		+ "• [b]ЛКМ / G[/b] — добыть воксель 0.5м (или выбрать существо/флору)\n"
-		+ "• [b]ПКМ[/b] — поставить соединение из слота (списывает моль или Креатив)\n"
-		+ "• [b]R[/b] — запустить реальную реакцию Sim.chem на прицельном вокселе\n"
-		+ "• [b]E[/b] — Лаборатория материи, отложений, реакций и организма\n"
-		+ "• [b]B[/b] — Каталог соединений | [b]Tab[/b] — Наука (СИ / TRPG / Цели)\n"
-		+ "• [b]M[/b] — Карта мира | [b]N[/b] — Хроника | [b]F2[/b] — Выживание / Креатив | [b]F[/b] — Полёт\n"
-		+ "• [b]F5 / F9[/b] — Сохранение / Загрузка мира | [b]Esc[/b] — Меню / Настройки"
-	)
-	hv.add_child(htxt)
+	_htxt_help.bbcode_enabled = true
+	_htxt_help.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_htxt_help.text = Loc.t("help_body")
+	hv.add_child(_htxt_help)
 	var b_hc := Button.new()
-	b_hc.text = "Понятно [F1 / Esc]"
+	b_hc.text = Loc.t("help_ok")
 	b_hc.pressed.connect(_close_all_modals)
 	hv.add_child(b_hc)
 
@@ -760,6 +803,8 @@ func _any_modal_open() -> bool:
 		or _matter_modal.visible
 		or _map_modal.visible
 		or _chronicle_modal.visible
+		or _agent_modal.visible
+		or _death_modal.visible
 		or _settings_modal.visible
 		or _help_modal.visible
 		or _new_world_modal.visible
@@ -772,6 +817,8 @@ func _close_all_modals() -> void:
 	_matter_modal.visible = false
 	_map_modal.visible = false
 	_chronicle_modal.visible = false
+	_agent_modal.visible = false
+	_death_modal.visible = false
 	_settings_modal.visible = false
 	_help_modal.visible = false
 	_new_world_modal.visible = false
@@ -796,6 +843,12 @@ func _process(delta: float) -> void:
 		if _auto_accum >= SPEED_INTERVALS[_speed_idx]:
 			_auto_accum = 0.0
 			_step_ticks(1)
+
+	if _walking_to_cell and not _busy_step and bridge.is_bridge_ready():
+		_walk_accum += delta
+		if _walk_accum >= 0.25:
+			_walk_accum = 0.0
+			_step_walk_to_target()
 
 	if _world_spawned and world.player.input_enabled:
 		var use_center: bool = world.player.mouse_captured or world.player.first_person
@@ -835,6 +888,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif ke.keycode == KEY_N:
 				_toggle_chronicle_modal()
 				return
+			elif ke.keycode == KEY_L and not ke.ctrl_pressed:
+				_toggle_chronicle_modal()
+				return
 			elif ke.keycode == KEY_E:
 				_toggle_matter_modal()
 				return
@@ -857,8 +913,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					world.player.toggle_view_mode()
 					_toast("Вид: %s" % ("1-е лицо" if world.player.first_person else "3-е лицо"), "#bae6fd")
 				KEY_L:
-					world.player.set_mouse_capture(not world.player.mouse_captured)
-					_toast("Захват мыши: %s (Esc — выход)" % ("ВКЛ" if world.player.mouse_captured else "ВЫКЛ"), "#bae6fd")
+					if ke.ctrl_pressed:
+						world.player.set_mouse_capture(not world.player.mouse_captured)
+						_toast("Mouse capture: %s (Esc)" % ("ON" if world.player.mouse_captured else "OFF"), "#bae6fd")
 				KEY_T:
 					_cycle_time_of_day()
 				KEY_G:
@@ -920,7 +977,7 @@ func _handle_nonvoxel_primary_click() -> void:
 	if kind == "flora" or kind == "rock" or kind == "waste_drop" or kind == "player_drop":
 		_harvest_picked_prop(hit)
 	elif kind == "actor":
-		_open_matter_modal_for_actor(hit)
+		_open_agent_card(hit)
 
 
 # --- PlayerBody3D & VoxelWorldManager signals ---
@@ -1063,14 +1120,8 @@ func _on_chemistry_event(message: String, exothermic: bool) -> void:
 
 func _on_player_chunk_crossed(_old_chunk: Vector2i, new_chunk: Vector2i) -> void:
 	_viewed_cell = new_chunk
-	overworld_view.set_selected_cell(new_chunk)
+	_map_modal.overworld_view.set_selected_cell(new_chunk)
 	world.ensure_stream_around(new_chunk.x, new_chunk.y, bridge)
-	if bridge.is_bridge_ready():
-		bridge.request("chunk", {"cx": new_chunk.x, "cy": new_chunk.y, "grid_size": 16, "apply_deltas": true}, func(r_ch: Dictionary) -> void:
-			var ch_d: Dictionary = r_ch.get("data", {})
-			if not ch_d.is_empty():
-				_apply_chunk_snapshot(ch_d)
-		)
 	_update_zone_badge()
 
 
@@ -1135,12 +1186,11 @@ func _rebuild_hotbar_from_sim() -> void:
 	if all_ids.is_empty():
 		return
 
-	var ordered: Array[int] = []
-	var seen: Dictionary = {}
-
-	# 1. Real compounds currently held in player Sim cargo (inv)
+	# 1. Real compounds currently held in player Sim cargo (inv), sorted by mass (moles * molar_mass) desc
 	var pv: Dictionary = _player_data.get("view", {})
 	var inv_d: Dictionary = pv.get("inv", {})
+	var held_entries: Array[Dictionary] = []
+	var seen: Dictionary = {}
 	for raw_k: Variant in inv_d.keys():
 		var ks: String = String(raw_k)
 		if not ks.is_valid_int():
@@ -1148,44 +1198,26 @@ func _rebuild_hotbar_from_sim() -> void:
 		var cid_val: int = int(ks)
 		var qty_val: float = float(inv_d[raw_k])
 		if qty_val > 0.001 and VoxelCatalog.has_cid(cid_val) and not seen.has(cid_val):
-			ordered.append(cid_val)
+			var mm: float = maxf(1.0, float(VoxelCatalog.compound_info(cid_val).get("molar_mass", 18.0)))
+			held_entries.append({"cid": cid_val, "mass": qty_val * mm})
 			seen[cid_val] = true
 
-	# 2. Food compound + structural local compounds (deposits, stone, bio, water)
-	var food_cid: int = int(_player_data.get("food_cid", VoxelCatalog.find_cid_by_formula("C2H6O", 0)))
-	if VoxelCatalog.has_cid(food_cid) and not seen.has(food_cid):
-		ordered.append(food_cid)
-		seen[food_cid] = true
+	held_entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["mass"]) > float(b["mass"])
+	)
 
-	var cur_deps: Array[Dictionary] = _parse_matter_deposits(_current_chunk_data.get("matter_deposits", []))
-	for dep: Dictionary in cur_deps:
-		var dcid: int = int(dep.get("cid", -1))
-		if VoxelCatalog.has_cid(dcid) and not seen.has(dcid):
-			ordered.append(dcid)
-			seen[dcid] = true
+	var ordered: Array[int] = []
+	for item: Dictionary in held_entries:
+		ordered.append(int(item["cid"]))
 
-	for useful_cid: int in [
-		VoxelCatalog.primary_solid_cid(),
-		VoxelCatalog.water_cid(),
-		VoxelCatalog.find_cid_by_formula("Si2", -1),
-		VoxelCatalog.find_cid_by_formula("CH2O", -1),
-		VoxelCatalog.find_cid_by_formula("C2", -1),
-		VoxelCatalog.find_cid_by_formula("C2H4O2", -1),
-		VoxelCatalog.find_cid_by_formula("C", -1),
-		VoxelCatalog.find_cid_by_formula("S", -1),
-		VoxelCatalog.find_cid_by_formula("P", -1),
-	]:
-		if VoxelCatalog.has_cid(useful_cid) and not seen.has(useful_cid):
-			ordered.append(useful_cid)
-			seen[useful_cid] = true
+	# In Creative mode only, pad remaining slots from catalog so builders have all compounds handy
+	if world.player.creative_mode:
+		for cid_val: int in all_ids:
+			if not seen.has(cid_val):
+				ordered.append(cid_val)
+				seen[cid_val] = true
 
-	# 3. Remaining real Sim compounds
-	for cid_val: int in all_ids:
-		if not seen.has(cid_val):
-			ordered.append(cid_val)
-			seen[cid_val] = true
-
-	# Preserve pinned slots, update unpinned slots deterministically
+	# Preserve pinned slots, fill unpinned slots from ordered inventory
 	var used_in_bar: Dictionary = {}
 	for i: int in range(9):
 		if _hotbar_pinned[i] and VoxelCatalog.has_cid(_hotbar_cids[i]):
@@ -1202,8 +1234,6 @@ func _rebuild_hotbar_from_sim() -> void:
 			_hotbar_cids[i] = chosen
 			used_in_bar[chosen] = true
 			fill_cursor += 1
-		elif not all_ids.is_empty():
-			_hotbar_cids[i] = all_ids[i % all_ids.size()]
 		else:
 			_hotbar_cids[i] = -1
 
@@ -1223,7 +1253,7 @@ func _refresh_hotbar_ui() -> void:
 			var base_c: Color = VoxelCatalog.base_color(cid)
 			swatch.color = base_c
 			form_lbl.text = VoxelCatalog.formula(cid)
-			role_lbl.text = _ru_role_tag(VoxelCatalog.emergent_role_label(cid))
+			role_lbl.text = Loc.role_tag(VoxelCatalog.emergent_role_label(cid))
 			if world.player.creative_mode:
 				qty_lbl.text = "INF"
 			else:
@@ -1233,7 +1263,7 @@ func _refresh_hotbar_ui() -> void:
 		else:
 			swatch.color = Color("#334155")
 			form_lbl.text = "—"
-			role_lbl.text = "пусто"
+			role_lbl.text = Loc.t("empty")
 			qty_lbl.text = "0"
 
 		if i == _hotbar_idx:
@@ -1243,7 +1273,7 @@ func _refresh_hotbar_ui() -> void:
 
 
 func _populate_catalog_grid() -> void:
-	_lbl_catalog_title.text = "Каталог соединений Sim.chem и свойств (назначить в слот [%d])" % (_hotbar_idx + 1)
+	_lbl_catalog_title.text = Loc.t("cat_title", [_hotbar_idx + 1])
 	for child: Node in _catalog_grid.get_children():
 		child.queue_free()
 
@@ -1361,7 +1391,7 @@ func _refresh_matter_modal() -> void:
 	var cc: Vector2i = _viewed_cell
 	var cell_temp_k: float = _current_cell_temp_k()
 	var cell_temp_c: float = cell_temp_k - 273.15
-	_lbl_matter_title.text = "Лаборатория материи, реакций и организма — Чанк (%d, %d) • %.1f K (%.1f°C)" % [cc.x, cc.y, cell_temp_k, cell_temp_c]
+	_lbl_matter_title.text = "%s — (%d, %d) • %.1f K (%.1f°C)" % [Loc.t("lab_title"), cc.x, cc.y, cell_temp_k, cell_temp_c]
 
 	# 0a. Aimed 0.5m voxel compound inspection (if aiming at solid voxel)
 	if _aim_cid >= 0 and VoxelCatalog.has_cid(_aim_cid):
@@ -1711,18 +1741,19 @@ func _lab_catalyze_react(cid_a: int, cid_b: int, temp_k: float) -> void:
 func _toggle_game_mode() -> void:
 	var next_c: bool = not world.player.creative_mode
 	world.player.set_creative(next_c)
-	_btn_mode.text = "Креатив [F2]" if next_c else "Выжив [F2]"
+	_btn_mode.text = Loc.t("mode_crea") if next_c else Loc.t("mode_surv")
 	ThemeHelper.style_button(_btn_mode, Color("#5b2c6f") if next_c else Color("#1b4332"))
+	_rebuild_hotbar_from_sim()
 	_refresh_hotbar_ui()
 	_update_aim_banner()
-	_toast("Режим: %s" % ("КРЕАТИВ (беск. моли, [F]/2xSpace полёт)" if next_c else "ВЫЖИВАНИЕ (строгое сохранение массы)"), "#e9d8fd" if next_c else "#b2f2bb")
+	_toast("CREATIVE (∞ moles, [F]/2xSpace fly)" if next_c else "SURVIVAL (strict mass conservation)", "#e9d8fd" if next_c else "#b2f2bb")
 
 
 func _cycle_time_of_day() -> void:
 	var tod_label: String = world.cycle_day_night()
 	var parts: PackedStringArray = tod_label.split(" ")
-	_btn_time.text = "%s [T]" % (parts[0] if parts.size() > 0 else "День")
-	_toast("Время суток: %s" % tod_label, "#ffe066")
+	_btn_time.text = "%s [T]" % (parts[0] if parts.size() > 0 else "Day")
+	_toast("%s" % tod_label, "#ffe066")
 
 
 func _toggle_catalog_modal() -> void:
@@ -1764,7 +1795,9 @@ func _toggle_map_modal() -> void:
 	_map_modal.visible = next_vis
 	_sync_modal_input_lock()
 	if next_vis:
-		overworld_view.set_overworld(_overworld_data, _viewed_cell)
+		var pd: Dictionary = _player_data.get("derived", {})
+		var si: Dictionary = pd.get("si", {})
+		_map_modal.set_data(_overworld_data, _viewed_cell, String(si.get("limiting_element", "C")))
 		_update_zone_badge()
 
 
@@ -1786,7 +1819,7 @@ func _toggle_settings_modal() -> void:
 
 func _toggle_autoplay() -> void:
 	_auto_play = not _auto_play
-	_btn_play.text = "Пауза [Enter]" if _auto_play else "Пуск [Enter]"
+	_btn_play.text = Loc.t("pause") if _auto_play else Loc.t("play")
 	ThemeHelper.style_button(_btn_play, Color("#7c2d12") if _auto_play else Color("#184e43"))
 
 
@@ -1802,20 +1835,20 @@ func _toggle_autopilot_ai() -> void:
 	bridge.request("autopilot", {"enabled": next_val}, func(res: Dictionary) -> void:
 		var on: bool = bool(res.get("autopilot", next_val))
 		_update_autopilot_button(on)
-		_toast("ИИ-Автопилот: %s" % ("ВКЛ" if on else "ВЫКЛ"), "#a5f3fc")
+		_toast(Loc.t("set_autopilot", [Loc.t("set_on") if on else Loc.t("set_off")]), "#a5f3fc")
 		_refresh_player_only()
 	)
 
 
 func _update_autopilot_button(on: bool) -> void:
-	_btn_autopilot.text = "ИИ-Автопилот: %s [P]" % ("ВКЛ" if on else "ВЫКЛ")
+	_btn_autopilot.text = Loc.t("set_autopilot", [Loc.t("set_on") if on else Loc.t("set_off")])
 	ThemeHelper.style_button(_btn_autopilot, Color("#1d3557") if on else Color("#5c3a16"))
 
 
 # --- Bridge Lifecycle & Refresh ---
 
 func _on_bridge_connected() -> void:
-	_toast("Мост Python Sim подключён!", "#69db7c")
+	_toast(Loc.t("msg_bridge_ok"), "#69db7c")
 	bridge.request("compounds", {}, func(r_comp: Dictionary) -> void:
 		var comp_d: Dictionary = r_comp.get("data", {})
 		if not comp_d.is_empty():
@@ -1839,7 +1872,27 @@ func _on_bridge_connected() -> void:
 func _schedule_screenshot_if_needed() -> void:
 	if not _screenshot_path.is_empty():
 		_shot_pending = true
-		get_tree().create_timer(0.85).timeout.connect(_capture_and_quit)
+		if not _open_ui_arg.is_empty():
+			get_tree().create_timer(0.45).timeout.connect(_open_ui_for_screenshot)
+		get_tree().create_timer(0.95).timeout.connect(_capture_and_quit)
+
+
+func _open_ui_for_screenshot() -> void:
+	match _open_ui_arg:
+		"map":
+			if not _map_modal.visible:
+				_toggle_map_modal()
+		"chronicle":
+			if not _chronicle_modal.visible:
+				_toggle_chronicle_modal()
+		"agent":
+			var pidx: Variant = _player_data.get("player_idx", 0)
+			if pidx != null:
+				_open_agent_card_by_idx(int(pidx))
+		"death":
+			_close_all_modals()
+			_death_modal.show_recap(_player_data, "starvation (demo)")
+			_sync_modal_input_lock()
 
 
 func _capture_and_quit() -> void:
@@ -1914,6 +1967,7 @@ func _refresh_all(force_respawn: bool = false) -> void:
 	bridge.request("status", {}, func(r_st: Dictionary) -> void:
 		_status_data = r_st.get("data", {})
 		_update_zone_badge()
+		_event_feed.ingest_state(_player_data, _status_data)
 	)
 	bridge.request("overworld", {}, func(r_ov: Dictionary) -> void:
 		_overworld_data = r_ov.get("data", {})
@@ -1921,7 +1975,12 @@ func _refresh_all(force_respawn: bool = false) -> void:
 			_world_reset_done = true
 			world.reset_for_new_world(_overworld_data)
 			_world_spawned = false
-		overworld_view.set_overworld(_overworld_data, _viewed_cell)
+			if force_respawn:
+				_event_feed.reset_feed()
+				_hints_panel.reset_hints()
+		var pd_cur: Dictionary = _player_data.get("derived", {})
+		var si_cur: Dictionary = pd_cur.get("si", {})
+		_map_modal.set_data(_overworld_data, _viewed_cell, String(si_cur.get("limiting_element", "C")))
 		bridge.request("player", {}, func(r_p: Dictionary) -> void:
 			var pd: Dictionary = r_p.get("data", {})
 			_apply_player_response(pd, force_respawn)
@@ -1960,7 +2019,7 @@ func _apply_player_response(pdata: Dictionary, force_respawn: bool) -> void:
 		if not _world_spawned or force_respawn:
 			_world_spawned = true
 			_viewed_cell = Vector2i(px, py)
-			overworld_view.set_selected_cell(_viewed_cell)
+			_map_modal.overworld_view.set_selected_cell(_viewed_cell)
 			if not ch.is_empty():
 				_current_chunk_data = ch
 			world.spawn_player_at_cell(px, py, ch, bridge)
@@ -1974,6 +2033,19 @@ func _apply_player_response(pdata: Dictionary, force_respawn: bool) -> void:
 	_update_zone_badge()
 	_update_telemetry_pill()
 	_update_aim_banner()
+	_needs_panel.update_from_sim(_player_data, _overworld_data)
+	_event_feed.ingest_state(_player_data, _status_data)
+	_hints_panel.evaluate_state(_player_data, _status_data)
+
+	var is_alive_now: bool = (not pd.is_empty()) and bool(pd.get("alive", true)) and (_player_data.get("player_idx", null) != null)
+	if is_alive_now:
+		_player_was_alive = true
+	elif _player_was_alive and not _death_modal.visible:
+		_player_was_alive = false
+		_auto_play = false
+		_stop_walk_to_cell()
+		_death_modal.show_recap(_player_data)
+		_sync_modal_input_lock()
 
 	if _science_modal.visible:
 		_update_science_modal()
@@ -1987,12 +2059,12 @@ func _apply_player_response(pdata: Dictionary, force_respawn: bool) -> void:
 
 func _on_overworld_cell_selected(cx: int, cy: int) -> void:
 	_viewed_cell = Vector2i(cx, cy)
-	overworld_view.set_selected_cell(_viewed_cell)
+	_map_modal.overworld_view.set_selected_cell(_viewed_cell)
 	bridge.request("chunk", {"cx": cx, "cy": cy, "grid_size": 16, "apply_deltas": true}, func(r_ch: Dictionary) -> void:
 		var cdata: Dictionary = r_ch.get("data", {})
 		_current_chunk_data = cdata
 		world.spawn_player_at_cell(cx, cy, cdata, bridge)
-		_toast("Переход в чанк (%d, %d)" % [cx, cy], "#74c0fc")
+		_toast(Loc.t("msg_chunk_jump", [cx, cy]), "#74c0fc")
 		_update_zone_badge()
 		_update_aim_banner()
 		if _matter_modal.visible:
@@ -2163,7 +2235,7 @@ func _load_checkpoint() -> void:
 							f.close()
 							if parsed is Dictionary:
 								world.import_state(parsed as Dictionary)
-					overworld_view.set_overworld(_overworld_data, _viewed_cell)
+					_map_modal.overworld_view.set_overworld(_overworld_data, _viewed_cell)
 					bridge.request("player", {}, func(r_p: Dictionary) -> void:
 						_apply_player_response(r_p.get("data", {}), false)
 					)
@@ -2202,10 +2274,12 @@ func _update_zone_badge() -> void:
 	var temp_k: float = _current_cell_temp_k()
 	var t_tick: int = int(_status_data.get("tick", _player_data.get("tick", 0)))
 	var alive_n: int = int(_status_data.get("alive", 0))
-	_lbl_zone_meta.text = "%s • (%d,%d) • %.1fK (%.1f°C) • t=%d • Ж:%d" % [
-		zname, cc.x, cc.y, temp_k, temp_k - 273.15, t_tick, alive_n
+	var day: int = (t_tick / 24) + 1
+	var hour: int = t_tick % 24
+	_lbl_zone_meta.text = "%s • (%d,%d) • %.1fK (%.1f°C) • %s" % [
+		zname, cc.x, cc.y, temp_k, temp_k - 273.15, Loc.t("alive_short", [alive_n])
 	]
-	_lbl_map_meta.text = "Чанк (%d, %d) • %s • Живых: %d" % [cc.x, cc.y, zname, alive_n]
+	_lbl_clock_sub.text = "%s • %s" % [Loc.t("day_hour", [day, hour, t_tick]), Loc.t("tick_hour_note")]
 
 
 func _update_telemetry_pill() -> void:
@@ -2213,32 +2287,67 @@ func _update_telemetry_pill() -> void:
 	if pd.is_empty():
 		return
 	var si: Dictionary = pd.get("si", {})
-	var hp_p: float = clampf(float(pd.get("health", 1.0)) * 100.0, 0.0, 100.0)
+	var trpg: Dictionary = pd.get("trpg", {})
 	var en_kj: float = float(si.get("energy_kJ", 0.0)) if si.get("energy_kJ", null) != null else 0.0
+	var cap_v: Variant = si.get("energy_cap_kJ", null)
+	var cap_str: String = ("%.1f" % float(cap_v)) if cap_v != null else "∞"
 	var mass_kg: float = float(si.get("elemental_mass_kg", 0.0)) if si.get("elemental_mass_kg", null) != null else 0.0
-	_lbl_telemetry.text = "HP %d%% • %.1f кДж • %.1f кг • Лимит:%s" % [
-		roundi(hp_p),
-		en_kj,
-		mass_kg,
-		String(si.get("limiting_element", "-")),
+	var dry_kg: float = float(si.get("dry_mass_kg", 0.0)) if si.get("dry_mass_kg", null) != null else 0.0
+	var wat_kg: float = float(si.get("water_mass_kg", 0.0)) if si.get("water_mass_kg", null) != null else 0.0
+	var bmr_d: float = float(si.get("bmr_kJ_per_day", 0.0)) if si.get("bmr_kJ_per_day", null) != null else 0.0
+	var bmr_h: float = bmr_d / 24.0
+	var walk_k: float = float(si.get("walk_cost_kJ_per_km", 0.0)) if si.get("walk_cost_kJ_per_km", null) != null else 0.0
+	var phi: float = float(si.get("phi", 1.0))
+	var lim: String = String(si.get("limiting_element", "-"))
+	var hrs_left: float = (en_kj / bmr_h) if bmr_h > 1e-6 else 999.0
+
+	var ratios: Dictionary = si.get("body_ratios", {})
+	var ratio_parts: Array[String] = []
+	for sym: Variant in ratios.keys():
+		ratio_parts.append("%s:%.2f" % [String(sym), float(ratios[sym])])
+	var ratios_str: String = " ".join(ratio_parts) if not ratio_parts.is_empty() else "—"
+
+	for abbr: String in _trpg_stat_labels.keys():
+		var slot: Dictionary = _trpg_stat_labels[abbr]
+		var lbl: Label = slot["label"]
+		var pill: PanelContainer = slot["pill"]
+		var entry: Dictionary = trpg.get(abbr, {})
+		var score: int = int(entry.get("score", 0))
+		var raw_val: float = float(entry.get("value", 0.0))
+		var txt: String = String(entry.get("text", "%d/128 # %.2f" % [score, raw_val]))
+		lbl.text = "%s %s" % [abbr, txt]
+		var tt: String = ""
+		if abbr == "VIT":
+			tt = Loc.t("tt_vit", [score, mass_kg, dry_kg, wat_kg, lim, phi, ratios_str])
+		elif abbr == "STA":
+			tt = Loc.t("tt_sta", [score, en_kj, en_kj, cap_str, bmr_d, bmr_h, hrs_left, walk_k])
+		else:
+			tt = Loc.t("tt_axis", [abbr, score, raw_val, mass_kg, bmr_d, walk_k])
+		lbl.tooltip_text = tt
+		pill.tooltip_text = tt
+
+	_lbl_telemetry_sub.text = "%s • %s • %s" % [
+		Loc.t("hud_lim", [lim]),
+		Loc.t("hud_phi", [phi]),
+		Loc.t("hud_bmr_h", [hrs_left]),
 	]
 
 	var goals: Array = _player_data.get("goals", [])
 	var done_cnt: int = 0
-	var next_title: String = "Все цели достигнуты!"
+	var next_title: String = Loc.t("goals_all_done")
 	var next_prog: String = ""
 	for raw_g: Variant in goals:
 		if raw_g is Dictionary:
 			var g: Dictionary = raw_g
 			if bool(g.get("done", false)):
 				done_cnt += 1
-			elif next_title == "Все цели достигнуты!":
+			elif next_title == Loc.t("goals_all_done"):
 				next_title = String(g.get("label", ""))
 				next_prog = String(g.get("progress", ""))
 	if next_prog.is_empty():
-		_lbl_goal_pill.text = "Цели %d/%d: %s" % [done_cnt, goals.size(), next_title]
+		_lbl_goal_pill.text = Loc.t("goals_fmt", [done_cnt, goals.size(), next_title])
 	else:
-		_lbl_goal_pill.text = "Цели %d/%d: %s (%s)" % [done_cnt, goals.size(), next_title, next_prog]
+		_lbl_goal_pill.text = Loc.t("goals_fmt", [done_cnt, goals.size(), "%s (%s)" % [next_title, next_prog]])
 
 
 func _update_aim_banner() -> void:
@@ -2246,31 +2355,25 @@ func _update_aim_banner() -> void:
 	var hold_form: String = VoxelCatalog.formula(active_c) if active_c >= 0 else "—"
 	var kind: String = String(_aim_hit.get("kind", ""))
 
-	var tool_tag: String = "Ровнять" if world.player.sculpt_mode == "flatten" else "Бур"
+	var tool_tag: String = Loc.t("tool_flatten") if world.player.sculpt_mode == "flatten" else Loc.t("tool_dig")
 	if kind == "voxel" and _aim_cid >= 0 and VoxelCatalog.has_cid(_aim_cid):
 		var form: String = VoxelCatalog.formula(_aim_cid)
 		var role_key: String = VoxelCatalog.emergent_role_label(_aim_cid)
-		var role_tag: String = _ru_role_tag(role_key)
+		var role_tag: String = Loc.role_tag(role_key)
 		var role_m: float = VoxelCatalog.role_mult(_aim_cid, role_key)
-		_lbl_aim.text = "%s • %.1fK • %s ×%.2f | [ЛКМ] %s [ПКМ] +%s [X] [R]" % [
-			form, _aim_temp_k, role_tag, role_m, tool_tag, hold_form
-		]
+		_lbl_aim.text = Loc.t("aim_voxel", [form, _aim_temp_k, role_tag, role_m, tool_tag, hold_form])
 	elif kind == "actor":
 		var d: Dictionary = _aim_hit.get("data", {})
-		_lbl_aim.text = "Организм #%d (Пок.%d) | [ЛКМ / E] Лаб" % [
-			int(d.get("id", -1)), int(d.get("generation", 0))
-		]
+		_lbl_aim.text = Loc.t("aim_actor", [int(d.get("id", -1)), int(d.get("generation", 0))])
 	elif kind == "flora" or kind == "rock" or kind == "waste_drop" or kind == "player_drop":
 		var d_prop: Dictionary = _aim_hit.get("data", {})
 		var pcid: int = int(d_prop.get("cid", -1))
-		var p_label: String = VoxelCatalog.formula(pcid) if pcid >= 0 else ("Флора" if kind == "flora" else "Минерал")
-		_lbl_aim.text = "%s | [ЛКМ] %s | [ПКМ] +%s [E]" % [p_label, tool_tag, hold_form]
+		var p_label: String = VoxelCatalog.formula(pcid) if pcid >= 0 else (Loc.t("flora_lbl") if kind == "flora" else Loc.t("mineral_lbl"))
+		_lbl_aim.text = Loc.t("aim_prop", [p_label, tool_tag, hold_form])
 	else:
-		var role_h: String = _ru_role_tag(VoxelCatalog.emergent_role_label(active_c)) if active_c >= 0 else "—"
+		var role_h: String = Loc.role_tag(VoxelCatalog.emergent_role_label(active_c)) if active_c >= 0 else "—"
 		var cell_t: float = _current_cell_temp_k()
-		_lbl_aim.text = "%s: %s (%s) • %.1fK | [ЛКМ] [ПКМ] [X] [R] [E]" % [
-			tool_tag, hold_form, role_h, cell_t
-		]
+		_lbl_aim.text = Loc.t("aim_free", [tool_tag, hold_form, role_h, cell_t])
 
 
 func _update_science_modal() -> void:
@@ -2334,29 +2437,147 @@ func _update_science_modal() -> void:
 
 
 func _update_chronicle_modal() -> void:
-	var notes: Array = _player_data.get("notes", [])
-	var miles: Array = _player_data.get("milestones", [])
-	var s: String = "[b]Записи наблюдателя:[/b]\n"
-	if notes.is_empty():
-		s += " Пока нет записей.\n"
+	_chronicle_modal.update_content(_player_data)
+
+
+func _open_agent_card(hit: Dictionary) -> void:
+	var d: Dictionary = hit.get("data", {})
+	var aid: int = int(d.get("id", -1))
+	var aidx: int = int(d.get("idx", -1))
+	_selected_actor_data = d
+	_selected_target_id = aid
+	if aidx >= 0:
+		_open_agent_card_by_idx(aidx)
 	else:
-		for n_raw: Variant in notes:
-			s += "• %s\n" % String(n_raw)
-	s += "\n[b]Вехи симуляции:[/b]\n"
-	if miles.is_empty():
-		s += " Пока нет вех.\n"
+		_close_all_modals()
+		_agent_modal.set_agent_data(d)
+		_agent_modal.visible = true
+		_sync_modal_input_lock()
+
+
+func _open_agent_card_by_idx(agent_idx: int) -> void:
+	_close_all_modals()
+	_agent_modal.show_loading(agent_idx)
+	_sync_modal_input_lock()
+	if not bridge.is_bridge_ready():
+		return
+	bridge.request("agent", {"agent_idx": agent_idx}, func(res: Dictionary) -> void:
+		if not bool(res.get("ok", false)):
+			return
+		var ad: Dictionary = res.get("data", {})
+		if not ad.is_empty():
+			_selected_actor_data = ad
+			_selected_target_id = int(ad.get("id", -1))
+			_agent_modal.set_agent_data(ad)
+	)
+
+
+func _open_map_at_cell(cx: int, cy: int) -> void:
+	_viewed_cell = Vector2i(cx, cy)
+	_close_all_modals()
+	var pd: Dictionary = _player_data.get("derived", {})
+	var si: Dictionary = pd.get("si", {})
+	_map_modal.set_data(_overworld_data, _viewed_cell, String(si.get("limiting_element", "C")))
+	_map_modal.visible = true
+	_sync_modal_input_lock()
+
+
+func _start_walk_to_cell(cx: int, cy: int) -> void:
+	_walk_target = Vector2i(cx, cy)
+	_walking_to_cell = true
+	_walk_accum = 0.25
+	var pd: Dictionary = _player_data.get("derived", {})
+	var pos: Array = pd.get("pos", [0, 0])
+	var dist: int = absi(cx - int(pos[0])) + absi(cy - int(pos[1]))
+	_map_modal.set_walk_state(true, _walk_target, dist)
+
+
+func _stop_walk_to_cell() -> void:
+	_walking_to_cell = false
+	_walk_target = Vector2i(-1, -1)
+	_map_modal.set_walk_state(false, _walk_target, 0)
+
+
+func _step_walk_to_target() -> void:
+	var pd: Dictionary = _player_data.get("derived", {})
+	var pos: Array = pd.get("pos", [0, 0])
+	if pos.size() < 2:
+		_stop_walk_to_cell()
+		return
+	var px: int = int(pos[0])
+	var py: int = int(pos[1])
+	var dx: int = _walk_target.x - px
+	var dy: int = _walk_target.y - py
+	if dx == 0 and dy == 0:
+		_stop_walk_to_cell()
+		_toast(Loc.t("map_arrived", [px, py]), "#86efac")
+		return
+	var step_dx: int = 0
+	var step_dy: int = 0
+	if absi(dx) >= absi(dy):
+		step_dx = 1 if dx > 0 else -1
 	else:
-		for m_raw: Variant in miles:
-			if m_raw is Dictionary:
-				var md: Dictionary = m_raw
-				s += "• t=%s [%s] агент #%s\n" % [
-					str(md.get("tick", "?")),
-					String(md.get("type", "event")),
-					str(md.get("agent", "?")),
-				]
-			else:
-				s += "• %s\n" % str(m_raw)
-	_txt_chronicle.text = s
+		step_dy = 1 if dy > 0 else -1
+	_map_modal.set_walk_state(true, _walk_target, absi(dx) + absi(dy))
+	_send_player_action({"act": "move", "dx": step_dx, "dy": step_dy})
+
+
+func _request_succeed_player() -> void:
+	if not bridge.is_bridge_ready():
+		return
+	_death_modal.visible = false
+	_sync_modal_input_lock()
+	bridge.request("succeed_player", {}, func(res: Dictionary) -> void:
+		if bool(res.get("ok", false)):
+			_toast(Loc.t("death_succeeded"), "#86efac")
+			_refresh_all(true)
+		else:
+			bridge.request("action", {"action": {"act": "rest"}, "auto_step": false}, func(_r2: Dictionary) -> void:
+				_toast(Loc.t("death_succeeded"), "#86efac")
+				_refresh_all(true)
+			)
+	)
+
+
+func _refresh_all_ui_language() -> void:
+	_btn_mode.text = Loc.t("mode_crea") if world.player.creative_mode else Loc.t("mode_surv")
+	_btn_play.text = Loc.t("pause") if _auto_play else Loc.t("play")
+	_btn_speed.tooltip_text = Loc.t("tick_hour_note")
+	_btn_lang.text = Loc.t("set_lang")
+	_btn_hints_toggle.text = Loc.t("set_hints", [Loc.t("set_on") if _hints_panel.hints_enabled else Loc.t("set_off")])
+	_htxt_help.text = Loc.t("help_body")
+	_update_autopilot_button(bool(_player_data.get("autopilot", true)))
+
+	var top_nav := get_node_or_null("Control/TopNavRow")
+	if top_nav == null:
+		for c: Node in get_children():
+			var found := c.find_child("TopNavRow", true, false)
+			if found != null:
+				top_nav = found
+				break
+	if top_nav != null:
+		var map_b := top_nav.get_node_or_null("BtnMap") as Button
+		if map_b != null: map_b.text = Loc.t("btn_map")
+		var chr_b := top_nav.get_node_or_null("BtnChron") as Button
+		if chr_b != null: chr_b.text = Loc.t("btn_chronicle")
+		var cat_b := top_nav.get_node_or_null("BtnCat") as Button
+		if cat_b != null: cat_b.text = Loc.t("btn_catalog")
+		var sci_b := top_nav.get_node_or_null("BtnSci") as Button
+		if sci_b != null: sci_b.text = Loc.t("btn_science")
+		var lab_b := top_nav.get_node_or_null("BtnLab") as Button
+		if lab_b != null: lab_b.text = Loc.t("btn_lab")
+		var esc_b := top_nav.get_node_or_null("BtnMenu") as Button
+		if esc_b != null: esc_b.text = Loc.t("btn_menu")
+
+	_update_zone_badge()
+	_update_telemetry_pill()
+	_update_aim_banner()
+	_refresh_hotbar_ui()
+	_needs_panel.update_from_sim(_player_data, _overworld_data)
+	_event_feed.ingest_state(_player_data, _status_data)
+	_map_modal.refresh_labels()
+	_chronicle_modal.refresh_labels()
+	_agent_modal.refresh_labels()
 
 
 # --- Helpers ---

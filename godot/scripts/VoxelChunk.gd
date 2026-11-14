@@ -66,6 +66,9 @@ var _scratch_corners := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0
 var _scratch_c2v := PackedInt32Array()
 var _y_min_air: int = 0
 var _y_max_solid: int = CELL_H - 1
+var mesh_generation: int = 0
+var sim_cell: Vector2i = Vector2i.ZERO
+var _terrain_field: TerrainField = null
 
 
 func _init() -> void:
@@ -343,14 +346,26 @@ func build_from_data(
 	c_data: Dictionary,
 	edits: Dictionary,
 	ambient_k: float = 290.0,
-	defer_mesh: bool = false
+	defer_mesh: bool = false,
+	t_field: TerrainField = null
 ) -> void:
 	_ensure_nodes()
 	chunk_coord = c_coord
 	chunk_data = c_data
 	ambient_temp_k = float(c_data.get("temperature_K", ambient_k))
-	_static_body.set_meta("chunk_coord", chunk_coord)
-	position = Vector3(float(chunk_coord.x * CHUNK_W) * VOXEL_SIZE, 0.0, float(chunk_coord.y * CHUNK_D) * VOXEL_SIZE)
+	var chunk_origin_m := Vector3(float(chunk_coord.x * CHUNK_W) * VOXEL_SIZE, 0.0, float(chunk_coord.y * CHUNK_D) * VOXEL_SIZE)
+	position = chunk_origin_m
+
+	if t_field != null:
+		_terrain_field = t_field
+	elif _world_mgr != null and _world_mgr.has_method("get_terrain_field"):
+		_terrain_field = _world_mgr.call("get_terrain_field") as TerrainField
+	if _terrain_field == null:
+		_terrain_field = TerrainField.new()
+		_terrain_field.set_from_overworld(ov)
+
+	sim_cell = _terrain_field.sim_cell_clamped(chunk_origin_m + Vector3(float(CHUNK_W) * VOXEL_SIZE * 0.5, 0.0, float(CHUNK_D) * VOXEL_SIZE * 0.5))
+	_static_body.set_meta("chunk_coord", sim_cell)
 
 	if c_data.has("compounds") or c_data.has("reactions"):
 		VoxelCatalog.load_from_bridge(c_data)
@@ -564,18 +579,6 @@ func _generate_voxels(ov: Dictionary, c_data: Dictionary, edits: Dictionary) -> 
 
 	var mineral_pool: Array[int] = _build_mineral_pool(ov, c_data, bedrock_cid)
 
-	var has_ov_elev: bool = _has_overworld_elev(ov)
-	var e00: float = _sample_overworld_elev(ov, chunk_coord.x, chunk_coord.y)
-	var e10: float = _sample_overworld_elev(ov, chunk_coord.x + 1, chunk_coord.y)
-	var e01: float = _sample_overworld_elev(ov, chunk_coord.x, chunk_coord.y + 1)
-	var e11: float = _sample_overworld_elev(ov, chunk_coord.x + 1, chunk_coord.y + 1)
-
-	var t00: float = _sample_overworld_temp_grid(ov, chunk_coord.x, chunk_coord.y, ambient_temp_k)
-	var t10: float = _sample_overworld_temp_grid(ov, chunk_coord.x + 1, chunk_coord.y, ambient_temp_k)
-	var t01: float = _sample_overworld_temp_grid(ov, chunk_coord.x, chunk_coord.y + 1, ambient_temp_k)
-	var t11: float = _sample_overworld_temp_grid(ov, chunk_coord.x + 1, chunk_coord.y + 1, ambient_temp_k)
-
-	var seed_f: float = float(world_seed)
 	var base_wx: int = chunk_coord.x * CHUNK_W
 	var base_wz: int = chunk_coord.y * CHUNK_D
 
@@ -583,63 +586,31 @@ func _generate_voxels(ov: Dictionary, c_data: Dictionary, edits: Dictionary) -> 
 	col_ground_h.resize(SDF_W * SDF_D)
 	var col_temps := PackedFloat32Array()
 	col_temps.resize(SDF_W * SDF_D)
+	var col_moists := PackedFloat32Array()
+	col_moists.resize(SDF_W * SDF_D)
 	var col_water_flag := PackedByteArray()
 	col_water_flag.resize(SDF_W * SDF_D)
 	col_water_flag.fill(0)
 
-	# Pass 1: Continuous world-coordinate SDF field across all (33 x 40 x 33) samples
-	# Guarantee: sample coordinate sx == CHUNK_W evaluates identically to neighbor sx == 0
+	# Pass 1: Continuous true-scale SDF field matching FarFieldTerrain.height_m()
 	for sz: int in range(SDF_D):
-		var v: float = float(sz) / float(CHUNK_D)
 		var wz: int = base_wz + sz
 		var wz_m: float = float(wz) * VOXEL_SIZE
-		var tz: int = clampi((mini(sz, CHUNK_D - 1) * src_grid) / CHUNK_D, 0, src_grid - 1)
-		var row: Array = (tiles[tz] as Array) if (tz < tiles.size() and tiles[tz] is Array) else []
-		var edge_z: float = float(mini(sz, CHUNK_D - sz))
-
 		for sx: int in range(SDF_W):
-			var u: float = float(sx) / float(CHUNK_W)
 			var wx: int = base_wx + sx
 			var wx_m: float = float(wx) * VOXEL_SIZE
-			var edge_x: float = float(mini(sx, CHUNK_W - sx))
-			var border_fade: float = clampf(minf(edge_x, edge_z) / 2.5, 0.0, 1.0)
+			var f: Dictionary = _terrain_field.sample_fields(wx_m, wz_m)
+			var h_m: float = float(f["height_m"])
+			var raw_h: float = h_m / VOXEL_SIZE
+			var col_t: float = float(f["temp_K"])
+			var col_m: float = float(f["moisture"])
+			var water_basin: bool = bool(f["water"]) or raw_h < float(WATER_Y) - 0.15
 
-			var bil_e: float = (e00 * (1.0 - u) + e10 * u) * (1.0 - v) + (e01 * (1.0 - u) + e11 * u) * v
-			var bil_t: float = (t00 * (1.0 - u) + t10 * u) * (1.0 - v) + (t01 * (1.0 - u) + t11 * u) * v
-
-			var s1: float = sin(wx_m * 0.14 + seed_f * 0.37) * cos(wz_m * 0.15 - seed_f * 0.19)
-			var s2: float = sin(wx_m * 0.31 - wz_m * 0.27 + seed_f * 0.71)
-			var s3: float = cos(wx_m * 0.56 + wz_m * 0.51 - seed_f * 1.13)
-			var rolling: float = s1 * 3.1 + s2 * 1.35 + s3 * 0.52
-
-			var raw_h: float = 10.6 + bil_e * 17.2 + rolling
-			var water_basin: bool = bil_e <= 0.24
-			if water_basin:
-				var w_blend: float = clampf((0.28 - bil_e) / 0.08, 0.0, 1.0)
-				w_blend = w_blend * w_blend * (3.0 - 2.0 * w_blend)
-				raw_h = lerpf(raw_h, float(WATER_Y) - 2.6 + s2 * 0.75, w_blend)
-
-			# Fallback water basin if overworld elevation wasn't supplied
-			if not has_ov_elev and is_water_cell:
-				raw_h = lerpf(raw_h, float(WATER_Y) - 2.4 + s2 * 0.6, border_fade)
-				water_basin = true
-
-			# Blend interior river tiles cleanly while keeping chunk borders strictly world-continuous
-			var col_t: float = bil_t
-			if sx < CHUNK_W and sz < CHUNK_D and not row.is_empty():
-				var tx: int = clampi((sx * src_grid) / CHUNK_W, 0, src_grid - 1)
-				var td: Dictionary = (row[tx] as Dictionary) if (tx < row.size() and row[tx] is Dictionary) else {}
-				var tile_t: float = float(td.get("temperature_K", bil_t))
-				col_t = lerpf(bil_t, tile_t, border_fade)
-				if String(td.get("surface", "land")) == "water" and border_fade > 0.05:
-					raw_h = lerpf(raw_h, float(WATER_Y) - 2.4 + s2 * 0.55, border_fade)
-					water_basin = true
-
-			raw_h = clampf(raw_h, 3.8, 29.5)
 			var c_off: int = sx + sz * SDF_W
 			col_ground_h[c_off] = raw_h
 			col_temps[c_off] = col_t
-			if water_basin or raw_h < float(WATER_Y) - 0.15:
+			col_moists[c_off] = col_m
+			if water_basin:
 				col_water_flag[c_off] = 1
 
 			var is_frozen_water: bool = (col_t < 273.15) and (water_cid >= 0) and (raw_h < float(WATER_Y) + 0.35)
@@ -653,21 +624,6 @@ func _generate_voxels(ov: Dictionary, c_data: Dictionary, edits: Dictionary) -> 
 					continue
 
 				var sdf_val: float = raw_h - float(sy)
-				var y_m: float = float(sy) * VOXEL_SIZE
-
-				# Subtle 3D canyon / overhang perturbation strictly from world coordinates
-				var oh_env: float = clampf(1.0 - absf(sdf_val) / 2.8, 0.0, 1.0)
-				var oh_wave: float = sin(wx_m * 0.42 + y_m * 0.65 + seed_f * 0.5) * cos(wz_m * 0.44 - y_m * 0.55)
-				sdf_val += oh_wave * 0.65 * oh_env
-
-				# Occasional smooth subterranean grotto pockets below thick ridges
-				if sy >= 3 and float(sy) < raw_h - 3.6 and raw_h > float(WATER_Y) + 3.5:
-					var cave_n: float = (
-						sin(wx_m * 0.36 + seed_f * 0.9) * cos(y_m * 0.52 + wz_m * 0.34)
-						+ cos(wz_m * 0.41 - y_m * 0.45 + seed_f * 0.3)
-					)
-					if cave_n > 1.62:
-						sdf_val = minf(sdf_val, -(cave_n - 1.62) * 2.4)
 
 				# Freezing water becomes continuous solid icy SDF terrain across chunk borders
 				if is_frozen_water and sy <= WATER_Y:
@@ -688,6 +644,7 @@ func _generate_voxels(ov: Dictionary, c_data: Dictionary, edits: Dictionary) -> 
 			var c_off: int = lx + lz * SDF_W
 			var raw_h: float = col_ground_h[c_off]
 			var col_t: float = col_temps[c_off]
+			var col_m: float = col_moists[c_off]
 			var col_is_water: bool = col_water_flag[c_off] == 1
 
 			# Determine highest solid voxel in this column for soil/subsoil/bedrock strata & water fill
@@ -702,7 +659,7 @@ func _generate_voxels(ov: Dictionary, c_data: Dictionary, edits: Dictionary) -> 
 			if col_t < 273.15 and water_cid >= 0:
 				top_cid = water_cid
 				sub_layer_cid = sand_cid
-			elif zone_id == 6 or moisture < 0.26 or col_is_water or top_solid_y <= WATER_Y + 1 or top_solid_y >= 26:
+			elif col_m < 0.26 or col_is_water or top_solid_y <= WATER_Y + 1 or top_solid_y >= 26:
 				top_cid = sand_cid if top_solid_y <= 27 else bedrock_cid
 				sub_layer_cid = sand_cid if top_solid_y <= 25 else bedrock_cid
 
@@ -732,16 +689,25 @@ func _generate_voxels(ov: Dictionary, c_data: Dictionary, edits: Dictionary) -> 
 					cids[vi] = water_cid
 					temps[vi] = col_t
 
-	# Exclusion centers around actors so flora never buries spawns or structures
+	# Exclusion centers around actors so flora never buries spawns
 	var clear_pts: Array[Vector2] = []
+	var chunk_min_x_m: float = float(chunk_coord.x * CHUNK_W) * VOXEL_SIZE
+	var chunk_min_z_m: float = float(chunk_coord.y * CHUNK_D) * VOXEL_SIZE
+	var chunk_max_x_m: float = chunk_min_x_m + float(CHUNK_W) * VOXEL_SIZE
+	var chunk_max_z_m: float = chunk_min_z_m + float(CHUNK_D) * VOXEL_SIZE
 	var actors_raw: Variant = c_data.get("actors", c_data.get("agents", []))
 	if actors_raw is Array:
 		for ag_v: Variant in (actors_raw as Array):
 			if ag_v is Dictionary:
 				var ag: Dictionary = ag_v as Dictionary
-				var ax: int = clampi(int(round((float(ag.get("lx", src_grid * 0.5)) + 0.5) * float(CHUNK_W) / float(src_grid))), 2, CHUNK_W - 3)
-				var az: int = clampi(int(round((float(ag.get("ly", src_grid * 0.5)) + 0.5) * float(CHUNK_D) / float(src_grid))), 2, CHUNK_D - 3)
-				clear_pts.append(Vector2(float(ax), float(az)))
+				var aid: int = int(ag.get("id", 0))
+				var raw_lx: int = int(ag.get("lx", src_grid / 2))
+				var raw_ly: int = int(ag.get("ly", src_grid / 2))
+				var wm: Vector3 = _terrain_field.prop_world_pos(sim_cell.x, sim_cell.y, raw_lx, raw_ly, src_grid, "actor:%d" % aid)
+				if wm.x >= chunk_min_x_m and wm.x < chunk_max_x_m and wm.z >= chunk_min_z_m and wm.z < chunk_max_z_m:
+					var ax: int = clampi(floori((wm.x - chunk_min_x_m) / VOXEL_SIZE), 2, CHUNK_W - 3)
+					var az: int = clampi(floori((wm.z - chunk_min_z_m) / VOXEL_SIZE), 2, CHUNK_D - 3)
+					clear_pts.append(Vector2(float(ax), float(az)))
 
 	# Pass 3: Smooth SDF architecture, boulders & sculptural branching flora
 	_build_emergent_deposits(c_data, src_grid, chunk_seed, clear_pts)
@@ -1016,6 +982,19 @@ func _deposit_dominant_role(dep: Dictionary, cid: int) -> String:
 	return VoxelCatalog.emergent_role_label(cid)
 
 
+func _prop_local_xz(raw_lx: int, raw_ly: int, src_grid: int, prop_id: String, margin: int = 3) -> Vector2i:
+	var chunk_min_x_m: float = float(chunk_coord.x * CHUNK_W) * VOXEL_SIZE
+	var chunk_min_z_m: float = float(chunk_coord.y * CHUNK_D) * VOXEL_SIZE
+	var chunk_max_x_m: float = chunk_min_x_m + float(CHUNK_W) * VOXEL_SIZE
+	var chunk_max_z_m: float = chunk_min_z_m + float(CHUNK_D) * VOXEL_SIZE
+	var wm: Vector3 = _terrain_field.prop_world_pos(sim_cell.x, sim_cell.y, raw_lx, raw_ly, src_grid, prop_id)
+	if wm.x < chunk_min_x_m or wm.x >= chunk_max_x_m or wm.z < chunk_min_z_m or wm.z >= chunk_max_z_m:
+		return Vector2i(-1, -1)
+	var lx: int = clampi(floori((wm.x - chunk_min_x_m) / VOXEL_SIZE), margin, CHUNK_W - margin - 1)
+	var lz: int = clampi(floori((wm.z - chunk_min_z_m) / VOXEL_SIZE), margin, CHUNK_D - margin - 1)
+	return Vector2i(lx, lz)
+
+
 func _build_emergent_deposits(c_data: Dictionary, src_grid: int, chunk_seed: int, clear_pts: Array[Vector2]) -> void:
 	var deposits_raw: Variant = c_data.get("matter_deposits", [])
 	var deposits: Array[Dictionary] = []
@@ -1040,20 +1019,11 @@ func _build_emergent_deposits(c_data: Dictionary, src_grid: int, chunk_seed: int
 								"qty": pqty,
 								"lx": int(pd.get("lx", src_grid / 2)),
 								"ly": int(pd.get("ly", src_grid / 2)),
+								"prop_id": String(pd.get("prop_id", "")),
 							})
 
 	if deposits.is_empty():
 		return
-
-	var base_offsets: Array[Vector2i] = [
-		Vector2i(16, 16),
-		Vector2i(10, 14),
-		Vector2i(22, 15),
-		Vector2i(15, 22),
-		Vector2i(16, 9),
-		Vector2i(9, 21),
-		Vector2i(23, 21),
-	]
 
 	for d_idx: int in range(deposits.size()):
 		var dep: Dictionary = deposits[d_idx]
@@ -1062,142 +1032,36 @@ func _build_emergent_deposits(c_data: Dictionary, src_grid: int, chunk_seed: int
 		if cid < 0 or qty <= 0.001 or not VoxelCatalog.has_cid(cid):
 			continue
 
-		var role: String = _deposit_dominant_role(dep, cid)
-		var cx_loc: int
-		var cz_loc: int
-		if dep.has("lx") and (dep.has("ly") or dep.has("lz")):
-			var raw_x: float = float(dep.get("lx", src_grid * 0.5))
-			var raw_z: float = float(dep.get("lz", dep.get("ly", src_grid * 0.5)))
-			cx_loc = clampi(int(round((raw_x + 0.5) * float(CHUNK_W) / float(src_grid))), 4, CHUNK_W - 5)
-			cz_loc = clampi(int(round((raw_z + 0.5) * float(CHUNK_D) / float(src_grid))), 4, CHUNK_D - 5)
-		else:
-			var slot: Vector2i = base_offsets[d_idx % base_offsets.size()]
-			var jx: int = (absi(hash(chunk_seed + d_idx * 31)) % 5) - 2
-			var jz: int = (absi(hash(chunk_seed + d_idx * 97)) % 5) - 2
-			cx_loc = clampi(slot.x + jx, 4, CHUNK_W - 5)
-			cz_loc = clampi(slot.y + jz, 4, CHUNK_D - 5)
+		var raw_x: int = int(dep.get("lx", absi(hash("dep_x_%d_%d" % [chunk_seed, cid])) % src_grid))
+		var raw_z: int = int(dep.get("lz", dep.get("ly", absi(hash("dep_z_%d_%d" % [chunk_seed, cid])) % src_grid)))
+		var pid: String = String(dep.get("prop_id", "dep:%d:%d:%d" % [sim_cell.x, sim_cell.y, cid]))
+		var loc: Vector2i = _prop_local_xz(raw_x, raw_z, src_grid, pid, 3)
+		if loc.x < 0:
+			continue
 
+		var cx_loc: int = loc.x
+		var cz_loc: int = loc.y
 		if solid_surface_voxel_y(cx_loc, cz_loc) <= WATER_Y:
-			var best_pt := Vector2i(cx_loc, cz_loc)
-			var best_dist: int = 9999
-			for tz: int in range(4, CHUNK_D - 4, 2):
-				for tx: int in range(4, CHUNK_W - 4, 2):
-					if solid_surface_voxel_y(tx, tz) > WATER_Y:
-						var d2: int = (tx - cx_loc) * (tx - cx_loc) + (tz - cz_loc) * (tz - cz_loc)
-						if d2 < best_dist:
-							best_dist = d2
-							best_pt = Vector2i(tx, tz)
-			cx_loc = best_pt.x
-			cz_loc = best_pt.y
+			continue
 
 		clear_pts.append(Vector2(float(cx_loc), float(cz_loc)))
 
-		var budget: int = clampi(int(ceil(sqrt(qty) * 5.0 + qty * 0.6)), 4, 56)
-		var placed_pos: Vector3i = Vector3i(cx_loc, solid_surface_voxel_y(cx_loc, cz_loc), cz_loc)
-
-		match role:
-			"store":
-				placed_pos = _build_role_store(cx_loc, cz_loc, cid, budget)
-			"defend":
-				placed_pos = _build_role_defend(cx_loc, cz_loc, cid, budget)
-			"move":
-				placed_pos = _build_role_move(cx_loc, cz_loc, cid, budget)
-			"react":
-				placed_pos = _build_role_react(cx_loc, cz_loc, cid, budget)
-			"harvest":
-				placed_pos = _build_role_harvest(cx_loc, cz_loc, cid, budget)
-			_:
-				placed_pos = _build_role_store(cx_loc, cz_loc, cid, budget)
-
+		# Physical matter pile proportional to actual molar quantity (no role-based building templates)
+		var base_y_m: float = solid_surface_height_m(cx_loc, cz_loc) / VOXEL_SIZE
+		var base_y: int = clampi(int(round(base_y_m)), 2, CHUNK_H - 6)
+		var rad: float = clampf(0.95 + pow(qty, 0.33) * 0.45, 0.95, 2.6)
+		_stamp_sdf_ellipsoid(
+			Vector3(float(cx_loc), base_y_m + 0.1, float(cz_loc)),
+			Vector3(rad, rad * 0.68, rad),
+			cid,
+			ambient_temp_k,
+			0.22
+		)
 		_deposit_targets.append({
 			"cid": cid,
-			"pos": placed_pos,
-			"role": role,
+			"pos": Vector3i(cx_loc, base_y, cz_loc),
 			"qty": qty,
 		})
-
-
-func _build_role_store(cx: int, cz: int, cid: int, budget: int) -> Vector3i:
-	# Smooth hollowed geodesic dome silo with circular tunnel archway on +Z
-	var base_y_m: float = solid_surface_height_m(cx, cz) / VOXEL_SIZE
-	var base_y: int = clampi(int(round(base_y_m)), 2, CHUNK_H - 8)
-	var r_out: float = clampf(2.1 + float(budget) * 0.032, 2.2, 3.8)
-	var center := Vector3(float(cx), base_y_m + 0.15, float(cz))
-	_stamp_sdf_ellipsoid(center, Vector3(r_out, r_out * 0.92, r_out), cid, ambient_temp_k, 0.25)
-	_carve_sdf_sphere(center + Vector3(0.0, 0.35, 0.0), maxf(1.1, r_out - 0.95))
-	_carve_sdf_capsule(
-		Vector3(float(cx), base_y_m + 0.75, float(cz) + 0.3),
-		Vector3(float(cx), base_y_m + 0.75, float(cz) + r_out + 1.1),
-		1.05
-	)
-	return Vector3i(cx, base_y, mini(CHUNK_D - 2, cz + 2))
-
-
-func _build_role_defend(cx: int, cz: int, cid: int, budget: int) -> Vector3i:
-	# Curved slanted rampart wall ridge facing outward
-	var base_y_m: float = solid_surface_height_m(cx, cz) / VOXEL_SIZE
-	var base_y: int = clampi(int(round(base_y_m)), 2, CHUNK_H - 8)
-	var wall_h: float = clampf(2.0 + float(budget) * 0.045, 2.2, 4.2)
-	var span: float = clampf(2.4 + float(budget) * 0.03, 2.4, 3.8)
-	var p_left := Vector3(float(cx) - span, solid_surface_height_m(maxi(2, cx - 3), cz) / VOXEL_SIZE + 0.2, float(cz) - 0.5)
-	var p_mid_l := Vector3(float(cx) - span * 0.45, base_y_m + wall_h * 0.55, float(cz) - 1.35)
-	var p_mid_r := Vector3(float(cx) + span * 0.45, base_y_m + wall_h * 0.55, float(cz) - 1.35)
-	var p_right := Vector3(float(cx) + span, solid_surface_height_m(mini(CHUNK_W - 3, cx + 3), cz) / VOXEL_SIZE + 0.2, float(cz) - 0.5)
-	_stamp_sdf_capsule(p_left, p_mid_l, 0.85, 1.05, cid, ambient_temp_k, 0.30)
-	_stamp_sdf_capsule(p_mid_l, p_mid_r, 1.05, 1.05, cid, ambient_temp_k, 0.30)
-	_stamp_sdf_capsule(p_mid_r, p_right, 1.05, 0.85, cid, ambient_temp_k, 0.30)
-	return Vector3i(cx, base_y, cz)
-
-
-func _build_role_move(cx: int, cz: int, cid: int, budget: int) -> Vector3i:
-	# Beveled smooth arched causeway ramp across uneven ground
-	var half_len: float = clampf(2.5 + float(budget) * 0.08, 2.5, 6.2)
-	var dir_x: float = 1.0 if cx <= 16 else -1.0
-	var sx_a: int = clampi(int(round(float(cx) - half_len * dir_x)), 2, CHUNK_W - 3)
-	var sx_b: int = clampi(int(round(float(cx) + half_len * dir_x)), 2, CHUNK_W - 3)
-	var ya: float = solid_surface_height_m(sx_a, cz) / VOXEL_SIZE - 0.25
-	var yb: float = solid_surface_height_m(sx_b, cz) / VOXEL_SIZE - 0.25
-	var ymid: float = solid_surface_height_m(cx, cz) / VOXEL_SIZE + 0.15
-	var pa := Vector3(float(sx_a), ya, float(cz))
-	var pmid := Vector3(float(cx), ymid, float(cz))
-	var pb := Vector3(float(sx_b), yb, float(cz))
-	_stamp_sdf_capsule(pa, pmid, 0.95, 1.15, cid, ambient_temp_k, 0.25)
-	_stamp_sdf_capsule(pmid, pb, 1.15, 0.95, cid, ambient_temp_k, 0.25)
-	_carve_sdf_capsule(pa + Vector3(0.0, 2.0, 0.0), pmid + Vector3(0.0, 2.0, 0.0), 1.35)
-	_carve_sdf_capsule(pmid + Vector3(0.0, 2.0, 0.0), pb + Vector3(0.0, 2.0, 0.0), 1.35)
-	return Vector3i(cx, clampi(int(round(ymid)), 2, CHUNK_H - 4), cz)
-
-
-func _build_role_react(cx: int, cz: int, cid: int, budget: int) -> Vector3i:
-	# Concave sculpted catalytic basin / hearth ring heated above ambient (+45 K)
-	var hearth_temp: float = ambient_temp_k + 45.0
-	var base_y_m: float = solid_surface_height_m(cx, cz) / VOXEL_SIZE
-	var base_y: int = clampi(int(round(base_y_m)), 2, CHUNK_H - 6)
-	var major_r: float = clampf(1.6 + float(budget) * 0.025, 1.6, 2.6)
-	var center := Vector3(float(cx), base_y_m + 0.35, float(cz))
-	_stamp_sdf_torus(center, major_r, 0.85, cid, hearth_temp, 0.24, true)
-	_stamp_sdf_ellipsoid(Vector3(float(cx), base_y_m - 0.15, float(cz)), Vector3(major_r * 0.85, 0.65, major_r * 0.85), cid, hearth_temp, 0.20, 0.0, true)
-	_carve_sdf_sphere(Vector3(float(cx), base_y_m + 0.85, float(cz)), maxf(0.85, major_r * 0.62))
-	return Vector3i(cx, base_y, cz)
-
-
-func _build_role_harvest(cx: int, cz: int, cid: int, budget: int) -> Vector3i:
-	# Smooth twin-arched gateway & elevated canopy collector ring
-	var base_y_m: float = solid_surface_height_m(cx, cz) / VOXEL_SIZE
-	var base_y: int = clampi(int(round(base_y_m)), 2, CHUNK_H - 9)
-	var arch_h: float = clampf(3.0 + float(budget) * 0.04, 3.0, 4.8)
-	var p_fl := Vector3(float(cx) - 2.1, base_y_m - 0.2, float(cz) - 1.2)
-	var p_fr := Vector3(float(cx) + 2.1, base_y_m - 0.2, float(cz) - 1.2)
-	var p_bl := Vector3(float(cx) - 2.1, base_y_m - 0.2, float(cz) + 1.6)
-	var p_br := Vector3(float(cx) + 2.1, base_y_m - 0.2, float(cz) + 1.6)
-	var apex_f := Vector3(float(cx), base_y_m + arch_h, float(cz) - 1.0)
-	var apex_b := Vector3(float(cx), base_y_m + arch_h, float(cz) + 1.4)
-	_stamp_sdf_capsule(p_fl, apex_f, 0.72, 0.62, cid, ambient_temp_k, 0.22)
-	_stamp_sdf_capsule(p_fr, apex_f, 0.72, 0.62, cid, ambient_temp_k, 0.22)
-	_stamp_sdf_capsule(p_bl, apex_b, 0.72, 0.62, cid, ambient_temp_k, 0.22)
-	_stamp_sdf_capsule(p_br, apex_b, 0.72, 0.62, cid, ambient_temp_k, 0.22)
-	_stamp_sdf_capsule(apex_f, apex_b, 0.72, 0.72, cid, ambient_temp_k, 0.25)
-	return Vector3i(cx, base_y, cz)
 
 
 # --- Smooth Anisotropic Mineral Boulders & Sculptural Branching Bio-Flora ---
@@ -1218,18 +1082,14 @@ func _build_procedural_rocks(
 			if pv is Dictionary:
 				var pd: Dictionary = pv as Dictionary
 				if String(pd.get("kind", "")) == "rock":
-					var rx: int = clampi(int(round((float(pd.get("lx", src_grid * 0.5)) + 0.5) * float(CHUNK_W) / float(src_grid))), 3, CHUNK_W - 4)
-					var rz: int = clampi(int(round((float(pd.get("ly", src_grid * 0.5)) + 0.5) * float(CHUNK_D) / float(src_grid))), 3, CHUNK_D - 4)
-					rock_sites.append({"lx": rx, "lz": rz, "variant": int(pd.get("variant", rock_sites.size()))})
-					if rock_sites.size() >= 10:
-						break
-
-	# Guarantee subtle geological mineral clusters even on sparse placeholder chunks
-	if rock_sites.size() < 3:
-		for k: int in range(3):
-			var rx: int = 3 + (absi(hash(chunk_seed + k * 79 + 11)) % (CHUNK_W - 6))
-			var rz: int = 3 + (absi(hash(chunk_seed + k * 149 + 29)) % (CHUNK_D - 6))
-			rock_sites.append({"lx": rx, "lz": rz, "variant": k})
+					var raw_lx: int = int(pd.get("lx", src_grid / 2))
+					var raw_ly: int = int(pd.get("ly", src_grid / 2))
+					var pid: String = String(pd.get("prop_id", "rock:%d:%d:%d" % [sim_cell.x, sim_cell.y, rock_sites.size()]))
+					var loc: Vector2i = _prop_local_xz(raw_lx, raw_ly, src_grid, pid, 3)
+					if loc.x >= 0:
+						rock_sites.append({"lx": loc.x, "lz": loc.y, "variant": int(pd.get("variant", rock_sites.size()))})
+						if rock_sites.size() >= 10:
+							break
 
 	for ridx: int in range(rock_sites.size()):
 		var rs: Dictionary = rock_sites[ridx]
@@ -1284,22 +1144,12 @@ func _build_procedural_flora(
 			if pv is Dictionary:
 				var pd: Dictionary = pv as Dictionary
 				if String(pd.get("kind", "")) == "flora":
-					var fx: int = clampi(int(round((float(pd.get("lx", src_grid * 0.5)) + 0.5) * float(CHUNK_W) / float(src_grid))), 4, CHUNK_W - 5)
-					var fz: int = clampi(int(round((float(pd.get("ly", src_grid * 0.5)) + 0.5) * float(CHUNK_D) / float(src_grid))), 4, CHUNK_D - 5)
-					flora_sites.append({"lx": fx, "lz": fz, "qty": float(pd.get("qty", 2.0)), "variant": int(pd.get("variant", 0))})
-
-	if flora_sites.is_empty():
-		var bio_raw: Variant = c_data.get("bio", [])
-		var bio_sum: float = 0.0
-		if bio_raw is Array:
-			for bv: Variant in (bio_raw as Array):
-				bio_sum += float(bv)
-		if bio_sum > 0.05 and moisture > 0.12:
-			var count: int = clampi(int(ceil(log(1.0 + bio_sum) * 2.2)), 1, 7)
-			for k: int in range(count):
-				var fx: int = 4 + (absi(hash(chunk_seed + k * 131 + 17)) % (CHUNK_W - 8))
-				var fz: int = 4 + (absi(hash(chunk_seed + k * 257 + 53)) % (CHUNK_D - 8))
-				flora_sites.append({"lx": fx, "lz": fz, "qty": bio_sum / float(count), "variant": k % 4})
+					var raw_lx: int = int(pd.get("lx", src_grid / 2))
+					var raw_ly: int = int(pd.get("ly", src_grid / 2))
+					var pid: String = String(pd.get("prop_id", "flora:%d:%d:%d" % [sim_cell.x, sim_cell.y, flora_sites.size()]))
+					var loc: Vector2i = _prop_local_xz(raw_lx, raw_ly, src_grid, pid, 4)
+					if loc.x >= 0:
+						flora_sites.append({"lx": loc.x, "lz": loc.y, "qty": float(pd.get("qty", 2.0)), "variant": int(pd.get("variant", 0))})
 
 	for idx: int in range(flora_sites.size()):
 		var site: Dictionary = flora_sites[idx]
@@ -1852,7 +1702,89 @@ func _emit_cell_vertex(
 	return vi
 
 
+func make_mesh_snap(cid_meta: Dictionary) -> Dictionary:
+	mesh_generation += 1
+	var neighbors: Dictionary = {}
+	for d: Vector2i in [
+		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)
+	]:
+		var nb: VoxelChunk = _get_neighbor_chunk(d.x, d.y)
+		if nb != null:
+			neighbors[d] = {
+				"sdfs": nb.sdfs.duplicate(),
+				"cids": nb.cids.duplicate(),
+				"temps": nb.temps.duplicate(),
+				"y_min_air": nb._y_min_air,
+				"y_max_solid": nb._y_max_solid,
+			}
+	return {
+		"chunk_coord": chunk_coord,
+		"generation": mesh_generation,
+		"sdfs": sdfs.duplicate(),
+		"cids": cids.duplicate(),
+		"temps": temps.duplicate(),
+		"y_min_air": _y_min_air,
+		"y_max_solid": _y_max_solid,
+		"ambient_temp_k": ambient_temp_k,
+		"bedrock_cid": _bedrock_cid,
+		"neighbors": neighbors,
+		"cid_meta": cid_meta,
+	}
+
+
+func apply_mesh_job_result(res: Dictionary) -> void:
+	_ensure_nodes()
+	if int(res.get("generation", -1)) != mesh_generation:
+		return
+	var op_arr: Array = res.get("op_arr", []) as Array
+	if not op_arr.is_empty():
+		var op_mesh := ArrayMesh.new()
+		op_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, op_arr)
+		_opaque_mesh_inst.mesh = op_mesh
+	else:
+		_opaque_mesh_inst.mesh = null
+
+	var col_faces: PackedVector3Array = res.get("col_faces", PackedVector3Array()) as PackedVector3Array
+	if not col_faces.is_empty():
+		var shape := ConcavePolygonShape3D.new()
+		shape.set_faces(col_faces)
+		_col_shape.shape = shape
+	else:
+		_col_shape.shape = null
+
+	var water_arr: Array = res.get("water_arr", []) as Array
+	if not water_arr.is_empty():
+		var tr_mesh := ArrayMesh.new()
+		tr_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, water_arr)
+		_trans_mesh_inst.mesh = tr_mesh
+	else:
+		_trans_mesh_inst.mesh = null
+
+
 func rebuild_mesh() -> void:
+	_ensure_nodes()
+	dirty_mesh = false
+	var cid_meta: Dictionary = {}
+	if _world_mgr != null and _world_mgr.has_method("get_cid_meta_snapshot"):
+		cid_meta = _world_mgr.call("get_cid_meta_snapshot") as Dictionary
+	else:
+		for cid: int in VoxelCatalog.all_cids():
+			var org_f: float = _compute_organic_flag(cid)
+			cid_meta[cid] = {
+				"base_col": VoxelCatalog.base_color(cid),
+				"hard": clampf(VoxelCatalog.prop(cid, "hardness", 0.4), 0.0, 1.0),
+				"luster": _compute_mineral_luster(cid, org_f),
+				"org": org_f,
+				"melt_k": VoxelCatalog.melt_point_K(cid),
+				"boil_k": VoxelCatalog.boil_point_K(cid),
+			}
+	var snap: Dictionary = make_mesh_snap(cid_meta)
+	var res: Dictionary = MeshJob.build_mesh_arrays(snap)
+	apply_mesh_job_result(res)
+
+
+func _rebuild_mesh_legacy_unused() -> void:
 	_ensure_nodes()
 	dirty_mesh = false
 	_scratch_liq_cache.clear()
@@ -2546,22 +2478,27 @@ func rebuild_agents(c_data: Dictionary) -> void:
 
 	var asset_cls: GDScript = AssetLibrary
 	var has_factory: bool = asset_cls.has_method(&"make_voxel_organism")
+	var chunk_min_x_m: float = float(chunk_coord.x * CHUNK_W) * VOXEL_SIZE
+	var chunk_min_z_m: float = float(chunk_coord.y * CHUNK_D) * VOXEL_SIZE
+	var chunk_max_x_m: float = chunk_min_x_m + float(CHUNK_W) * VOXEL_SIZE
+	var chunk_max_z_m: float = chunk_min_z_m + float(CHUNK_D) * VOXEL_SIZE
+
 	var ai_list: Array[Dictionary] = []
+	var homes_m: Array[Vector3] = []
 	for ag_v: Variant in (actors_raw as Array):
 		if ag_v is Dictionary:
 			var ag: Dictionary = ag_v as Dictionary
 			if not bool(ag.get("is_player", false)):
-				ai_list.append(ag)
-
-	var homes_m: Array[Vector3] = []
-	for ag: Dictionary in ai_list:
-		var aid: int = int(ag.get("id", 0))
-		var raw_lx: float = float(ag.get("lx", float(absi(hash("ax_%d" % aid)) % src_grid)))
-		var raw_lz: float = float(ag.get("ly", float(absi(hash("az_%d" % aid)) % src_grid)))
-		var lx: int = clampi(int(round((raw_lx + 0.5) * float(CHUNK_W) / float(src_grid))), 1, CHUNK_W - 2)
-		var lz: int = clampi(int(round((raw_lz + 0.5) * float(CHUNK_D) / float(src_grid))), 1, CHUNK_D - 2)
-		var gy_m: float = surface_height_m(lx, lz)
-		homes_m.append(Vector3((float(lx) + 0.5) * VOXEL_SIZE, gy_m, (float(lz) + 0.5) * VOXEL_SIZE))
+				var aid: int = int(ag.get("id", 0))
+				var raw_lx: int = int(ag.get("lx", absi(hash("ax_%d" % aid)) % src_grid))
+				var raw_lz: int = int(ag.get("ly", absi(hash("az_%d" % aid)) % src_grid))
+				var wm: Vector3 = _terrain_field.prop_world_pos(sim_cell.x, sim_cell.y, raw_lx, raw_lz, src_grid, "actor:%d" % aid) if _terrain_field != null else Vector3.ZERO
+				if wm.x >= chunk_min_x_m and wm.x < chunk_max_x_m and wm.z >= chunk_min_z_m and wm.z < chunk_max_z_m:
+					var lx: int = clampi(floori((wm.x - chunk_min_x_m) / VOXEL_SIZE), 1, CHUNK_W - 2)
+					var lz: int = clampi(floori((wm.z - chunk_min_z_m) / VOXEL_SIZE), 1, CHUNK_D - 2)
+					var gy_m: float = surface_height_m(lx, lz)
+					ai_list.append(ag)
+					homes_m.append(Vector3(wm.x - chunk_min_x_m, gy_m, wm.z - chunk_min_z_m))
 
 	for idx: int in range(ai_list.size()):
 		var ag: Dictionary = ai_list[idx]
@@ -2589,7 +2526,7 @@ func rebuild_agents(c_data: Dictionary) -> void:
 		hit.collision_mask = 0
 		hit.set_meta("pick_kind", "actor")
 		hit.set_meta("pick_data", ag)
-		hit.set_meta("chunk_coord", chunk_coord)
+		hit.set_meta("chunk_coord", sim_cell)
 		var cs := CollisionShape3D.new()
 		var cap := CapsuleShape3D.new()
 		cap.radius = 0.36

@@ -2,6 +2,7 @@ class_name PlayerBody3D
 extends CharacterBody3D
 
 signal chunk_crossed(old_chunk: Vector2i, new_chunk: Vector2i)
+signal voxel_chunk_crossed(old_vc: Vector2i, new_vc: Vector2i)
 signal voxel_break_requested(wpos: Vector3i)
 signal voxel_place_requested(wpos: Vector3i, normal_dir: Vector3i)
 signal voxel_react_requested(wpos: Vector3i)
@@ -48,6 +49,7 @@ var _aim_core: MeshInstance3D = MeshInstance3D.new()
 var _aim_ring_mat: StandardMaterial3D = StandardMaterial3D.new()
 var _aim_core_mat: StandardMaterial3D = StandardMaterial3D.new()
 var _current_chunk: Vector2i = Vector2i(0, 0)
+var _current_voxel_chunk: Vector2i = Vector2i(0, 0)
 var _in_water: bool = false
 
 var _world_ref: Node = null
@@ -85,7 +87,7 @@ func _ready() -> void:
 
 	_camera.fov = 62.0
 	_camera.near = 0.08
-	_camera.far = 180.0
+	_camera.far = 4500.0
 	_camera.current = true
 	_cam_pivot.add_child(_camera)
 
@@ -144,6 +146,10 @@ func bind_world(w: Node) -> void:
 
 func set_chunk_coord(cx: int, cy: int) -> void:
 	_current_chunk = Vector2i(cx, cy)
+	var p: Vector3 = global_position if is_inside_tree() else position
+	var chunk_w_m: float = float(VoxelChunk.CHUNK_W) * VoxelChunk.VOXEL_SIZE
+	var chunk_d_m: float = float(VoxelChunk.CHUNK_D) * VoxelChunk.VOXEL_SIZE
+	_current_voxel_chunk = Vector2i(floori(p.x / chunk_w_m), floori(p.z / chunk_d_m))
 
 
 func get_current_chunk() -> Vector2i:
@@ -418,12 +424,26 @@ func _physics_process(delta: float) -> void:
 
 	_update_camera_pose()
 
-	# Check chunk crossing using real meter span (CHUNK_W * VOXEL_SIZE = 16.0m)
+	# Check 16m voxel chunk crossing for near-field streaming
 	var chunk_w_m: float = float(VoxelChunk.CHUNK_W) * VoxelChunk.VOXEL_SIZE
 	var chunk_d_m: float = float(VoxelChunk.CHUNK_D) * VoxelChunk.VOXEL_SIZE
-	var ncx: int = floori(global_position.x / chunk_w_m)
-	var ncy: int = floori(global_position.z / chunk_d_m)
-	var nchunk: Vector2i = Vector2i(ncx, ncy)
+	var vcx: int = floori(global_position.x / chunk_w_m)
+	var vcz: int = floori(global_position.z / chunk_d_m)
+	var nvchunk: Vector2i = Vector2i(vcx, vcz)
+	if nvchunk != _current_voxel_chunk:
+		var old_vc: Vector2i = _current_voxel_chunk
+		_current_voxel_chunk = nvchunk
+		voxel_chunk_crossed.emit(old_vc, nvchunk)
+
+	# Check 1000m simulator cell crossing for Main.gd & overworld sync
+	var scx: int = floori(global_position.x / TerrainField.CELL_SIZE_M)
+	var scy: int = floori(global_position.z / TerrainField.CELL_SIZE_M)
+	if _world_ref != null:
+		var ww: int = int(_world_ref.get("world_w")) if _world_ref.get("world_w") != null else 16
+		var wh: int = int(_world_ref.get("world_h")) if _world_ref.get("world_h") != null else 16
+		scx = clampi(scx, 0, maxi(0, ww - 1))
+		scy = clampi(scy, 0, maxi(0, wh - 1))
+	var nchunk: Vector2i = Vector2i(scx, scy)
 	if nchunk != _current_chunk:
 		var old_ch: Vector2i = _current_chunk
 		_current_chunk = nchunk

@@ -359,17 +359,10 @@ func _verify_conservation(ch: Dictionary) -> bool:
 	return true
 
 
-func _count_expected_3x3(cx: int, cy: int) -> int:
-	var w: int = maxi(1, int(_ov_data.get("width", 16)))
-	var h: int = maxi(1, int(_ov_data.get("height", 16)))
-	var cnt: int = 0
-	for dy: int in range(-1, 2):
-		for dx: int in range(-1, 2):
-			var nx: int = cx + dx
-			var ny: int = cy + dy
-			if nx >= 0 and nx < w and ny >= 0 and ny < h:
-				cnt += 1
-	return cnt
+func _count_expected_3x3(_cx: int, _cy: int) -> int:
+	var r: int = VoxelWorldManager.STREAM_RADIUS
+	var side: int = r * 2 + 1
+	return side * side
 
 
 func _collect_chunks(root_node: Node) -> Array[VoxelChunk]:
@@ -413,14 +406,18 @@ func _process(delta: float) -> bool:
 		_chunk_wait_elapsed += delta
 		var cur_chunks: Array[VoxelChunk] = _collect_chunks(_world)
 		var total_v: int = 0
+		var meshed_cnt: int = 0
 		for ch: VoxelChunk in cur_chunks:
-			total_v += ch.get_opaque_vertex_count()
-		if cur_chunks.size() >= _expected_chunks and total_v > 0:
+			var vc: int = ch.get_opaque_vertex_count()
+			total_v += vc
+			if vc > 0:
+				meshed_cnt += 1
+		if cur_chunks.size() >= _expected_chunks and meshed_cnt >= _expected_chunks and total_v > 0:
 			_waiting_chunks = false
 			_on_3x3_chunks_ready()
-		elif _chunk_wait_elapsed > 10.0:
+		elif _chunk_wait_elapsed > 15.0:
 			_waiting_chunks = false
-			_fail("timed out waiting for 3x3 chunks (got %d/%d, verts=%d)" % [cur_chunks.size(), _expected_chunks, total_v])
+			_fail("timed out waiting for chunks (got %d/%d, meshed=%d, verts=%d)" % [cur_chunks.size(), _expected_chunks, meshed_cnt, total_v])
 
 	if _done:
 		_client.close_bridge()
