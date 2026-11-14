@@ -5,7 +5,7 @@ config_version=5
 
 [application]
 
-config/name="Thermobox 3D Voxel Sandbox"
+config/name="Thermobox"
 config/description="3D Voxel Sandbox & Chemistry RPG thin client (CC0 Quaternius assets + Thermobox Python Sim)"
 config/version="0.1.0"
 run/main_scene="res://scenes/MainMenu.tscn"

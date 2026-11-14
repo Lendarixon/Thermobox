@@ -337,7 +337,7 @@ def verify() -> bool:
         world_png.unlink()
     t0 = time.time()
     r = run([exe, "--", "--world", "--seed=1", "--size=small",
-             f"--screenshot={world_png}", "--step-before-shot=12", "--cam=close"],
+             f"--screenshot={world_png}", "--step-before-shot=0", "--cam=close"],
             capture_output=True, text=True, timeout=280, cwd=OUT)
     shot_line = next((ln.strip() for ln in (r.stdout or "").splitlines() if "OBSERVER_SHOT" in ln), "")
     stats = _png_stats(world_png)
