@@ -59,6 +59,10 @@ var _seen_lightning: Dictionary = {}
 var _backfill_done: bool = false
 var _max_flash_energy_J: float = 0.0
 var _last_tick: int = -1
+## Cloud sheet is off in this build: the climate keeps whole-column condensate
+## (q_cloud up to ~6 kg/m^2, tau ~ 900), so every cloudy cell is an opaque slab
+## that hides the surface. Re-enable once condensate is resolved per layer.
+var show_clouds: bool = false
 
 
 func configure(field: TerrainField, bridge: BridgeClient, relief: ObserverRelief = null, ov: Dictionary = {}) -> void:
@@ -117,10 +121,8 @@ void vertex() {
 }
 
 void fragment() {
-	vec2 e = min(v_uv, 1.0 - v_uv);
-	float edge = smoothstep(0.0, 0.18, min(e.x, e.y));
 	ALBEDO = v_col.rgb;
-	ALPHA = clamp(v_col.a * edge, 0.0, 1.0);
+	ALPHA = clamp(v_col.a, 0.0, 1.0);
 }
 """
 		cmat.shader = csh
@@ -237,7 +239,7 @@ func _apply_overlay(data: Dictionary) -> void:
 	var basis := Basis.from_scale(Vector3(cell_m, 1.0, cell_m))
 
 	# 1. Clouds from q_cloud via Stephens (1978) optical depth
-	var q_grid: Array = _grid(data, "q_cloud")
+	var q_grid: Array = _grid(data, "q_cloud") if show_clouds else []
 	if q_grid.is_empty():
 		_cloud_mm.instance_count = 0
 		_cloud_mmi.visible = false

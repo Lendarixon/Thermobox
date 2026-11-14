@@ -30,6 +30,7 @@ func _initialize() -> void:
 	field.set_from_overworld(ov)
 
 	var weather := ObserverWeather.new()
+	weather.show_clouds = true
 	get_root().add_child(weather)
 	await process_frame
 

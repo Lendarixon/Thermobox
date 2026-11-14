@@ -188,7 +188,8 @@ def test_godot_server_no_player_end_to_end(tmp_path: Path):
     assert st["tick"] == 200
     assert abs(st["ledger"]["mass_drift"]) < 1e-12
     assert st["ledger"]["max_elem_rel_err"] < 1e-9
-    assert abs(st["ledger"]["energy_balance_err"]) < 1e-2
+    # Relative to the energy turnover: the residual is float64 rounding of ~1e11 J books.
+    assert abs(st["ledger"]["energy_balance_err"]) <= 1e-12 * max(1.0, st["ledger"]["energy_turnover"])
 
     ov = by_id[3]["data"]
     assert "hour" in ov and "day" in ov and "season_phase" in ov and "sun_dir" in ov

@@ -1479,6 +1479,8 @@ class WorldSession:
                 "mass_drift": float(led["mass_drift"]),
                 "max_elem_rel_err": float(max(abs(x) for x in led["element_relative_error"])),
                 "energy_balance_err": float(led["energy_balance_err"]),
+                # Energy turnover the residual is measured against (J-scale of the books).
+                "energy_turnover": float(abs(led.get("energy_in", 0.0)) + abs(led.get("energy_heat", 0.0))),
             },
             "recent_milestones": _json_scalar(self.milestones[-12:]),
         }

@@ -116,6 +116,8 @@ MIN_CAPE_J_KG = 0.0          # CAPE below this cannot sustain a discharge
 # pseudoadiabatic slope evaluated at the parcel temperature (Bolton 1980).
 EPSILON = 0.622              # Rd/Rv, ratio of gas constants of dry air and water
                              # vapour (Emanuel 1994, Atmospheric Convection)
+KESSLER_AUTOCONV_RATE_S = 1.0e-3   # s^-1, Kessler (1969) autoconversion rate k_1
+KESSLER_AUTOCONV_THRESH = 0.5e-3   # kg/kg, Kessler (1969) cloud-water threshold q_c0 (0.5 g/kg)
 
 CONSTANTS_DOC = {
     "R_GAS": ("8.314462618 J/mol/K", "CODATA 2018 (exact SI definition)"),
@@ -138,6 +140,8 @@ CONSTANTS_DOC = {
     "EPSILON": ("0.622", "Emanuel 1994, Atmospheric Convection"),
     "CPE_REF_PA": ("101325 Pa", "ISO 2533"),
     "CPE_REF_T_K": ("373.15 K", "boiling point at 1 atm"),
+    "KESSLER_AUTOCONV_RATE_S": ("1.0e-3 s^-1", "Kessler 1969, Meteorol. Monogr. 10(32), autoconversion rate k_1"),
+    "KESSLER_AUTOCONV_THRESH": ("0.5e-3 kg/kg", "Kessler 1969, Meteorol. Monogr. 10(32), threshold q_c0 = 0.5 g/kg"),
 }
 
 
@@ -241,7 +245,7 @@ class ClimateState:
     gas_mol : (n_cells, n_species) float64   mol of each gas over the cell
     T_air_K : (n_cells,)    surface air temperature
     q_vap : (n_cells,)      water vapour mixing ratio (kg vapour / kg dry air)
-    q_cloud : (n_cells,)    condensate mixing ratio (kg liquid / kg dry air)
+    q_cloud : (n_cells,)    cloud liquid water path (kg / m^2)
     precip_kg : (n_cells,)  precipitation produced this tick (kg/m^2)
     u_wind, v_wind : (n_cells,)  near-surface wind (m/s, +x east, +y south)
     water_frac : (n_cells,) fraction of the cell covered by liquid solvent
@@ -550,7 +554,7 @@ def _flux_divergence(amount, u, v, width, height, dt_s, dx):
 
 
 def advect_gases(state, dt_s, dx):
-    """Advect every gas species with the current wind (conservative)."""
+    """Advect every gas species and cloud water with the current wind (conservative)."""
     total_before = state.gas_mol.sum()
     for k in range(state.gas_mol.shape[1]):
         new, _ = _flux_divergence(state.gas_mol[:, k], state.u_wind, state.v_wind,
@@ -560,6 +564,14 @@ def advect_gases(state, dt_s, dx):
     total_after = state.gas_mol.sum()
     if total_after > 0:
         state.gas_mol *= total_before / total_after
+    cloud_before = float(state.q_cloud.sum())
+    if cloud_before > 0.0:
+        new_cloud, _ = _flux_divergence(state.q_cloud, state.u_wind, state.v_wind,
+                                        state.width, state.height, dt_s, dx)
+        state.q_cloud = np.maximum(new_cloud, 0.0)
+        cloud_after = float(state.q_cloud.sum())
+        if cloud_after > 0.0:
+            state.q_cloud *= cloud_before / cloud_after
     return state.gas_mol
 
 
@@ -616,36 +628,38 @@ def evaporate(state, dt_s, area_m2, humidity_scale=None):
 
 
 def condense(state, dt_s, area_m2, gravity_m_s2):
-    """Condensation at saturation and precipitation; returns (kg cond, kg precip).
+    """Condensation/cloud-evaporation at saturation and Kessler autoconversion.
 
-    * The air's vapour mixing ratio is capped at the saturation value at the
-      cell's air temperature (Clausius-Clapeyron): excess condenses.
-    * Condensate is held as cloud and falls as precipitation at the terminal
-      velocity of a 1 mm drizzle drop (Stokes: v = 2 rho_w g r^2 / (9 mu)),
-      which over one tick exceeds the column depth for any cloud water.
-    * Precipitation leaves the column (runoff to the surface reservoir).
+    * Vapour above saturation (Clausius-Clapeyron) condenses into cloud water
+      (``state.q_cloud``, kg/m^2).
+    * Existing cloud water in subsaturated air evaporates back into vapour up
+      to saturation (Clausius-Clapeyron).
+    * Precipitation forms via Kessler (1969) warm-rain autoconversion:
+      rate = k * max(0, q_c - q_c0), with k = 1e-3 s^-1 and q_c0 = 0.5 g/kg
+      (integrated analytically over dt_s so q_c never overshoots below q_c0).
+    * Returns (net_cond_kg, precip_kg) in kg per cell.
     """
     p = state.surface_pressure_Pa(gravity_m_s2, area_m2)
     es = np.minimum(saturation_vapour_pressure_Pa(state.T_air_K), 0.99 * p)
     q_sat = EPSILON * es / np.maximum(p - es, 1.0)
-    dry_mol = state.dry_air_mol()
-    dry_kg = dry_mol * M_DRY_AIR
-    vapour_kg = state.q_vap * dry_kg
-    excess = np.maximum(state.q_vap - q_sat, 0.0) * dry_kg
-    state.q_vap = np.minimum(state.q_vap, q_sat)
-    state.q_cloud += excess / np.maximum(dry_kg, 1e-30)
-    # Terminal velocity of a 0.5 mm radius drop: 2*1000*g*r^2/(9*1.8e-5)
-    mu_air = 1.8e-5
-    r_drop = 5e-4
-    v_term = 2.0 * RHO_WATER * gravity_m_s2 * r_drop ** 2 / (9.0 * mu_air)
-    fall_m = v_term * dt_s
-    depth_m = state.column_height_m(gravity_m_s2)
-    frac = np.clip(fall_m / np.maximum(depth_m, 1.0), 0.0, 1.0)
-    precip_kg = state.q_cloud * dry_kg * frac
-    state.q_cloud -= precip_kg / np.maximum(dry_kg, 1e-30)
-    state.q_cloud = np.maximum(state.q_cloud, 0.0)
+    dry_kg = np.maximum(state.dry_air_mol() * M_DRY_AIR, 1e-30)
+    cloud_kg = np.maximum(state.q_cloud, 0.0) * area_m2
+    # Positive: vapour -> cloud; negative: cloud -> vapour (capped by cloud_kg).
+    net_cond_kg = np.maximum((state.q_vap - q_sat) * dry_kg, -cloud_kg)
+    state.q_vap = np.maximum(state.q_vap - net_cond_kg / dry_kg, 0.0)
+    cloud_kg = np.maximum(cloud_kg + net_cond_kg, 0.0)
+
+    # Kessler (1969) autoconversion: dq_c/dt = -k * max(0, q_c - q_c0).
+    q_c = cloud_kg / dry_kg
+    dq_precip = np.maximum(q_c - KESSLER_AUTOCONV_THRESH, 0.0) * (
+        1.0 - np.exp(-KESSLER_AUTOCONV_RATE_S * max(float(dt_s), 0.0))
+    )
+    precip_kg = np.minimum(dq_precip * dry_kg, cloud_kg)
+    cloud_kg = np.maximum(cloud_kg - precip_kg, 0.0)
+
+    state.q_cloud = cloud_kg / area_m2
     state.precip_kg = precip_kg / area_m2
-    return excess, precip_kg
+    return net_cond_kg, precip_kg
 
 
 # ---------------------------------------------------------------------------

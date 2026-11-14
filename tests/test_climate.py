@@ -345,7 +345,95 @@ def test_step_is_deterministic(world):
         C.step_climate(b, {"water": t["water"]}, None, p, tick)
     assert np.array_equal(a.T_air_K, b.T_air_K)
     assert np.array_equal(a.gas_mol, b.gas_mol)
+    assert np.array_equal(a.q_cloud, b.q_cloud)
     assert np.array_equal(a.precip_kg, b.precip_kg)
+
+
+# ---------------------------------------------------------------------------
+# Cloud water & Kessler autoconversion (H21)
+# ---------------------------------------------------------------------------
+def test_condense_supersaturation_forms_cloud_and_kessler_precip(world):
+    t, p = world
+    st = _state(world)
+    g = p["params"]["gravity_m_s2"]
+    area = st.cell_area_m2
+    dry_kg = st.dry_air_mol() * C.M_DRY_AIR
+    p_surf = st.surface_pressure_Pa(g, area)
+    es = np.minimum(C.saturation_vapour_pressure_Pa(st.T_air_K), 0.99 * p_surf)
+    q_sat = C.EPSILON * es / np.maximum(p_surf - es, 1.0)
+
+    # Small supersaturation (< q_c0): forms cloud, no Kessler autoconversion yet.
+    st.q_vap = q_sat + 0.25 * C.KESSLER_AUTOCONV_THRESH
+    st.q_cloud[:] = 0.0
+    water_before = st.q_vap * dry_kg + st.q_cloud * area
+    net_cond, precip = C.condense(st, 3600.0, area, g)
+    water_after = st.q_vap * dry_kg + st.q_cloud * area + precip
+    assert np.all(st.q_cloud > 0.0)
+    assert np.allclose(precip, 0.0)
+    assert np.allclose(net_cond, 0.25 * C.KESSLER_AUTOCONV_THRESH * dry_kg)
+    assert np.allclose(water_after, water_before, rtol=1e-12)
+
+    # Large supersaturation (> q_c0): forms cloud AND triggers Kessler precip.
+    st.q_vap = q_sat + 2.0 * C.KESSLER_AUTOCONV_THRESH
+    st.q_cloud[:] = 0.0
+    water_before = st.q_vap * dry_kg + st.q_cloud * area
+    net_cond, precip = C.condense(st, 3600.0, area, g)
+    water_after = st.q_vap * dry_kg + st.q_cloud * area + precip
+    assert np.all(st.q_cloud > 0.0)
+    assert np.all(precip > 0.0)
+    assert np.allclose(water_after, water_before, rtol=1e-12)
+
+
+def test_cloud_evaporates_in_subsaturated_air_and_conserves_mass(world):
+    t, p = world
+    st = _state(world)
+    g = p["params"]["gravity_m_s2"]
+    area = st.cell_area_m2
+    dry_kg = st.dry_air_mol() * C.M_DRY_AIR
+    p_surf = st.surface_pressure_Pa(g, area)
+    es = np.minimum(C.saturation_vapour_pressure_Pa(st.T_air_K), 0.99 * p_surf)
+    q_sat = C.EPSILON * es / np.maximum(p_surf - es, 1.0)
+
+    # Subsaturated air with pre-existing cloud below q_c0: cloud evaporates into vapour.
+    st.q_vap = np.maximum(0.5 * q_sat, 0.0)
+    cloud_init_kg = 0.1 * C.KESSLER_AUTOCONV_THRESH * dry_kg
+    st.q_cloud = cloud_init_kg / area
+    water_before = st.q_vap * dry_kg + st.q_cloud * area
+
+    net_cond, precip = C.condense(st, 3600.0, area, g)
+    water_after = st.q_vap * dry_kg + st.q_cloud * area + precip
+    assert np.all(net_cond < 0.0)
+    assert np.all(st.q_cloud < cloud_init_kg / area)
+    assert np.allclose(precip, 0.0)
+    assert np.allclose(water_after, water_before, rtol=1e-12)
+
+
+def test_cloud_water_advection_is_conservative_and_non_negative(world):
+    t, p = world
+    st = _state(world)
+    st.u_wind = np.full(st.n_cells, 0.25)
+    st.v_wind = np.full(st.n_cells, -0.15)
+    st.q_cloud[:] = 0.0
+    st.q_cloud[0] = 2.0
+    st.q_cloud[st.width + 1] = 1.5
+    cloud_before = st.q_cloud.sum()
+    C.advect_gases(st, 3600.0, 1000.0)
+    assert st.q_cloud.sum() == pytest.approx(cloud_before, rel=1e-12)
+    assert (st.q_cloud >= 0.0).all()
+    assert st.q_cloud[1] > 0.0  # advected eastward
+
+
+def test_water_cycle_step_conserves_total_water(world):
+    t, p = world
+    st = _state(world)
+    g = p["params"]["gravity_m_s2"]
+    area = st.cell_area_m2
+    dry_kg = st.dry_air_mol() * C.M_DRY_AIR
+    total_before = (st.water_available + st.q_vap * dry_kg + st.q_cloud * area).sum()
+    C.evaporate(st, 3600.0, area)
+    _, precip_kg = C.condense(st, 3600.0, area, g)
+    total_after = (st.water_available + st.q_vap * dry_kg + st.q_cloud * area + precip_kg).sum()
+    assert total_after == pytest.approx(total_before, rel=1e-12)
 
 
 def test_hot_mass_in_cell_reports_the_fire_heat(world):
@@ -362,6 +450,6 @@ def test_climate_overlay_shape(world):
     st = _state(world)
     ov = C.climate_overlay(st, p)
     h, w = st.height, st.width
-    for key in ("precip_mm", "u_wind", "v_wind", "T_air_K", "fire_heat_J",
-                "flash_energy_J", "gas_total_mol"):
+    for key in ("precip_mm", "u_wind", "v_wind", "T_air_K", "q_cloud",
+                "fire_heat_J", "flash_energy_J", "gas_total_mol"):
         assert np.asarray(ov[key]).shape == (h, w)
