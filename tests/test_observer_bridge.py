@@ -97,7 +97,10 @@ def test_mechanisms_patch_62_5m_tiling_conserves_biomass():
                 assert "label_en" in rec and "label_ru" in rec and "why" in rec
                 assert cx * 1000.0 <= rec["x_m"] <= (cx + 1) * 1000.0
                 assert cy * 1000.0 <= rec["z_m"] <= (cy + 1) * 1000.0
-
+            gc = patch.get("ground_cover")
+            if gc:
+                # Unresolved small producers (WBE spectrum tail) carried as an areal aggregate.
+                total_prod_kg += float(gc["mass_kg_m2"]) * tile_m * tile_m
     rel_err = abs(total_prod_kg - expected_kg) / expected_kg
     assert rel_err < 1e-9, f"tile biomass sum mismatch: rel_err={rel_err}"
 

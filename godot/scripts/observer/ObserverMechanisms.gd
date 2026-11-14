@@ -5,6 +5,8 @@ extends Node3D
 ## ~250 m of the camera using `mechanisms_patch` RPC and `MechanismRenderer`.
 ## Degrades silently if the server does not yet expose `mechanisms_patch`.
 
+const ObserverGroundCoverScript = preload("res://scripts/observer/ObserverGroundCover.gd")
+
 const PATCH_SIZE_M: float = 125.0
 const PATCHES_PER_SIM_CELL: int = 8 # 1000.0 / 125.0
 const ACTIVE_RADIUS_M: float = 300.0
@@ -21,7 +23,9 @@ var _bridge: BridgeClient = null
 var _rpc_supported: bool = true
 
 var _patch_cache: Dictionary = {} # Vector2i(px, pz) -> Array[Dictionary]
+var _patch_gc_cache: Dictionary = {} # Vector2i(px, pz) -> Variant
 var _patch_nodes: Dictionary = {} # Vector2i(px, pz) -> MechanismRenderer
+var _ground_cover: ObserverGroundCoverScript = null
 var _inflight: Dictionary = {} # Vector2i(px, pz) -> bool
 var _stale_patches: Dictionary = {} # Vector2i(px, pz) -> bool
 var _lru_tick: Dictionary = {} # Vector2i(px, pz) -> int
@@ -42,6 +46,11 @@ func configure(field: TerrainField, bridge: BridgeClient, relief: ObserverRelief
 	_rpc_supported = true
 	if _bridge != null and not _bridge.rpc_reply.is_connected(_on_bridge_rpc_reply):
 		_bridge.rpc_reply.connect(_on_bridge_rpc_reply)
+	if _ground_cover == null:
+		_ground_cover = ObserverGroundCoverScript.new()
+		_ground_cover.name = "ObserverGroundCover"
+		add_child(_ground_cover)
+	_ground_cover.configure(_field, _relief)
 	clear_all()
 
 
@@ -52,6 +61,9 @@ func clear_all() -> void:
 			mr.queue_free()
 	_patch_nodes.clear()
 	_patch_cache.clear()
+	_patch_gc_cache.clear()
+	if _ground_cover != null:
+		_ground_cover.clear_all()
 	_inflight.clear()
 	_stale_patches.clear()
 	_lru_tick.clear()
@@ -74,6 +86,7 @@ func _on_bridge_rpc_reply(_req_id: int, cmd: String, resp: Dictionary) -> void:
 	if _last_patch_refresh_tick < 0 or (new_tick - _last_patch_refresh_tick) >= REFRESH_TICK_INTERVAL:
 		_last_patch_refresh_tick = new_tick
 		_patch_cache.clear()
+		_patch_gc_cache.clear()
 		for k: Variant in _patch_nodes.keys():
 			_stale_patches[k as Vector2i] = true
 
@@ -105,7 +118,13 @@ func update_around(cam_pos: Vector3) -> void:
 			var mr: MechanismRenderer = _patch_nodes[k] as MechanismRenderer
 			if mr != null and is_instance_valid(mr):
 				mr.visible = false
+		if _ground_cover != null:
+			_ground_cover.visible = false
 		return
+
+	if _ground_cover != null:
+		_ground_cover.visible = true
+		_ground_cover.update_around(cam_pos)
 
 	var max_px: int = _field.world_w * PATCHES_PER_SIM_CELL - 1
 	var max_pz: int = _field.world_h * PATCHES_PER_SIM_CELL - 1
@@ -144,6 +163,8 @@ func update_around(cam_pos: Vector3) -> void:
 		if mr != null and is_instance_valid(mr):
 			mr.queue_free()
 		_patch_nodes.erase(pk)
+		if _ground_cover != null:
+			_ground_cover.remove_patch(pk)
 
 	# Sort desired closest-first
 	desired.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -158,6 +179,8 @@ func update_around(cam_pos: Vector3) -> void:
 		if _patch_cache.has(pk):
 			_stale_patches.erase(pk)
 			_spawn_patch_node(pk, _patch_cache[pk] as Array)
+			if _ground_cover != null and _patch_gc_cache.has(pk):
+				_ground_cover.set_patch(pk, _patch_gc_cache[pk], float(pk.x) * PATCH_SIZE_M, float(pk.y) * PATCH_SIZE_M, PATCH_SIZE_M)
 		elif _rpc_supported and not _inflight.has(pk) and _inflight.size() < MAX_INFLIGHT_RPCS:
 			_request_patch(pk)
 
@@ -185,14 +208,19 @@ func _request_patch(pk: Vector2i) -> void:
 		var recs: Array = []
 		if data.has("producers") and data["producers"] is Array:
 			recs.append_array(data["producers"] as Array)
-		if data.has("minerals") and data["minerals"] is Array:
-			recs.append_array(data["minerals"] as Array)
+		# The cell mineral stock is the soil/substrate pool (hundreds of kg per m^2 of
+		# column), not loose rock lying on the surface: it is drawn as the ground's
+		# colour (tint above), never as boulders scattered over flat land.
 		if not data.has("producers") and not data.has("minerals"):
 			recs = data.get("records", data.get("mechanisms", data.get("props", []))) as Array
 		_patch_cache[pk] = recs
+		var gc_data: Variant = data.get("ground_cover", null)
+		_patch_gc_cache[pk] = gc_data
 		_lru_tick[pk] = _frame
 		_trim_cache()
 		_spawn_patch_node(pk, recs)
+		if _ground_cover != null:
+			_ground_cover.set_patch(pk, gc_data, float(pk.x) * PATCH_SIZE_M, float(pk.y) * PATCH_SIZE_M, PATCH_SIZE_M)
 	)
 
 
@@ -283,6 +311,7 @@ func _trim_cache() -> void:
 		var pk: Variant = keys[i]
 		if not _patch_nodes.has(pk):
 			_patch_cache.erase(pk)
+			_patch_gc_cache.erase(pk)
 			_lru_tick.erase(pk)
 
 

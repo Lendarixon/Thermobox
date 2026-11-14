@@ -13,6 +13,8 @@ const MAX_CACHED_NODES: int = 384
 var _field: TerrainField = null
 var _relief: ObserverRelief = null
 var _field_tex: ImageTexture = null
+var _soil_tex: ImageTexture = null
+var _has_moisture_tex: bool = false
 var _planet_w_m: float = 16000.0
 var _planet_h_m: float = 16000.0
 var _root_size_m: float = 16000.0
@@ -96,6 +98,9 @@ func _rebuild_level_configs() -> void:
 		mat.set_shader_parameter("u_water_y", TerrainField.WATER_SURFACE_M)
 		if _relief != null and _relief.get_mineral_texture() != null:
 			mat.set_shader_parameter("u_mineral_tex", _relief.get_mineral_texture())
+		mat.set_shader_parameter("u_has_moisture_tex", _has_moisture_tex)
+		if _soil_tex != null:
+			mat.set_shader_parameter("u_soil_tex", _soil_tex)
 		_level_materials.append(mat)
 
 
@@ -150,10 +155,15 @@ func set_terrain_field(field: TerrainField, ov_data: Dictionary = {}, relief: Ob
 	_rebuild_level_configs()
 
 	_field_tex = _relief.build_field_texture(512)
+	_build_soil_texture(field, ov_data)
 	var min_tex: ImageTexture = _relief.flush_mineral_texture()
 	if min_tex != null:
 		for mat: ShaderMaterial in _level_materials:
 			mat.set_shader_parameter("u_mineral_tex", min_tex)
+	for mat: ShaderMaterial in _level_materials:
+		mat.set_shader_parameter("u_has_moisture_tex", _has_moisture_tex)
+		if _soil_tex != null:
+			mat.set_shader_parameter("u_soil_tex", _soil_tex)
 	if _water_mat != null:
 		_water_mat.set_shader_parameter("u_planet_size", Vector2(_planet_w_m, _planet_h_m))
 		_water_mat.set_shader_parameter("u_field_tex", _field_tex)
@@ -169,6 +179,27 @@ func refresh_mineral_texture() -> void:
 	if min_tex != null:
 		for mat: ShaderMaterial in _level_materials:
 			mat.set_shader_parameter("u_mineral_tex", min_tex)
+
+
+func _build_soil_texture(field: TerrainField, ov_data: Dictionary) -> void:
+	var terrain: Dictionary = ov_data.get("terrain", {}) as Dictionary
+	var moist_raw: Variant = terrain.get("moisture", null)
+	var rough_raw: Variant = terrain.get("roughness", null)
+	_has_moisture_tex = moist_raw is Array and not (moist_raw as Array).is_empty()
+	var has_rough_grid: bool = rough_raw is Array and not (rough_raw as Array).is_empty()
+	var w: int = maxi(1, field.world_w)
+	var h: int = maxi(1, field.world_h)
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var moist_rows: Array = moist_raw as Array if _has_moisture_tex else []
+	var rough_rows: Array = rough_raw as Array if has_rough_grid else []
+	for cy: int in range(h):
+		var m_row: Array = moist_rows[cy] as Array if (_has_moisture_tex and cy < moist_rows.size() and moist_rows[cy] is Array) else []
+		var r_row: Array = rough_rows[cy] as Array if (has_rough_grid and cy < rough_rows.size() and rough_rows[cy] is Array) else []
+		for cx: int in range(w):
+			var m_val: float = clampf(float(m_row[cx]), 0.0, 1.0) if cx < m_row.size() else 0.0
+			var r_val: float = clampf(float(r_row[cx]), 0.0, 1.0) if cx < r_row.size() else clampf(field._cell_rough(cx, cy), 0.0, 1.0)
+			img.set_pixel(cx, cy, Color(m_val, r_val, 1.0 if _has_moisture_tex else 0.0, 1.0))
+	_soil_tex = ImageTexture.create_from_image(img)
 
 
 func set_horizon_color(col: Color) -> void:

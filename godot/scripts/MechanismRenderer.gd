@@ -157,9 +157,13 @@ func _producer_metrics(rec: Dictionary, unit_height: bool) -> Dictionary:
 	return {"h": h, "stem_r": stem_r, "crown_r": crown_r, "br": br}
 
 
+const MAX_CROWN_CLUSTERS: int = 12 # observer: лимит кластеров кроны для батчинга MultiMesh
+static var _ico_cache: Dictionary = {} # subdivisions -> {"verts": Array[Vector3], "faces": Array[Vector3i]}
+
+
 func _producer_bucket_key(rec: Dictionary) -> String:
 	var pm := _producer_metrics(rec, true)
-	var br: int = int(pm["br"])
+	var br: int = mini(int(pm["br"]), MAX_CROWN_CLUSTERS)
 	var stem_ratio: float = float(pm["stem_r"])
 	var crown_ratio: float = float(pm["crown_r"])
 	var q_stem: int = int(round(stem_ratio * 25.0))
@@ -197,7 +201,7 @@ func _get_or_build_mineral_unit_mesh(mkey: String, sample: Dictionary) -> ArrayM
 
 
 func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMesh:
-	"""Build flat-shaded low-poly trunk + branches + layered foliage petal/leaf clusters."""
+	"""Build smooth-shaded tapered trunk + branches + clustered icosphere canopy."""
 	var pm := _producer_metrics(rec, unit_height)
 	var h: float = float(pm["h"])
 	var stem_r: float = float(pm["stem_r"])
@@ -209,75 +213,81 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
 
-	# Stem color from record if provided; otherwise neutral grey (нет данных, multiplied by INSTANCE_COLOR)
-	var trunk_col: Color = NEUTRAL_NO_DATA_COLOR # нет данных
+	# Stem color: from record if provided; otherwise darker same hue via neutral AO multiplier
+	# multiplied by INSTANCE_COLOR (color_rgb).
+	var trunk_base_col := Color(0.36, 0.36, 0.36, 1.0) # observer: AO затемнение у основания ствола
+	var trunk_top_col := Color(0.50, 0.50, 0.50, 1.0) # observer: AO затемнение ствола (тот же оттенок)
 	var stem_rgb_v: Variant = rec.get("stem_color_rgb", null)
 	if stem_rgb_v is Array and (stem_rgb_v as Array).size() >= 3:
 		var srgb: Array = stem_rgb_v as Array
-		trunk_col = Color(float(srgb[0]), float(srgb[1]), float(srgb[2]), 1.0)
+		trunk_top_col = Color(float(srgb[0]), float(srgb[1]), float(srgb[2]), 1.0)
+		trunk_base_col = trunk_top_col * 0.78
 	var crown_col := Color(1.0, 1.0, 1.0, 1.0)
 
 	if br == 0:
-		# Low herb / rosette: central stem + layered leaf-petal fronds
-		_append_tapered_cylinder(
+		# Low herb / shrub: tapered stem (stem_radius at base) + smooth icosphere rosette
+		_append_smooth_tapered_cylinder(
 			verts, norms, cols,
 			Vector3.ZERO,
-			Vector3(0.0, trunk_h * 0.72, 0.0),
-			stem_r * 1.25,
-			stem_r * 0.72,
-			6,
-			trunk_col
+			Vector3(0.0, trunk_h * 0.68, 0.0),
+			stem_r,
+			stem_r * 0.52,
+			10, # observer: разрешение ствола
+			trunk_base_col,
+			trunk_top_col
 		)
-		for fi in range(4):
-			var fang: float = float(fi) * (TAU / 4.0) + 0.35
-			var fdir := Vector3(cos(fang), 0.42, sin(fang)).normalized()
-			var f_pos := Vector3(0.0, trunk_h * 0.46, 0.0) + fdir * (crown_r * 0.42)
-			_append_foliage_cluster(verts, norms, cols, f_pos, crown_r * 0.56, fi * 13 + 3, crown_col)
-		var apex_pos := Vector3(0.0, trunk_h * 0.78 + crown_r * 0.14, 0.0)
-		_append_foliage_cluster(verts, norms, cols, apex_pos, crown_r * 0.78, 71, crown_col)
+		for fi in range(3):
+			var fang: float = float(fi) * (TAU / 3.0) + 0.4
+			var f_pos := Vector3(cos(fang) * crown_r * 0.36, trunk_h * 0.48, sin(fang) * crown_r * 0.36)
+			_append_smooth_icosphere(verts, norms, cols, f_pos, Vector3.ONE * (crown_r * 0.52), 1, crown_col, true)
+		var apex_pos0 := Vector3(0.0, trunk_h * 0.74, 0.0)
+		_append_smooth_icosphere(verts, norms, cols, apex_pos0, Vector3.ONE * (crown_r * 0.68), 1, crown_col, true)
 		return _finalize_array_mesh(verts, norms, cols)
 
-	# Main tapered trunk cylinder (6 sides for crisp low-poly look)
-	_append_tapered_cylinder(
+	# Main tapered trunk cylinder: stem_radius at base, tapering toward apex
+	_append_smooth_tapered_cylinder(
 		verts, norms, cols,
 		Vector3.ZERO,
-		Vector3(0.0, trunk_h * 0.82, 0.0),
-		stem_r * 1.30,
-		stem_r * 0.65,
-		6,
-		trunk_col
+		Vector3(0.0, trunk_h * 0.80, 0.0),
+		stem_r,
+		stem_r * 0.38,
+		10, # observer: разрешение ствола
+		trunk_base_col,
+		trunk_top_col
 	)
 
-	# Branches + clustered leaf/petal foliage
-	for bi in range(br):
-		var frac: float = 0.40 + 0.44 * (float(bi) / maxf(1.0, float(br)))
-		var ang: float = float(bi) * 2.399963  # golden angle
+	# Branches + cluster of min(branching, MAX_CROWN_CLUSTERS) smooth icospheres distributed by height
+	var n_clusters: int = mini(br, MAX_CROWN_CLUSTERS)
+	for bi in range(n_clusters):
+		var t_h: float = 0.5 if n_clusters == 1 else float(bi) / float(n_clusters - 1)
+		var frac: float = 0.36 + 0.44 * t_h
+		var ang: float = float(bi) * 2.399963 # golden angle
 		var b_start := Vector3(0.0, trunk_h * frac, 0.0)
-		var b_len: float = crown_r * (0.65 + 0.25 * (1.0 - frac))
-		var b_end := b_start + Vector3(cos(ang) * b_len, b_len * 0.45 + trunk_h * 0.08, sin(ang) * b_len)
-		_append_tapered_cylinder(
+		var reach: float = crown_r * (0.68 - 0.24 * t_h)
+		var b_end := b_start + Vector3(cos(ang) * reach, reach * 0.38 + trunk_h * 0.07, sin(ang) * reach)
+		_append_smooth_tapered_cylinder(
 			verts, norms, cols,
 			b_start, b_end,
-			stem_r * 0.58, stem_r * 0.28,
-			5, trunk_col
+			stem_r * (0.50 - 0.16 * t_h),
+			stem_r * (0.20 - 0.06 * t_h),
+			7, # observer: разрешение ветви
+			trunk_top_col,
+			trunk_top_col
 		)
-		_append_foliage_cluster(
-			verts, norms, cols,
-			b_end,
-			crown_r * 0.68,
-			bi * 17 + br,
-			crown_col
-		)
+		var lobe_r: float = crown_r * (0.48 + 0.10 * sin(float(bi) * 1.9))
+		var lobe_scale := Vector3(lobe_r, lobe_r * 0.84, lobe_r)
+		_append_smooth_icosphere(verts, norms, cols, b_end, lobe_scale, 1, crown_col, true)
 
-	# Primary apex canopy cluster
-	var apex_pos := Vector3(0.0, trunk_h * 0.84 + crown_r * 0.22, 0.0)
-	_append_foliage_cluster(verts, norms, cols, apex_pos, crown_r * 0.92, 101 + br, crown_col)
+	# Apex canopy cluster
+	var apex_pos := Vector3(0.0, trunk_h * 0.82 + crown_r * 0.12, 0.0)
+	var apex_r: float = crown_r * 0.58
+	_append_smooth_icosphere(verts, norms, cols, apex_pos, Vector3(apex_r, apex_r * 0.88, apex_r), 1, crown_col, true)
 
 	return _finalize_array_mesh(verts, norms, cols)
 
 
 func build_mineral_mesh(rec: Dictionary, unit_size: bool = false) -> ArrayMesh:
-	"""Build flat-shaded deformed convex polyhedron matching cleavage habit."""
+	"""Build smooth-shaded boulder icosphere with deterministic noise displacement along cleavage_axes."""
 	var sz: float = 1.0 if unit_size else maxf(0.02, float(rec.get("size_m", 0.4)))
 	var axes_arr: Array = rec.get("cleavage_axes", [1.0, 1.0, 1.0])
 	var ax: float = float(axes_arr[0]) if axes_arr.size() > 0 else 1.0
@@ -290,20 +300,8 @@ func build_mineral_mesh(rec: Dictionary, unit_size: bool = false) -> ArrayMesh:
 	var cols := PackedColorArray()
 
 	var base_scale := Vector3(ax, ay, az) * (sz * 0.5)
-	var center := Vector3(0.0, base_scale.y * 0.65, 0.0)
 	var col := Color(1.0, 1.0, 1.0, 1.0)
-
-	# Deterministic facet perturbation based on cleavage habit
-	if cl == "prismatic":
-		_append_tapered_cylinder(
-			verts, norms, cols,
-			Vector3.ZERO, Vector3(0.0, base_scale.y * 2.0, 0.0),
-			maxf(base_scale.x, base_scale.z),
-			maxf(base_scale.x, base_scale.z) * 0.35,
-			6, col
-		)
-	else:
-		_append_deformed_icosahedron(verts, norms, cols, center, base_scale, cl, col)
+	_append_boulder_icosphere(verts, norms, cols, base_scale, cl, col)
 
 	return _finalize_array_mesh(verts, norms, cols)
 
@@ -573,7 +571,7 @@ func _push_flat_tri(
 	cols.append(col)
 
 
-func _append_tapered_cylinder(
+func _append_smooth_tapered_cylinder(
 	verts: PackedVector3Array,
 	norms: PackedVector3Array,
 	cols: PackedColorArray,
@@ -582,7 +580,8 @@ func _append_tapered_cylinder(
 	r0: float,
 	r1: float,
 	sides: int,
-	col: Color
+	col_bot: Color,
+	col_top: Color
 ) -> void:
 	var axis: Vector3 = p1 - p0
 	var length: float = axis.length()
@@ -592,7 +591,7 @@ func _append_tapered_cylinder(
 	var ref: Vector3 = Vector3.RIGHT if absf(dir.y) > 0.9 else Vector3.UP
 	var tangent: Vector3 = dir.cross(ref).normalized()
 	var bitangent: Vector3 = dir.cross(tangent).normalized()
-	var mid: Vector3 = (p0 + p1) * 0.5
+	var slope: float = (r0 - r1) / length
 
 	for i in range(sides):
 		var a0: float = (float(i) / float(sides)) * TAU
@@ -603,14 +602,55 @@ func _append_tapered_cylinder(
 		var b1: Vector3 = p0 + d1 * r0
 		var t0: Vector3 = p1 + d0 * r1
 		var t1: Vector3 = p1 + d1 * r1
+		var n0: Vector3 = (d0 + dir * slope).normalized()
+		var n1: Vector3 = (d1 + dir * slope).normalized()
 		var out_dir: Vector3 = (d0 + d1) * 0.5
-		_push_flat_tri(verts, norms, cols, b0, t0, t1, out_dir, col)
-		_push_flat_tri(verts, norms, cols, b0, t1, b1, out_dir, col)
-		# Top cap
-		_push_flat_tri(verts, norms, cols, p1, t1, t0, dir, col)
-		# Bottom cap
-		_push_flat_tri(verts, norms, cols, p0, b0, b1, -dir, col)
-	var _unused := mid
+		_push_smooth_tri(verts, norms, cols, b0, t0, t1, n0, n0, n1, out_dir, col_bot, col_top, col_top)
+		_push_smooth_tri(verts, norms, cols, b0, t1, b1, n0, n1, n1, out_dir, col_bot, col_top, col_bot)
+		# Flat end caps
+		_push_flat_tri(verts, norms, cols, p1, t1, t0, dir, col_top)
+		_push_flat_tri(verts, norms, cols, p0, b0, b1, -dir, col_bot)
+
+
+func _push_smooth_tri(
+	verts: PackedVector3Array,
+	norms: PackedVector3Array,
+	cols: PackedColorArray,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	na: Vector3,
+	nb: Vector3,
+	nc: Vector3,
+	outward_hint: Vector3,
+	ca: Color,
+	cb: Color,
+	cc: Color
+) -> void:
+	# In Godot 4 (CW front-face), (c - a).cross(b - a) points outward.
+	var fn: Vector3 = (c - a).cross(b - a)
+	if fn.length_squared() < 1e-12:
+		return
+	if fn.dot(outward_hint) < 0.0:
+		verts.append(a)
+		verts.append(c)
+		verts.append(b)
+		norms.append(na)
+		norms.append(nc)
+		norms.append(nb)
+		cols.append(ca)
+		cols.append(cc)
+		cols.append(cb)
+	else:
+		verts.append(a)
+		verts.append(b)
+		verts.append(c)
+		norms.append(na)
+		norms.append(nb)
+		norms.append(nc)
+		cols.append(ca)
+		cols.append(cb)
+		cols.append(cc)
 
 
 const _ICO_PHI: float = 1.61803398875
@@ -627,96 +667,211 @@ const _ICO_FACES: Array[Vector3i] = [
 ]
 
 
-func _append_foliage_cluster(
+func _get_icosphere_data(subdivisions: int) -> Dictionary:
+	if _ico_cache.has(subdivisions):
+		return _ico_cache[subdivisions] as Dictionary
+	var iverts: Array[Vector3] = []
+	for v in _ICO_VERTS:
+		iverts.append(v.normalized())
+	var ifaces: Array[Vector3i] = []
+	for f in _ICO_FACES:
+		ifaces.append(f)
+
+	for _s in range(subdivisions):
+		var edge_mid: Dictionary = {}
+		var next_faces: Array[Vector3i] = []
+		for f in ifaces:
+			var ab: int = _ico_midpoint(iverts, edge_mid, f.x, f.y)
+			var bc: int = _ico_midpoint(iverts, edge_mid, f.y, f.z)
+			var ca: int = _ico_midpoint(iverts, edge_mid, f.z, f.x)
+			next_faces.append(Vector3i(f.x, ab, ca))
+			next_faces.append(Vector3i(f.y, bc, ab))
+			next_faces.append(Vector3i(f.z, ca, bc))
+			next_faces.append(Vector3i(ab, bc, ca))
+		ifaces = next_faces
+
+	var data := {"verts": iverts, "faces": ifaces}
+	_ico_cache[subdivisions] = data
+	return data
+
+
+func _ico_midpoint(iverts: Array[Vector3], edge_mid: Dictionary, i0: int, i1: int) -> int:
+	var key := Vector2i(mini(i0, i1), maxi(i0, i1))
+	if edge_mid.has(key):
+		return int(edge_mid[key])
+	var idx: int = iverts.size()
+	iverts.append(((iverts[i0] + iverts[i1]) * 0.5).normalized())
+	edge_mid[key] = idx
+	return idx
+
+
+func _emit_indexed_smooth_mesh(
 	verts: PackedVector3Array,
 	norms: PackedVector3Array,
 	cols: PackedColorArray,
+	pts: Array[Vector3],
+	faces: Array[Vector3i],
 	center: Vector3,
-	radius: float,
-	seed_i: int,
-	col: Color
+	vcols: Array[Color]
 ) -> void:
-	# Cluster of 4 overlapping angled low-poly leaf-petal fronds (6 tris each)
-	for fi in range(4):
-		var ang: float = float(fi) * 1.570796 + float(seed_i % 7) * 0.45
-		var tilt: float = 0.35 + 0.25 * float((fi + seed_i) % 3)
-		var offset := Vector3(cos(ang) * radius * 0.34, (float(fi % 2) - 0.3) * radius * 0.24, sin(ang) * radius * 0.34)
-		var c_pos: Vector3 = center + offset
-		var dir := Vector3(cos(ang), tilt, sin(ang)).normalized()
-		var side := dir.cross(Vector3.UP)
-		if side.length_squared() < 1e-4:
-			side = Vector3.RIGHT
-		side = side.normalized()
-		var up_n := side.cross(dir).normalized()
-		var len_r: float = radius * (0.76 if fi < 3 else 0.90)
-		var wid_r: float = radius * 0.56
-		var thk_r: float = radius * 0.32
+	var accum: Array[Vector3] = []
+	accum.resize(pts.size())
+	for i in range(pts.size()):
+		accum[i] = Vector3.ZERO
 
-		var tip: Vector3 = c_pos + dir * len_r
-		var base: Vector3 = c_pos - dir * (len_r * 0.55)
-		var p_l: Vector3 = c_pos - side * wid_r
-		var p_r: Vector3 = c_pos + side * wid_r
-		var p_u: Vector3 = c_pos + up_n * thk_r
-		var p_d: Vector3 = c_pos - up_n * thk_r
+	var oriented_faces: Array[Vector3i] = []
+	oriented_faces.resize(faces.size())
+	for fi in range(faces.size()):
+		var f: Vector3i = faces[fi]
+		var pa: Vector3 = pts[f.x]
+		var pb: Vector3 = pts[f.y]
+		var pc: Vector3 = pts[f.z]
+		var fn: Vector3 = (pc - pa).cross(pb - pa)
+		var out_hint: Vector3 = ((pa + pb + pc) / 3.0) - center
+		if fn.dot(out_hint) < 0.0:
+			f = Vector3i(f.x, f.z, f.y)
+			fn = -fn
+		oriented_faces[fi] = f
+		accum[f.x] += fn
+		accum[f.y] += fn
+		accum[f.z] += fn
 
-		var shade_top: Color = col
-		var shade_bot: Color = col.darkened(0.14)
-		_push_flat_tri(verts, norms, cols, tip, p_u, p_r, up_n + dir * 0.3, shade_top)
-		_push_flat_tri(verts, norms, cols, tip, p_l, p_u, up_n + dir * 0.3, shade_top)
-		_push_flat_tri(verts, norms, cols, base, p_r, p_u, up_n - dir * 0.3, shade_top)
-		_push_flat_tri(verts, norms, cols, base, p_u, p_l, up_n - dir * 0.3, shade_top)
-		_push_flat_tri(verts, norms, cols, tip, p_r, p_d, -up_n, shade_bot)
-		_push_flat_tri(verts, norms, cols, tip, p_d, p_l, -up_n, shade_bot)
-		_push_flat_tri(verts, norms, cols, base, p_d, p_r, -up_n, shade_bot)
-		_push_flat_tri(verts, norms, cols, base, p_l, p_d, -up_n, shade_bot)
+	for i in range(accum.size()):
+		if accum[i].length_squared() > 1e-12:
+			accum[i] = accum[i].normalized()
+		else:
+			accum[i] = Vector3.UP
+
+	for f in oriented_faces:
+		verts.append(pts[f.x])
+		verts.append(pts[f.y])
+		verts.append(pts[f.z])
+		norms.append(accum[f.x])
+		norms.append(accum[f.y])
+		norms.append(accum[f.z])
+		cols.append(vcols[f.x])
+		cols.append(vcols[f.y])
+		cols.append(vcols[f.z])
 
 
-func _append_icosahedron(
+func _append_smooth_icosphere(
 	verts: PackedVector3Array,
 	norms: PackedVector3Array,
 	cols: PackedColorArray,
 	center: Vector3,
 	scale_v: Vector3,
-	col: Color
+	subdivisions: int,
+	col: Color,
+	apply_ao: bool
 ) -> void:
-	for f in _ICO_FACES:
-		var va: Vector3 = _ICO_VERTS[f.x].normalized() * scale_v + center
-		var vb: Vector3 = _ICO_VERTS[f.y].normalized() * scale_v + center
-		var vc: Vector3 = _ICO_VERTS[f.z].normalized() * scale_v + center
-		var out_dir: Vector3 = ((va + vb + vc) / 3.0) - center
-		_push_flat_tri(verts, norms, cols, va, vb, vc, out_dir, col)
+	var data: Dictionary = _get_icosphere_data(subdivisions)
+	var unit_verts: Array[Vector3] = data["verts"]
+	var faces: Array[Vector3i] = data["faces"]
+	var pts: Array[Vector3] = []
+	var vcols: Array[Color] = []
+	pts.resize(unit_verts.size())
+	vcols.resize(unit_verts.size())
+	for i in range(unit_verts.size()):
+		var u: Vector3 = unit_verts[i]
+		pts[i] = u * scale_v + center
+		if apply_ao:
+			# observer: нейтральное самозатенение нижней полусферы кроны (оттенок сохраняется)
+			var ao: float = lerpf(0.80, 1.0, clampf(u.y * 0.5 + 0.5, 0.0, 1.0))
+			vcols[i] = Color(col.r * ao, col.g * ao, col.b * ao, col.a)
+		else:
+			vcols[i] = col
+	_emit_indexed_smooth_mesh(verts, norms, cols, pts, faces, center, vcols)
 
 
-func _append_deformed_icosahedron(
+func _hash3(p: Vector3) -> float:
+	var d: float = p.x * 127.1 + p.y * 311.7 + p.z * 74.7
+	var s: float = sin(d) * 43758.5453123
+	return s - floor(s)
+
+
+func _noise3(p: Vector3) -> float:
+	var i := Vector3(floor(p.x), floor(p.y), floor(p.z))
+	var f: Vector3 = p - i
+	var u: Vector3 = f * f * (Vector3.ONE * 3.0 - 2.0 * f)
+	var n000 := _hash3(i + Vector3(0.0, 0.0, 0.0))
+	var n100 := _hash3(i + Vector3(1.0, 0.0, 0.0))
+	var n010 := _hash3(i + Vector3(0.0, 1.0, 0.0))
+	var n110 := _hash3(i + Vector3(1.0, 1.0, 0.0))
+	var n001 := _hash3(i + Vector3(0.0, 0.0, 1.0))
+	var n101 := _hash3(i + Vector3(1.0, 0.0, 1.0))
+	var n011 := _hash3(i + Vector3(0.0, 1.0, 1.0))
+	var n111 := _hash3(i + Vector3(1.0, 1.0, 1.0))
+	var nx00 := lerpf(n000, n100, u.x)
+	var nx10 := lerpf(n010, n110, u.x)
+	var nx01 := lerpf(n001, n101, u.x)
+	var nx11 := lerpf(n011, n111, u.x)
+	var nxy0 := lerpf(nx00, nx10, u.y)
+	var nxy1 := lerpf(nx01, nx11, u.y)
+	return lerpf(nxy0, nxy1, u.z)
+
+
+func _append_boulder_icosphere(
 	verts: PackedVector3Array,
 	norms: PackedVector3Array,
 	cols: PackedColorArray,
-	center: Vector3,
 	scale_v: Vector3,
 	cleavage: String,
 	col: Color
 ) -> void:
+	# observer: subdivisions=2 (320 треугольников) для плавного силуэта валуна
+	var data: Dictionary = _get_icosphere_data(2)
+	var unit_verts: Array[Vector3] = data["verts"]
+	var faces: Array[Vector3i] = data["faces"]
 	var pts: Array[Vector3] = []
-	for i in range(_ICO_VERTS.size()):
-		var v: Vector3 = _ICO_VERTS[i].normalized()
-		if cleavage == "tabular":
-			v.y = clampf(v.y, -0.55, 0.55)
+	var vcols: Array[Color] = []
+	pts.resize(unit_verts.size())
+	vcols.resize(unit_verts.size())
+
+	var min_y: float = INF
+	for i in range(unit_verts.size()):
+		var v: Vector3 = unit_verts[i]
+		var disp: float = 1.0
+		if cleavage == "granular":
+			# Fine multi-octave surface roughness
+			var n_macro: float = _noise3(v * 1.8 + Vector3(3.1, 1.7, 5.3)) * 2.0 - 1.0
+			var n_fine: float = _noise3(v * 4.5 + Vector3(7.2, 2.9, 4.1)) * 2.0 - 1.0
+			var n_micro: float = _noise3(v * 9.0 + Vector3(1.4, 8.6, 2.2)) * 2.0 - 1.0
+			disp = 1.0 + 0.08 * n_macro + 0.10 * n_fine + 0.05 * n_micro
+		elif cleavage == "tabular":
+			v.y = clampf(v.y, -0.58, 0.58)
+			var n_strata: float = _noise3(Vector3(v.x * 1.9, v.y * 4.8, v.z * 1.9) + Vector3(2.3, 4.1, 1.2)) * 2.0 - 1.0
+			disp = 1.0 + 0.14 * n_strata
 		elif cleavage == "cubic":
 			v = Vector3(
-				signf(v.x) * pow(absf(v.x), 0.7),
-				signf(v.y) * pow(absf(v.y), 0.7),
-				signf(v.z) * pow(absf(v.z), 0.7)
+				signf(v.x) * pow(absf(v.x), 0.78),
+				signf(v.y) * pow(absf(v.y), 0.78),
+				signf(v.z) * pow(absf(v.z), 0.78)
 			)
-		elif cleavage == "conchoidal":
-			var ripple: float = 1.0 + 0.18 * sin(float(i) * 2.1)
-			v *= ripple
+			var n_block: float = _noise3(v * 2.1 + Vector3(5.5, 3.3, 1.9)) * 2.0 - 1.0
+			disp = 1.0 + 0.11 * n_block
+		elif cleavage == "prismatic":
+			var ang: float = atan2(v.z, v.x)
+			var hex: float = 0.90 + 0.10 * cos(ang * 6.0)
+			var n_prism: float = _noise3(Vector3(v.x * 2.4, v.y * 1.3, v.z * 2.4) + Vector3(4.0, 6.2, 3.7)) * 2.0 - 1.0
+			disp = hex * (1.0 + 0.10 * n_prism)
 		else:
-			v *= 0.85 + 0.25 * float((i * 7) % 5) / 4.0
-		pts.append(v * scale_v + center)
+			# Conchoidal / default: smooth curved ridge displacement
+			var ridge: float = 1.0 - absf(_noise3(v * 2.4 + Vector3(1.9, 5.1, 7.4)) * 2.0 - 1.0)
+			disp = 0.88 + 0.24 * ridge
 
-	for f in _ICO_FACES:
-		var va: Vector3 = pts[f.x]
-		var vb: Vector3 = pts[f.y]
-		var vc: Vector3 = pts[f.z]
-		var out_dir: Vector3 = ((va + vb + vc) / 3.0) - center
-		_push_flat_tri(verts, norms, cols, va, vb, vc, out_dir, col)
+		var p: Vector3 = v * disp * scale_v
+		pts[i] = p
+		if p.y < min_y:
+			min_y = p.y
+		# observer: лёгкое AO в углублениях и у основания валуна (оттенок сохраняется)
+		var ao: float = clampf(0.84 + 0.16 * clampf(disp, 0.75, 1.2), 0.78, 1.0)
+		ao *= lerpf(0.84, 1.0, clampf(unit_verts[i].y * 0.5 + 0.5, 0.0, 1.0))
+		vcols[i] = Color(col.r * ao, col.g * ao, col.b * ao, col.a)
+
+	# Seat boulder onto ground plane (slight embed to avoid floating on slopes)
+	var offset_y: float = -min_y * 0.92
+	var center := Vector3(0.0, offset_y, 0.0)
+	for i in range(pts.size()):
+		pts[i].y += offset_y
+
+	_emit_indexed_smooth_mesh(verts, norms, cols, pts, faces, center, vcols)

@@ -7,12 +7,13 @@ of the resulting geometry and mechanics.
 
 Physics & Assumptions
 ---------------------
-1. Producer mass partitioning (self-thinning / metabolic scaling):
-   Cell producer biomass is partitioned into discrete individuals using a
-   deterministic power-law size distribution m_k proportional to (k + 1)^(-beta)
-   with beta = 3/2 (Yoda's self-thinning law / WBE metabolic stand scaling,
-   Yoda et al. 1963; Enquist et al. 1998), normalized so that
-   sum(m_k) == cell_bio_mass_kg to floating-point precision (< 1e-9 rel).
+1. Producer size spectrum (West-Brown-Enquist / Enquist & Niklas 2001, Nature 410:655):
+   Individual number density follows n(m) proportional to m^(-11/8), normalized
+   to cell/patch producer biomass M, with upper bound m_max from expected 1
+   individual >= m_max in the cell/patch and # observer: lower bound m_min
+   where Greenhill buckling height h_max(m_min) = 0.01 m (render resolution).
+   Individuals above the # observer: record budget (300 per patch) are emitted
+   as discrete records; smaller individuals are aggregated into `ground_cover`.
 
 2. Self-supporting height limit (Greenhill 1881 elastic buckling):
    For a vertical column of density rho, Young's modulus E, and radius r under
@@ -24,6 +25,8 @@ Physics & Assumptions
    yields the mass-constrained buckling height:
        h_max = ((C_GH^3 * f_stem / pi) * (E * m / (rho^2 * g)))^(1/4).
    Notice: h_max ~ g^(-1/4), E^(1/4), m^(1/4), rho^(-1/2).
+   Working height maintains a buckling safety factor S_F = 2 (h = 0.5 * h_max;
+   McMahon 1973, Science 179:1201; Niklas 1994, Plant Biomechanics).
 
 3. Compound property fallback (when explicit SI E or rho are absent):
    Thermobox `chem.properties(cid)` provides normalized [0, 1] descriptors
@@ -287,8 +290,265 @@ def _derive_color_rgb(p: Mapping[str, float], seed: int = 0) -> list[float]:
 
 
 # ---------------------------------------------------------------------------
-# 1. Producer Individuals
+# 1. Producer Individuals & WBE Size Spectrum
 # ---------------------------------------------------------------------------
+
+_WBE_ALPHA = 11.0 / 8.0          # Enquist & Niklas 2001 (Nature 410:655) size spectrum exponent
+_WBE_BETA = 1.0 / (_WBE_ALPHA - 1.0)  # 8/3 quantile mass exponent m_k ~ (k + 1)^(-8/3)
+_BUCKLING_SAFETY_FACTOR = 2.0    # McMahon 1973 / Niklas 1994 buckling safety factor S_F = 2
+_OBS_MIN_HEIGHT_M = 0.01         # observer: minimum individual height (m) for render resolution
+_OBS_MAX_PRODUCER_RECORDS = 300  # observer: per-patch discrete producer record budget
+
+
+def _solve_wbe_m_max(
+    total_mass: float,
+    m_min: float,
+    n_disc_cap: int,
+) -> float:
+    """Solve S_B * m_max - (3/5) * m_min^(5/8) * m_max^(3/8) = total_mass for m_max."""
+    disc_sum = sum((k + 1.0) ** (-_WBE_BETA) for k in range(n_disc_cap))
+    s_b = disc_sum + 0.6 * (float(n_disc_cap) ** (-5.0 / 3.0))
+    m_max = max(m_min, total_mass / s_b)
+    c_tail = 0.6 * (m_min ** 0.625)
+    for _ in range(12):
+        f_val = s_b * m_max - c_tail * (m_max ** 0.375) - total_mass
+        df_val = s_b - 0.375 * c_tail * (m_max ** (-0.625))
+        if df_val <= 1e-18:
+            break
+        step = f_val / df_val
+        m_max = max(m_min, m_max - step)
+        if abs(step) <= 1e-14 * max(1.0, m_max):
+            break
+    return m_max
+
+
+def _build_producer_record(
+    m_kg: float,
+    *,
+    k: int,
+    cx: int,
+    cy: int,
+    cell_seed: int,
+    norm_comp: dict[str, float],
+    base_color_rgb: list[float],
+    rho: float,
+    e_mod: float,
+    g: float,
+    light_val: float,
+    f_stem: float,
+    k_gh: float,
+    stretch: float,
+    r_stem_min: float,
+) -> dict[str, Any]:
+    ind_seed = _mix_seed(cell_seed, "ind", k)
+    h_max = k_gh * (m_kg ** 0.25)
+    height_m = max(1e-4, h_max * stretch)
+
+    m_stem = m_kg * f_stem
+    stem_radius_m = max(1e-4, math.sqrt(m_stem / (rho * math.pi * height_m)))
+
+    m_crown = m_kg * (1.0 - f_stem)
+    # Canopy porosity assumption (~8% solid packing density; no universal physical law)
+    crown_bulk_rho = max(10.0, 0.08 * rho)
+    crown_vol = m_crown / crown_bulk_rho
+    crown_radius_m = max(stem_radius_m * 1.2, (3.0 * crown_vol / (4.0 * math.pi)) ** (1.0 / 3.0))
+
+    # da Vinci / WBE area-preserving branching orders from trunk to terminal twig at m_min
+    branching = max(0, int(round(math.log2(max(1.0, stem_radius_m / max(1e-6, r_stem_min))))))
+
+    pos_local = [
+        round(_unit_float(ind_seed, 1), 6),
+        round(_unit_float(ind_seed, 2), 6),
+    ]
+    label = _classify_producer_label(height_m, stem_radius_m, branching, crown_radius_m)
+    return {
+        "id": f"prod:{cx}:{cy}:{k}",
+        "kind": "producer",
+        "mass_kg": float(m_kg),
+        "composition": dict(norm_comp),
+        "height_m": float(height_m),
+        "height_limit_m": float(h_max),
+        "stem_radius_m": float(stem_radius_m),
+        "branching": branching,
+        "crown_radius_m": float(crown_radius_m),
+        "density_kg_m3": float(rho),
+        "youngs_modulus_Pa": float(e_mod),
+        "gravity_m_s2": float(g),
+        "light": float(light_val),
+        "color_rgb": list(base_color_rgb),
+        "pos_local": pos_local,
+        "label": label,
+    }
+
+
+def producer_spectrum(
+    cell_bio_mass_kg: float,
+    tissue: Mapping[Any, float],
+    props: Any,
+    light: float,
+    gravity_m_s2: float,
+    seed: int,
+    cx: int,
+    cy: int,
+    *,
+    chem: Any = None,
+    T_eff_K: float = 5772.0,
+    max_records: int | None = _OBS_MAX_PRODUCER_RECORDS,
+    area_m2: float = 1.0,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Partition producer biomass via WBE n(m) ~ m^(-11/8) into discrete records + ground_cover.
+
+    Returns ``(records, ground_cover)`` where ``ground_cover`` is ``None`` if all
+    individuals fit within ``max_records`` (or ``max_records is None``).
+    When ``ground_cover`` is present, ``sum(r['mass_kg'] for r in records) +
+    ground_cover['mass_kg_m2'] * area_m2 == cell_bio_mass_kg`` within 1e-9 rel.
+    """
+    total_mass = float(cell_bio_mass_kg)
+    if not math.isfinite(total_mass) or total_mass < 0.0:
+        raise ValueError("cell_bio_mass_kg must be finite and non-negative")
+    if total_mass <= 1e-12:
+        return [], None
+
+    if chem is None:
+        chem = getattr(props, "__self__", None)
+
+    g = max(_MIN_GRAVITY, float(gravity_m_s2))
+    light_val = max(0.0, float(light))
+    area = max(1e-12, float(area_m2))
+    cell_seed = _mix_seed("thermobox_prod_v1", int(seed), int(cx), int(cy))
+    norm_comp, p = _blend_tissue_props(tissue or {}, props, chem=chem)
+
+    rho = float(p["density_kg_m3"])
+    e_mod = float(p["youngs_modulus_Pa"])
+    hardness = _clamp(float(p["hardness"]), 0.0, 1.0)
+    struct_frac = float(p.get("structural_fraction", hardness))
+
+    # Stem mass fraction directly from tissue structural_fraction (clamped to keep non-zero stem & crown)
+    f_stem = _clamp(struct_frac, 0.05, 0.95)
+    base_color_rgb = (
+        producer_rgb(norm_comp, chem=chem, T_eff_K=T_eff_K)
+        if chem is not None
+        else _derive_color_rgb(p, cell_seed)
+    )
+
+    k_gh = ((_GREENHILL_C3 * f_stem / math.pi) * (e_mod / (rho * rho * g))) ** 0.25
+    stretch = 1.0 / _BUCKLING_SAFETY_FACTOR
+    # observer: minimum resolved plant mass where Greenhill h_max = 0.01 m
+    m_min = (_OBS_MIN_HEIGHT_M / k_gh) ** 4
+    h_min = max(1e-4, _OBS_MIN_HEIGHT_M * stretch)
+    r_stem_min = max(1e-5, math.sqrt((m_min * f_stem) / (rho * math.pi * h_min)))
+    crown_bulk_rho = max(10.0, 0.08 * rho)
+    k_stem = math.sqrt(f_stem / (rho * math.pi * stretch * k_gh))
+    k_crown = (3.0 * (1.0 - f_stem) / (4.0 * math.pi * crown_bulk_rho)) ** (1.0 / 3.0)
+
+    # Edge case: total biomass is below a single 0.01 m individual
+    if total_mass <= m_min:
+        if max_records is None:
+            rec = _build_producer_record(
+                total_mass,
+                k=0, cx=cx, cy=cy, cell_seed=cell_seed, norm_comp=norm_comp,
+                base_color_rgb=base_color_rgb, rho=rho, e_mod=e_mod, g=g,
+                light_val=light_val, f_stem=f_stem, k_gh=k_gh, stretch=stretch,
+                r_stem_min=r_stem_min,
+            )
+            return [rec], None
+        h_single = max(1e-4, k_gh * (total_mass ** 0.25) * stretch)
+        r_s = max(1e-4, k_stem * (total_mass ** 0.375))
+        r_c = max(r_s * 1.2, k_crown * (total_mass ** (1.0 / 3.0)))
+        gc = {
+            "count_per_m2": 1.0 / area,
+            "mass_kg_m2": total_mass / area,
+            "height_mean_m": float(h_single),
+            "height_max_m": float(h_single),
+            "stem_radius_m": float(r_s),
+            "crown_radius_m": float(r_c),
+            "color_rgb": list(base_color_rgb),
+            "seed": int(cell_seed & 0x7FFFFFFF),
+        }
+        return [], gc
+
+    budget = int(max_records) if max_records is not None else 10_000
+    m_max_tail = _solve_wbe_m_max(total_mass, m_min, budget)
+    n_tot_est = (m_max_tail / m_min) ** 0.375
+
+    if max_records is not None and n_tot_est > budget:
+        # Top `budget` individuals as discrete records; [m_min, m_cut] as ground_cover
+        n_disc = budget
+        masses = [m_max_tail * ((k + 1.0) ** (-_WBE_BETA)) for k in range(n_disc)]
+        m_cut = m_max_tail * (float(n_disc) ** (-_WBE_BETA))
+        m_disc_sum = sum(masses)
+        m_tail = total_mass - m_disc_sum
+        if m_tail < 0.0:
+            # Numerical guard if boundary is tight
+            masses[0] += m_tail
+            m_tail = 0.0
+
+        records = [
+            _build_producer_record(
+                m_kg,
+                k=k, cx=cx, cy=cy, cell_seed=cell_seed, norm_comp=norm_comp,
+                base_color_rgb=base_color_rgb, rho=rho, e_mod=e_mod, g=g,
+                light_val=light_val, f_stem=f_stem, k_gh=k_gh, stretch=stretch,
+                r_stem_min=r_stem_min,
+            )
+            for k, m_kg in enumerate(masses)
+        ]
+
+        n_tail = max(0.0, (m_max_tail / m_min) ** 0.375 - float(n_disc))
+        if m_tail > 0.0 and n_tail > 0.0 and m_cut > m_min:
+            u_min = m_min ** (-0.125)
+            u_cut = m_cut ** (-0.125)
+            mean_m_1_4 = 3.0 / (u_min * u_min + u_min * u_cut + u_cut * u_cut)
+            denom_3_8 = (m_min ** (-0.375)) - (m_cut ** (-0.375))
+            mean_m_3_8 = 0.375 * math.log(m_cut / m_min) / max(1e-30, denom_3_8)
+            v_min = m_min ** (-1.0 / 24.0)
+            v_cut = m_cut ** (-1.0 / 24.0)
+            mean_m_1_3 = 9.0 * (v_min - v_cut) / max(1e-30, denom_3_8)
+
+            h_mean = max(1e-4, stretch * k_gh * mean_m_1_4)
+            h_max_gc = max(h_mean, stretch * k_gh * (m_cut ** 0.25))
+            r_stem_mean = max(1e-4, k_stem * mean_m_3_8)
+            r_crown_mean = max(r_stem_mean * 1.2, k_crown * mean_m_1_3)
+            gc = {
+                "count_per_m2": float(n_tail / area),
+                "mass_kg_m2": float(m_tail / area),
+                "height_mean_m": float(h_mean),
+                "height_max_m": float(h_max_gc),
+                "stem_radius_m": float(r_stem_mean),
+                "crown_radius_m": float(r_crown_mean),
+                "color_rgb": list(base_color_rgb),
+                "seed": int(cell_seed & 0x7FFFFFFF),
+            }
+        else:
+            gc = None
+        return records, gc
+
+    # All individuals fit within budget (or max_records is None): no ground_cover tail
+    n_disc = max(1, min(budget, int(math.floor(n_tot_est))))
+    for _ in range(3):
+        disc_sum = sum((k + 1.0) ** (-_WBE_BETA) for k in range(n_disc))
+        m_max_disc = total_mass / disc_sum
+        n_new = max(1, min(budget, int(math.floor((m_max_disc / m_min) ** 0.375))))
+        if n_new == n_disc:
+            break
+        n_disc = n_new
+    disc_sum = sum((k + 1.0) ** (-_WBE_BETA) for k in range(n_disc))
+    m_max_disc = total_mass / disc_sum
+    masses = [m_max_disc * ((k + 1.0) ** (-_WBE_BETA)) for k in range(n_disc)]
+    masses[0] += total_mass - sum(masses)
+
+    records = [
+        _build_producer_record(
+            m_kg,
+            k=k, cx=cx, cy=cy, cell_seed=cell_seed, norm_comp=norm_comp,
+            base_color_rgb=base_color_rgb, rho=rho, e_mod=e_mod, g=g,
+            light_val=light_val, f_stem=f_stem, k_gh=k_gh, stretch=stretch,
+            r_stem_min=r_stem_min,
+        )
+        for k, m_kg in enumerate(masses)
+    ]
+    return records, None
+
 
 def producer_individuals(
     cell_bio_mass_kg: float,
@@ -302,8 +562,9 @@ def producer_individuals(
     *,
     chem: Any = None,
     T_eff_K: float = 5772.0,
+    max_records: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Partition cell producer biomass into physical individuals.
+    """Partition cell producer biomass into physical individuals via WBE size spectrum.
 
     Parameters
     ----------
@@ -321,102 +582,30 @@ def producer_individuals(
         World/chunk deterministic seed.
     cx, cy : int
         Cell coordinates.
+    max_records : int | None
+        Optional # observer: cap on discrete records returned. When None, returns
+        all discrete individuals down to m_min (or up to internal cap) so that
+        sum(mass_kg) == cell_bio_mass_kg.
 
     Returns
     -------
     list[dict]
-        Deterministic list of producer mechanism records whose `mass_kg` sum
-        equals `cell_bio_mass_kg` within 1e-9 relative tolerance.
+        Deterministic list of producer mechanism records.
     """
-    total_mass = float(cell_bio_mass_kg)
-    if not math.isfinite(total_mass) or total_mass < 0.0:
-        raise ValueError("cell_bio_mass_kg must be finite and non-negative")
-    if total_mass <= 1e-12:
-        return []
-
-    if chem is None:
-        chem = getattr(props, "__self__", None)
-
-    g = max(_MIN_GRAVITY, float(gravity_m_s2))
-    light_val = max(0.0, float(light))
-    cell_seed = _mix_seed("thermobox_prod_v1", int(seed), int(cx), int(cy))
-    norm_comp, p = _blend_tissue_props(tissue or {}, props, chem=chem)
-
-    rho = float(p["density_kg_m3"])
-    e_mod = float(p["youngs_modulus_Pa"])
-    hardness = _clamp(float(p["hardness"]), 0.0, 1.0)
-    struct_frac = float(p.get("structural_fraction", hardness))
-
-    # Yoda (1963) self-thinning stand count: N scales as M^(1/3) with light, no hardcoded 24 ceiling.
-    # LOD / instancing budget is handled by the renderer.
-    n_ind = max(1, int(round((total_mass ** (1.0 / 3.0)) * (0.6 + 0.6 * min(2.0, light_val)))))
-
-    # Power-law mass partitioning: m_k ~ (k + 1)^(-1.5) * jitter
-    raw_weights: list[float] = []
-    for k in range(n_ind):
-        jitter = 0.75 + 0.50 * _unit_float(cell_seed, 100 + k)
-        w = ((k + 1.0) ** (-1.5)) * jitter
-        raw_weights.append(w)
-
-    w_sum = sum(raw_weights)
-    masses = [total_mass * (w / w_sum) for w in raw_weights]
-    diff = total_mass - sum(masses)
-    masses[0] += diff
-
-    # M11: Stem allocation from structural fraction & light competition (reach Greenhill limit, then canopy)
-    f_stem = _clamp(0.22 + 0.45 * struct_frac + 0.18 * (1.0 - min(1.0, light_val)), 0.15, 0.85)
-    base_color_rgb = producer_rgb(norm_comp, chem=chem, T_eff_K=T_eff_K) if chem is not None else _derive_color_rgb(p, cell_seed)
-
-    records: list[dict[str, Any]] = []
-    for k, m_kg in enumerate(masses):
-        ind_seed = _mix_seed(cell_seed, "ind", k)
-
-        # Greenhill self-weight buckling limit:
-        h_max = ((_GREENHILL_C3 * f_stem / math.pi) * (e_mod * m_kg / (rho * rho * g))) ** 0.25
-
-        # Shade stretches stem closer to buckling limit; high light invests in canopy
-        stretch = _clamp(1.0 - 0.35 * min(1.0, light_val), 0.55, 0.96)
-        height_m = max(0.01, h_max * stretch)
-
-        m_stem = m_kg * f_stem
-        stem_radius_m = max(1e-4, math.sqrt(m_stem / (rho * math.pi * height_m)))
-
-        m_crown = m_kg * (1.0 - f_stem)
-        crown_bulk_rho = max(10.0, 0.08 * rho)
-        crown_vol = m_crown / crown_bulk_rho
-        crown_radius_m = max(stem_radius_m * 1.2, (3.0 * crown_vol / (4.0 * math.pi)) ** (1.0 / 3.0))
-        crown_radius_m *= (0.85 + 0.30 * min(1.5, light_val))
-
-        # Branching from canopy-to-stem ratio & light (no hardcoded 8 cap)
-        canopy_ratio = m_crown / max(1e-9, m_stem)
-        branching = max(0, int(round(light_val * 2.5 * math.log1p(height_m / 0.4) * (0.5 + canopy_ratio))))
-
-        color_rgb = list(base_color_rgb)
-        pos_local = [
-            round(_unit_float(ind_seed, 1), 6),
-            round(_unit_float(ind_seed, 2), 6),
-        ]
-
-        label = _classify_producer_label(height_m, stem_radius_m, branching, crown_radius_m)
-        records.append({
-            "id": f"prod:{cx}:{cy}:{k}",
-            "kind": "producer",
-            "mass_kg": float(m_kg),
-            "composition": dict(norm_comp),
-            "height_m": float(height_m),
-            "height_limit_m": float(h_max),
-            "stem_radius_m": float(stem_radius_m),
-            "branching": branching,
-            "crown_radius_m": float(crown_radius_m),
-            "density_kg_m3": float(rho),
-            "youngs_modulus_Pa": float(e_mod),
-            "gravity_m_s2": float(g),
-            "light": float(light_val),
-            "color_rgb": color_rgb,
-            "pos_local": pos_local,
-            "label": label,
-        })
-
+    records, _ = producer_spectrum(
+        cell_bio_mass_kg,
+        tissue,
+        props,
+        light,
+        gravity_m_s2,
+        seed,
+        cx,
+        cy,
+        chem=chem,
+        T_eff_K=T_eff_K,
+        max_records=max_records,
+        area_m2=1.0,
+    )
     return records
 
 

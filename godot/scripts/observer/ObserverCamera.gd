@@ -59,11 +59,15 @@ func set_orbit_preset() -> void:
 	_snap_to_targets()
 
 
-func set_close_preset(world_pos: Vector3) -> void:
+## `sun_dir` (toward the star): if given, the camera stands on the star's side so the
+## observer sees lit faces (front light), not silhouettes. Observer choice only.
+func set_close_preset(world_pos: Vector3, sun_dir: Vector3 = Vector3.ZERO, dist_m: float = 20.0) -> void:
 	_following = false
 	_target_xz = Vector2(world_pos.x, world_pos.z)
-	_target_dist = 20.0
+	_target_dist = dist_m
 	_target_yaw = 0.65
+	if Vector2(sun_dir.x, sun_dir.z).length_squared() > 1e-6:
+		_target_yaw = atan2(sun_dir.x, sun_dir.z)
 	_target_pitch = 0.42
 	_snap_to_targets()
 

@@ -2657,6 +2657,7 @@ class WorldSession:
 
         producers_out: list[dict[str, Any]] = []
         minerals_out: list[dict[str, Any]] = []
+        gc_parts: list[tuple[dict[str, Any], float]] = []
         px_floor = math.floor(x0)
         pz_floor = math.floor(z0)
 
@@ -2670,12 +2671,13 @@ class WorldSession:
                 ox1 = min(x1, (cx + 1) * cell_edge)
                 if ox1 <= ox0:
                     continue
-                area_frac = ((ox1 - ox0) * (oz1 - oz0)) / cell_area
+                overlap_area = (ox1 - ox0) * (oz1 - oz0)
+                area_frac = overlap_area / cell_area
                 cell = cy * w + cx
                 patch_seed = mix_seed("patch", self.world_seed, cx, cy, px_floor, pz_floor)
                 light = float(geo.terrain["insol"][cy, cx]) if (geo is not None and "insol" in geo.terrain) else 1.0
 
-                # Producers: cell bio mass (kg) * area_frac
+                # Producers: cell bio mass (kg) * area_frac -> WBE spectrum + ground_cover aggregate
                 tissue_kg: dict[int, float] = {}
                 cell_bio_kg = 0.0
                 for slot, cid_raw in enumerate(s.eco.bio_cids):
@@ -2689,7 +2691,7 @@ class WorldSession:
                 if cell_bio_kg > 0.0:
                     patch_bio_kg = cell_bio_kg * area_frac
                     tissue_frac = {cid: m / cell_bio_kg for cid, m in tissue_kg.items()}
-                    prods = mechanisms.producer_individuals(
+                    prods, cell_gc = mechanisms.producer_spectrum(
                         patch_bio_kg,
                         tissue_frac,
                         s.chem.properties,
@@ -2700,6 +2702,8 @@ class WorldSession:
                         cy=cy,
                         chem=s.chem,
                         T_eff_K=t_eff,
+                        max_records=300,
+                        area_m2=overlap_area,
                     )
                     for rec in prods:
                         u, v = rec["pos_local"]
@@ -2713,6 +2717,8 @@ class WorldSession:
                         rec["label_ru"] = desc["label_ru"]
                         rec["why"] = desc["why"]
                         producers_out.append(rec)
+                    if cell_gc is not None:
+                        gc_parts.append((cell_gc, overlap_area))
 
                 # Minerals: mineral elements of eco.stock * area_frac + solid MatterLayer deposits * area_frac
                 mineral_kg_by_cid: dict[int, float] = {}
@@ -2753,7 +2759,26 @@ class WorldSession:
                         rec["why"] = desc["why"]
                         minerals_out.append(rec)
 
-        return {
+        # observer: enforce per-patch 300-record budget; fold excess into ground_cover
+        if len(producers_out) > 300:
+            producers_out.sort(key=lambda r: float(r["mass_kg"]), reverse=True)
+            excess = producers_out[300:]
+            producers_out = producers_out[:300]
+            for rec in excess:
+                gc_parts.append((
+                    {
+                        "count_per_m2": 1.0,
+                        "mass_kg_m2": float(rec["mass_kg"]),
+                        "height_mean_m": float(rec["height_m"]),
+                        "height_max_m": float(rec["height_m"]),
+                        "stem_radius_m": float(rec["stem_radius_m"]),
+                        "crown_radius_m": float(rec["crown_radius_m"]),
+                        "color_rgb": list(rec["color_rgb"]),
+                    },
+                    1.0,
+                ))
+
+        out: dict[str, Any] = {
             "schema": "thermobox.mechanisms_patch.v1",
             "x0_m": x0,
             "z0_m": z0,
@@ -2762,6 +2787,33 @@ class WorldSession:
             "producers": producers_out,
             "minerals": minerals_out,
         }
+        if gc_parts:
+            patch_area = sz * sz
+            total_gc_count = sum(float(g["count_per_m2"]) * area_i for g, area_i in gc_parts)
+            total_gc_mass = sum(float(g["mass_kg_m2"]) * area_i for g, area_i in gc_parts)
+            if total_gc_count > 0.0 and total_gc_mass > 0.0:
+                h_mean = sum(float(g["height_mean_m"]) * float(g["count_per_m2"]) * area_i for g, area_i in gc_parts) / total_gc_count
+                h_max = max(float(g["height_max_m"]) for g, _ in gc_parts)
+                r_stem = sum(float(g["stem_radius_m"]) * float(g["count_per_m2"]) * area_i for g, area_i in gc_parts) / total_gc_count
+                r_crown = sum(float(g["crown_radius_m"]) * float(g["count_per_m2"]) * area_i for g, area_i in gc_parts) / total_gc_count
+                rgb = [
+                    round(
+                        sum(float(g["color_rgb"][c]) * float(g["mass_kg_m2"]) * area_i for g, area_i in gc_parts) / total_gc_mass,
+                        4,
+                    )
+                    for c in range(3)
+                ]
+                out["ground_cover"] = {
+                    "count_per_m2": float(total_gc_count / patch_area),
+                    "mass_kg_m2": float(total_gc_mass / patch_area),
+                    "height_mean_m": float(h_mean),
+                    "height_max_m": float(h_max),
+                    "stem_radius_m": float(r_stem),
+                    "crown_radius_m": float(r_crown),
+                    "color_rgb": rgb,
+                    "seed": int(mix_seed("gc", self.world_seed, px_floor, pz_floor) & 0x7FFFFFFF),
+                }
+        return out
 
     def rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         """Handle a single JSON RPC command from Godot."""

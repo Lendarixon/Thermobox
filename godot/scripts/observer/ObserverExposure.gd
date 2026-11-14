@@ -19,7 +19,10 @@ extends RefCounted
 const MIN_EXPOSURE: float = 0.45
 const MAX_EXPOSURE: float = 5.0
 const ADAPT_RATE: float = 1.6
-const TARGET_EXPOSED_DAY: float = 0.65
+## Reflected-light meter calibration (ISO 2720, K = 12.5 cd·s/m²·ISO, "sunny 16"):
+## a Lambertian surface lit by the full direct beam maps to scene-referred 1.0,
+## so an 18 % grey card reads 0.18 — the camera neither brightens nor darkens it.
+const TARGET_EXPOSED_DAY: float = 1.0
 const TARGET_EXPOSED_NIGHT: float = 0.14
 const AUTO_EXPOSURE_MIN_ISO: float = 60.0
 const AUTO_EXPOSURE_MAX_ISO: float = 640.0

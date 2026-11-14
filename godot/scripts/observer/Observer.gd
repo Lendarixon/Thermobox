@@ -41,6 +41,7 @@ var _follow_agent_id: int = -1
 var _last_ov: Dictionary = {}
 var _stellar_flux_W_m2: float = 1361.0
 var _star_T_eff_K: float = 5772.0
+var _last_sun_dir: Vector3 = Vector3.ZERO
 var _star_radius_m: float = 6.957e8
 var _orbit_m: float = 1.496e11
 var _events_cursor: int = 0
@@ -317,7 +318,9 @@ func _apply_camera_preset(ov: Dictionary) -> void:
 		_camera.set_orbit_preset()
 	elif _cam_preset == "close":
 		var target_pos: Vector3 = _pick_interesting_close_pos(ov)
-		_camera.set_close_preset(target_pos)
+		_camera.set_close_preset(target_pos, _last_sun_dir)
+	elif _cam_preset == "flora":
+		_camera.set_close_preset(_pick_flora_pos(ov), _last_sun_dir, 8.0)
 	elif _cam_preset == "follow":
 		var aid: int = _pick_best_land_agent_id(ov)
 		if aid >= 0:
@@ -344,7 +347,33 @@ func _apply_camera_preset_after_step() -> void:
 			_camera.start_follow(_agents.get_agent_world_pos(aid))
 			_camera.snap_now()
 	elif _cam_preset == "close":
-		_camera.set_close_preset(_pick_interesting_close_pos(_last_ov))
+		_camera.set_close_preset(_pick_interesting_close_pos(_last_ov), _last_sun_dir)
+	elif _cam_preset == "flora":
+		_camera.set_close_preset(_pick_flora_pos(_last_ov), _last_sun_dir, 8.0)
+
+
+## Visibly dry land cell with the most producer biomass (sim `bio_kg`).
+func _pick_flora_pos(ov: Dictionary) -> Vector3:
+	var best := Vector3.ZERO
+	var best_bio: float = -1.0
+	var grid: Variant = ov.get("bio_kg", null)
+	if not (grid is Array):
+		return _pick_interesting_close_pos(ov)
+	var rows: Array = grid as Array
+	for y: int in range(rows.size()):
+		var row: Array = rows[y] as Array
+		for x: int in range(row.size()):
+			if _ov_cell_is_water(ov, x, y):
+				continue
+			var wx: float = (float(x) + 0.5) * TerrainField.CELL_SIZE_M
+			var wz: float = (float(y) + 0.5) * TerrainField.CELL_SIZE_M
+			if relief.height_m(wx, wz, 1) <= TerrainField.WATER_SURFACE_M:
+				continue
+			var b: float = float(row[x])
+			if b > best_bio:
+				best_bio = b
+				best = Vector3(wx, relief.height_m(wx, wz, 4), wz)
+	return best if best_bio >= 0.0 else _pick_interesting_close_pos(ov)
 
 
 func _ov_grid_value(grid: Variant, x: int, y: int) -> Variant:
@@ -668,6 +697,7 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 	if sun_dir.length_squared() < 1e-6:
 		sun_dir = Vector3(0.0, 1.0, 0.0)
 	sun_dir = sun_dir.normalized()
+	_last_sun_dir = sun_dir
 
 	var t_day: float = clampf((sun_dir.y + 0.08) / 0.30, 0.0, 1.0)
 	var day_f: float = t_day * t_day * (3.0 - 2.0 * t_day)
