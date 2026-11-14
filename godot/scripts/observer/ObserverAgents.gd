@@ -429,7 +429,7 @@ func _animate_agent_body(rec: Dictionary, bn: Node3D, delta: float, step_dist: f
 	var target_xz: Vector2 = rec["target_xz"]
 	var moving: bool = step_dist > 0.002 or (prev_xz.distance_squared_to(target_xz) > 0.25 and _interp_t < 0.98)
 	var pivots_v: Variant = bn.get_meta("limb_pivots", [])
-	var body_pivot: Node3D = bn.get_meta("body_pivot", null) as Node3D
+	var body_pivot: Node3D = (bn.get_meta("body_pivot") as Node3D) if bn.has_meta("body_pivot") else null
 	if not (pivots_v is Array):
 		return
 	var pivots: Array = pivots_v as Array

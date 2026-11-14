@@ -27,6 +27,8 @@ var _nodes: Dictionary = {} # Vector3i(level, ix, iz) -> Dictionary{mi, rect, la
 var _active_keys: Dictionary = {} # Vector3i -> bool
 
 var _pending_queue: Array[Dictionary] = []
+## WorkerThreadPool task ids: joined on exit so no job touches freed nodes (exit segfault).
+var _task_ids: Array[int] = []
 var _queued_keys: Dictionary = {} # Vector3i -> bool
 var _inflight_keys: Dictionary = {} # Vector3i -> bool
 var _completed_mutex := Mutex.new()
@@ -446,9 +448,11 @@ func _dispatch_pending_jobs(cam_pos: Vector3) -> void:
 		var rect: Rect2 = job["rect"]
 		var octaves: int = 4 if key.x <= 2 else (3 if key.x <= 5 else 2)
 		var relief_ref: ObserverRelief = _relief
-		WorkerThreadPool.add_task(func() -> void:
+		var tid: int = WorkerThreadPool.add_task(func() -> void:
 			_worker_build_mesh(key, rect, octaves, relief_ref)
 		)
+		_reap_tasks()
+		_task_ids.append(tid)
 
 
 func _worker_build_mesh(key: Vector3i, rect: Rect2, octaves: int, relief_ref: ObserverRelief) -> void:
@@ -566,3 +570,20 @@ func cached_node_count() -> int:
 
 func pending_job_count() -> int:
 	return _pending_queue.size() + _inflight_keys.size()
+
+
+func _exit_tree() -> void:
+	for tid: int in _task_ids:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_task_ids.clear()
+
+
+## Join finished jobs (instant) so the id list stays short during play.
+func _reap_tasks() -> void:
+	var live: Array[int] = []
+	for t: int in _task_ids:
+		if WorkerThreadPool.is_task_completed(t):
+			WorkerThreadPool.wait_for_task_completion(t)
+		else:
+			live.append(t)
+	_task_ids = live

@@ -29,6 +29,8 @@ var _pending_requests: Dictionary = {} # Vector2i (1000m sim cell) -> bool
 var _compounds_requested: bool = false
 
 var _mesh_mutex := Mutex.new()
+## WorkerThreadPool task ids: joined on exit (exit segfault).
+var _task_ids: Array[int] = []
 var _mesh_completed: Array[Dictionary] = []
 var _mesh_inflight: Dictionary = {} # Vector2i -> int (generation)
 var _cid_meta_cache: Dictionary = {}
@@ -345,12 +347,14 @@ func _enqueue_mesh_job(cc: Vector2i) -> void:
 	_mesh_inflight[cc] = gen
 	var mutex: Mutex = _mesh_mutex
 	var completed: Array[Dictionary] = _mesh_completed
-	WorkerThreadPool.add_task(func() -> void:
+	var tid: int = WorkerThreadPool.add_task(func() -> void:
 		var res: Dictionary = MeshJob.build_mesh_arrays(snap)
 		mutex.lock()
 		completed.append(res)
 		mutex.unlock()
 	)
+	_reap_tasks()
+	_task_ids.append(tid)
 
 
 func _rebuild_touched_chunks(touched: Dictionary) -> void:
@@ -1349,3 +1353,20 @@ func import_state(data: Dictionary) -> void:
 	var p_now: Vector3 = _get_player_world_pos()
 	var p_sim: Vector2i = _terrain_field.sim_cell_clamped(p_now)
 	ensure_stream_around(p_sim.x, p_sim.y, null)
+
+
+func _exit_tree() -> void:
+	for tid: int in _task_ids:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_task_ids.clear()
+
+
+## Join finished jobs (instant) so the id list stays short during play.
+func _reap_tasks() -> void:
+	var live: Array[int] = []
+	for t: int in _task_ids:
+		if WorkerThreadPool.is_task_completed(t):
+			WorkerThreadPool.wait_for_task_completion(t)
+		else:
+			live.append(t)
+	_task_ids = live
