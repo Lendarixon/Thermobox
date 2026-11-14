@@ -24,6 +24,51 @@ from thermobox.layers import Layer
 from thermobox import matter_effects
 from thermobox import inventory as inv
 
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+_SM64_C1 = np.uint64(0xBF58476D1CE4E5B9)
+_SM64_C2 = np.uint64(0x94D049BB133111EB)
+_SM64_C3 = np.uint64(0x9E3779B97F4A7C15)
+_SM64_C4 = np.uint64(0xD6E8FEB86659FD93)
+_PROP_OFFSETS = np.arange(1, PROP_DIM + 1, dtype=np.uint64)
+_INV_2_53 = np.float64(1.0 / (1 << 53))
+_TWO_PI = np.float64(2.0 * np.pi)
+_PERCEPTION_NOISE_STD = np.float64(0.05)
+
+
+def _splitmix64(x: np.ndarray) -> np.ndarray:
+    """Vectorized SplitMix64 mixing step (Steele et al. 2014)."""
+    with np.errstate(over="ignore"):
+        x = (x ^ (x >> np.uint64(30))) * _SM64_C1
+        x = (x ^ (x >> np.uint64(27))) * _SM64_C2
+        return x ^ (x >> np.uint64(31))
+
+
+def _perception_noise_batch(
+    seed: int,
+    agent_id: int,
+    tick: int,
+    cids: np.ndarray,
+) -> np.ndarray:
+    """Deterministic N(0, 0.05) perception noise per (seed, agent_id, tick, cid).
+
+    Uses SplitMix64 hashing followed by Box-Muller transform so each agent's
+    perception is independent of shared world RNG call order.
+    """
+    base_sat = (
+        ((int(seed) & _MASK64) * 0x9E3779B97F4A7C15)
+        ^ ((int(agent_id) & _MASK64) * 0xBF58476D1CE4E5B9)
+        ^ ((int(tick) & _MASK64) * 0x94D049BB133111EB)
+    ) & _MASK64
+    cids_u = np.asarray(cids, dtype=np.int64).astype(np.uint64)
+    with np.errstate(over="ignore"):
+        base = (np.uint64(base_sat) ^ (cids_u * _SM64_C4))[:, None]
+        h1 = _splitmix64(base + _PROP_OFFSETS[None, :] * _SM64_C3)
+        h2 = _splitmix64(h1 + _SM64_C4)
+    u1 = ((h1 >> np.uint64(11)).astype(np.float64) + 1.0) * _INV_2_53
+    u2 = (h2 >> np.uint64(11)).astype(np.float64) * _INV_2_53
+    z = np.sqrt(-2.0 * np.log(u1)) * np.cos(_TWO_PI * u2)
+    return (_PERCEPTION_NOISE_STD * z).astype(np.float32)
+
 
 class MatterLayer(Layer):
     """World layer managing durable deposited cell matter and action multipliers."""
@@ -115,34 +160,54 @@ class MatterLayer(Layer):
 
         return 0.0
 
-    # --- believed properties and expected effect --------------------
-    def get_believed_properties(self, i: int, cid: int) -> np.ndarray:
-        """Estimate property vector for compound cid as believed by agent i.
+    def _agent_id(self, i: int) -> int:
+        """Return permanent agent ID for slot i (falls back to slot index if absent)."""
+        a = getattr(self.sim, "a", None)
+        if a is not None:
+            names = getattr(getattr(a, "dtype", None), "names", None)
+            if names is not None and "id" in names:
+                return int(a["id"][i])
+            if isinstance(a, dict) and "id" in a:
+                return int(a["id"][i])
+        return int(i)
 
-        Uses knowledge K_PROP slots or sim L2; falls back to true properties with noise.
+    def get_believed_properties_batch(self, i: int, cids) -> np.ndarray:
+        """Estimate property vectors (M, PROP_DIM) for compounds cids as believed by agent i.
+
+        Uses knowledge K_PROP slots or sim L2; falls back to true properties with
+        deterministic per-(seed, agent_id, tick, cid) noise.
         """
-        cid = int(cid)
+        cids_arr = np.asarray(cids, dtype=np.int64)
+        m = int(cids_arr.shape[0])
+        if m == 0:
+            return np.zeros((0, PROP_DIM), dtype=np.float32)
 
-        # 1. Fallback baseline: true properties with noise
-        try:
-            true_p = self.sim.chem.properties(cid)
-            noise = self.sim.rng.normal(0.0, 0.05, size=PROP_DIM).astype(np.float32)
-            believed = np.maximum(0.0, true_p + noise)
-        except Exception:
-            believed = np.zeros(PROP_DIM, dtype=np.float32)
+        seed = int(getattr(getattr(self.sim, "cfg", None), "seed", 0))
+        agent_id = self._agent_id(int(i))
+        tick = int(getattr(self.sim, "tick", 0))
+        noise_mat = _perception_noise_batch(seed, agent_id, tick, cids_arr)
+
+        believed = np.zeros((m, PROP_DIM), dtype=np.float32)
+        # 1. Fallback baseline: true properties with deterministic per-agent noise
+        for idx, cid_val in enumerate(cids_arr):
+            try:
+                true_p = self.sim.chem.properties(int(cid_val))
+                believed[idx] = np.maximum(0.0, true_p + noise_mat[idx])
+            except Exception:
+                believed[idx] = 0.0
 
         # 2. Sim L2 model if trained (only update properties where L2 was trained)
         try:
             if hasattr(self.sim.chem, "features") and "l2_w" in self.sim.a:
                 w = self.sim.a["l2_w"][i]
                 b = self.sim.a["l2_b"][i]
-                feat = self.sim.chem.features(cid)
-                # Same per-row test as before, evaluated once for all rows; the
-                # prediction for each active row is the identical w[p] @ feat.
-                active = np.flatnonzero(np.any(np.abs(w) > 1e-4, axis=1))
-                for p in active:
-                    pred = float(w[p] @ feat + b[p])
-                    believed[p] = max(0.0, pred)
+                active = np.any(np.abs(w) > 1e-4, axis=1)
+                if np.any(active):
+                    w_act = w[active]
+                    b_act = b[active]
+                    for idx, cid_val in enumerate(cids_arr):
+                        feat = self.sim.chem.features(int(cid_val))
+                        believed[idx, active] = np.maximum(0.0, w_act @ feat + b_act)
         except Exception:
             pass
 
@@ -153,17 +218,31 @@ class MatterLayer(Layer):
             vals = self.sim.a["m_val"][i]
             confs = self.sim.a["m_conf"][i]
 
-            matches = np.flatnonzero((kinds == K_PROP) & (subjs == cid) & (confs > 0))
-            for slot in matches:
-                p_idx = int(vals[slot, 0])
-                if 0 <= p_idx < PROP_DIM:
-                    conf = float(confs[slot])
-                    observed = float(vals[slot, 1])
-                    believed[p_idx] = (1.0 - conf) * believed[p_idx] + conf * observed
+            k_mask = (kinds == K_PROP) & (confs > 0)
+            if np.any(k_mask):
+                k_slots = np.flatnonzero(k_mask)
+                k_subjs = subjs[k_slots]
+                for idx, cid_val in enumerate(cids_arr):
+                    cid_int = int(cid_val)
+                    matched = k_slots[k_subjs == cid_int]
+                    for slot in matched:
+                        p_idx = int(vals[slot, 0])
+                        if 0 <= p_idx < PROP_DIM:
+                            conf = float(confs[slot])
+                            observed = float(vals[slot, 1])
+                            believed[idx, p_idx] = (1.0 - conf) * believed[idx, p_idx] + conf * observed
         except Exception:
             pass
 
         return believed
+
+    # --- believed properties and expected effect --------------------
+    def get_believed_properties(self, i: int, cid: int) -> np.ndarray:
+        """Estimate property vector for compound cid as believed by agent i.
+
+        Uses knowledge K_PROP slots or sim L2; falls back to true properties with noise.
+        """
+        return self.get_believed_properties_batch(i, [int(cid)])[0]
 
     @staticmethod
     def expected_effect(b_props: np.ndarray, qty: float) -> float:
@@ -407,12 +486,15 @@ class MatterLayer(Layer):
             # 1. Pickup evaluation
             c_mask = (self.cm_cid[cell] >= 0) & (self.cm_qty[cell] > 0)
             if np.any(c_mask):
-                for slot in range(4):
-                    cid = int(self.cm_cid[cell, slot])
+                valid_slots = np.flatnonzero(c_mask)
+                slot_cids = self.cm_cid[cell, valid_slots]
+                b_props_all = self.get_believed_properties_batch(i, slot_cids)
+                for s_idx, slot in enumerate(valid_slots):
+                    cid = int(slot_cids[s_idx])
                     qty = float(self.cm_qty[cell, slot])
                     if cid < 0 or qty <= 0:
                         continue
-                    b_props = self.get_believed_properties(i, cid)
+                    b_props = b_props_all[s_idx]
                     b_energy = float(b_props[P_ENERGY_YIELD])
                     b_nutr = float(b_props[P_NUTRITION])
                     b_dens = float(b_props[P_DENSITY])
@@ -450,43 +532,50 @@ class MatterLayer(Layer):
             cell_qtys = self.cm_qty[cell]
             has_slot = np.any((cell_cids < 0) | (cell_qtys <= 0))
 
-            best_cid, best_qty, best_gain = None, 0.0, -999.0
+            cand_cids = []
+            cand_qtys = []
             for cid, qty in cargo.items():
                 if qty <= 0:
                     continue
                 if not ((cid in cell_cids) or has_slot):
                     continue
+                cand_cids.append(cid)
+                cand_qtys.append(qty)
 
-                b_props = self.get_believed_properties(i, cid)
-                b_energy = float(b_props[P_ENERGY_YIELD])
-                b_nutr = float(b_props[P_NUTRITION])
-                b_dens = float(b_props[P_DENSITY])
-                b_stab = float(b_props[P_STABILITY])
-                spoil = max(0.0, 1.0 - b_stab)
+            best_cid, best_qty, best_gain = None, 0.0, -999.0
+            if cand_cids:
+                b_props_all = self.get_believed_properties_batch(i, cand_cids)
+                for idx_c, (cid, qty) in enumerate(zip(cand_cids, cand_qtys)):
+                    b_props = b_props_all[idx_c]
+                    b_energy = float(b_props[P_ENERGY_YIELD])
+                    b_nutr = float(b_props[P_NUTRITION])
+                    b_dens = float(b_props[P_DENSITY])
+                    b_stab = float(b_props[P_STABILITY])
+                    spoil = max(0.0, 1.0 - b_stab)
 
-                dep_qty = qty if act == A_STORE else min(qty, 8.0)
+                    dep_qty = qty if act == A_STORE else min(qty, 8.0)
 
-                # Road potential evaluated with agent's believed properties
-                move_eff = matter_effects.effect(
-                    b_props.reshape(1, PROP_DIM),
-                    np.array([max(dep_qty, 2.0)], dtype=np.float32),
-                    "move",
-                )["multiplier"]
-                road_reduction = max(0.0, 1.0 - move_eff)
-                expected_move_reduction = road_reduction * tr_factor
-                carry_reduction = 0.25 * float(np.log1p(dep_qty * b_dens))
-                benefit_reduction = expected_move_reduction + carry_reduction
+                    # Road potential evaluated with agent's believed properties
+                    move_eff = matter_effects.effect(
+                        b_props.reshape(1, PROP_DIM),
+                        np.array([max(dep_qty, 2.0)], dtype=np.float32),
+                        "move",
+                    )["multiplier"]
+                    road_reduction = max(0.0, 1.0 - move_eff)
+                    expected_move_reduction = road_reduction * tr_factor
+                    carry_reduction = 0.25 * float(np.log1p(dep_qty * b_dens))
+                    benefit_reduction = expected_move_reduction + carry_reduction
 
-                if b_energy > 0.05:
-                    keep_val = (b_energy * 2.0 + b_nutr) * dep_qty * (1.0 - 0.5 * spoil)
-                else:
-                    keep_val = 0.1
+                    if b_energy > 0.05:
+                        keep_val = (b_energy * 2.0 + b_nutr) * dep_qty * (1.0 - 0.5 * spoil)
+                    else:
+                        keep_val = 0.1
 
-                gain = benefit_reduction - keep_val - 0.8
-                if gain > best_gain:
-                    best_gain = gain
-                    best_cid = cid
-                    best_qty = dep_qty
+                    gain = benefit_reduction - keep_val - 0.8
+                    if gain > best_gain:
+                        best_gain = gain
+                        best_cid = cid
+                        best_qty = dep_qty
 
             if best_cid is not None:
                 prob = 1.0 / (1.0 + np.exp(-np.clip(best_gain, -20.0, 20.0)))
