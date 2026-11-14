@@ -46,10 +46,18 @@ void fragment() {
 	// so sand/soil does not over-brighten under physical tonemapping.
 	vec3 col = pow(max(COLOR.rgb, vec3(0.0)), vec3(2.2));
 	vec4 min_tint = texture(u_mineral_tex, clamp(v_uv, vec2(0.0), vec2(1.0)));
-	if (min_tint.a > 0.01) {
-		col = mix(col, col * mix(vec3(0.72), min_tint.rgb, 0.80), min_tint.a * 0.45);
-	}
 	float slope = clamp(1.0 - v_world_norm.y, 0.0, 1.0);
+	float rel_y = v_world_pos.y - u_water_y;
+	if (min_tint.a > 0.502) {
+		float f_cover = clamp((min_tint.a - 0.5) * 2.0, 0.0, 0.92);
+		float land_mask = smoothstep(-2.0, 4.0, rel_y);
+		float cliff_mask = 1.0 - smoothstep(0.22, 0.48, slope);
+		vec3 canopy_col = mix(min_tint.rgb, min_tint.rgb * 0.72, clamp((f_cover - 0.35) / 0.57, 0.0, 0.55));
+		col = mix(col, canopy_col, f_cover * land_mask * cliff_mask);
+	} else if (min_tint.a > 0.01) {
+		float min_str = clamp(min_tint.a * 2.0, 0.0, 1.0);
+		col = mix(col, col * mix(vec3(0.72), min_tint.rgb, 0.80), min_str * 0.45);
+	}
 
 	// Smooth non-periodic macro & mid-scale geological variation (no contour stripes)
 	float macro_n = value_noise(v_world_pos.xz * 0.0018);
@@ -69,7 +77,6 @@ void fragment() {
 	}
 
 	// Per-pixel wet-sand & shoreline smoothing so coarse LOD triangles never stair-step
-	float rel_y = v_world_pos.y - u_water_y;
 	float wet_band = 1.0 - smoothstep(-2.0, 5.5, rel_y);
 	col = mix(col, col * vec3(0.74, 0.72, 0.68), wet_band * 0.55);
 

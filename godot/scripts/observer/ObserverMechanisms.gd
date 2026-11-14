@@ -5,13 +5,14 @@ extends Node3D
 ## ~250 m of the camera using `mechanisms_patch` RPC and `MechanismRenderer`.
 ## Degrades silently if the server does not yet expose `mechanisms_patch`.
 
-const PATCH_SIZE_M: float = 62.5
-const PATCHES_PER_SIM_CELL: int = 16 # 1000.0 / 62.5
-const ACTIVE_RADIUS_M: float = 250.0
-const UNLOAD_RADIUS_M: float = 340.0
+const PATCH_SIZE_M: float = 125.0
+const PATCHES_PER_SIM_CELL: int = 8 # 1000.0 / 125.0
+const ACTIVE_RADIUS_M: float = 300.0
+const UNLOAD_RADIUS_M: float = 400.0
 const MAX_ALTITUDE_M: float = 420.0
-const MAX_CACHED_PATCHES: int = 80
-const MAX_INFLIGHT_RPCS: int = 4
+const MAX_CACHED_PATCHES: int = 96
+const MAX_INFLIGHT_RPCS: int = 24
+const REFRESH_TICK_INTERVAL: int = 8
 
 var _field: TerrainField = null
 var _relief: ObserverRelief = null
@@ -22,16 +23,25 @@ var _rpc_supported: bool = true
 var _patch_cache: Dictionary = {} # Vector2i(px, pz) -> Array[Dictionary]
 var _patch_nodes: Dictionary = {} # Vector2i(px, pz) -> MechanismRenderer
 var _inflight: Dictionary = {} # Vector2i(px, pz) -> bool
+var _stale_patches: Dictionary = {} # Vector2i(px, pz) -> bool
 var _lru_tick: Dictionary = {} # Vector2i(px, pz) -> int
 var _frame: int = 0
+var _last_sim_tick: int = 0
+var _last_patch_refresh_tick: int = -1
+var _last_bio_refresh_tick: int = -1
+var _bio_refresh_inflight: bool = false
 
 
 func configure(field: TerrainField, bridge: BridgeClient, relief: ObserverRelief = null, terrain: PlanetQuadtreeTerrain = null) -> void:
+	if _bridge != null and _bridge.rpc_reply.is_connected(_on_bridge_rpc_reply):
+		_bridge.rpc_reply.disconnect(_on_bridge_rpc_reply)
 	_field = field
 	_relief = relief
 	_terrain = terrain
 	_bridge = bridge
 	_rpc_supported = true
+	if _bridge != null and not _bridge.rpc_reply.is_connected(_on_bridge_rpc_reply):
+		_bridge.rpc_reply.connect(_on_bridge_rpc_reply)
 	clear_all()
 
 
@@ -43,7 +53,44 @@ func clear_all() -> void:
 	_patch_nodes.clear()
 	_patch_cache.clear()
 	_inflight.clear()
+	_stale_patches.clear()
 	_lru_tick.clear()
+	_last_sim_tick = 0
+	_last_patch_refresh_tick = -1
+	_last_bio_refresh_tick = -1
+	_bio_refresh_inflight = false
+
+
+func _on_bridge_rpc_reply(_req_id: int, cmd: String, resp: Dictionary) -> void:
+	if cmd != "step" or not bool(resp.get("ok", false)):
+		return
+	var data: Dictionary = resp.get("data", {}) as Dictionary
+	var new_tick: int = int(data.get("tick", _last_sim_tick + 1))
+	if new_tick <= _last_sim_tick:
+		return
+	_last_sim_tick = new_tick
+	if _last_bio_refresh_tick < 0 or (new_tick - _last_bio_refresh_tick) >= REFRESH_TICK_INTERVAL:
+		_request_bio_refresh(new_tick)
+	if _last_patch_refresh_tick < 0 or (new_tick - _last_patch_refresh_tick) >= REFRESH_TICK_INTERVAL:
+		_last_patch_refresh_tick = new_tick
+		_patch_cache.clear()
+		for k: Variant in _patch_nodes.keys():
+			_stale_patches[k as Vector2i] = true
+
+
+func _request_bio_refresh(target_tick: int) -> void:
+	if _bio_refresh_inflight or _bridge == null or not _bridge.is_bridge_ready() or _relief == null:
+		return
+	_bio_refresh_inflight = true
+	_last_bio_refresh_tick = target_tick
+	_bridge.request("overworld", {}, func(resp: Dictionary) -> void:
+		_bio_refresh_inflight = false
+		if not bool(resp.get("ok", false)) or _relief == null:
+			return
+		var ov: Dictionary = resp.get("data", {}) as Dictionary
+		if _relief.update_bio_from_overworld(ov) and _terrain != null:
+			_terrain.refresh_mineral_texture()
+	)
 
 
 func update_around(cam_pos: Vector3) -> void:
@@ -106,9 +153,10 @@ func update_around(cam_pos: Vector3) -> void:
 	for item: Dictionary in desired:
 		var pk: Vector2i = item["key"]
 		_lru_tick[pk] = _frame
-		if _patch_nodes.has(pk):
+		if _patch_nodes.has(pk) and not _stale_patches.has(pk):
 			continue
 		if _patch_cache.has(pk):
+			_stale_patches.erase(pk)
 			_spawn_patch_node(pk, _patch_cache[pk] as Array)
 		elif _rpc_supported and not _inflight.has(pk) and _inflight.size() < MAX_INFLIGHT_RPCS:
 			_request_patch(pk)
@@ -123,6 +171,7 @@ func _request_patch(pk: Vector2i) -> void:
 	}
 	_bridge.request("mechanisms_patch", params, func(resp: Dictionary) -> void:
 		_inflight.erase(pk)
+		_stale_patches.erase(pk)
 		if not bool(resp.get("ok", false)):
 			var err: String = String(resp.get("error", ""))
 			if err.contains("unknown RPC command") or err.contains("ValueError"):
@@ -143,8 +192,7 @@ func _request_patch(pk: Vector2i) -> void:
 		_patch_cache[pk] = recs
 		_lru_tick[pk] = _frame
 		_trim_cache()
-		if not _patch_nodes.has(pk):
-			_spawn_patch_node(pk, recs)
+		_spawn_patch_node(pk, recs)
 	)
 
 
@@ -184,6 +232,11 @@ func _apply_mineral_ground_tint(minerals: Array) -> void:
 
 
 func _spawn_patch_node(pk: Vector2i, records: Array) -> void:
+	if _patch_nodes.has(pk):
+		var old_mr: MechanismRenderer = _patch_nodes[pk] as MechanismRenderer
+		if old_mr != null and is_instance_valid(old_mr):
+			old_mr.queue_free()
+		_patch_nodes.erase(pk)
 	if records.is_empty():
 		# Still record empty node so we don't re-spawn every frame
 		var empty_mr := MechanismRenderer.new()

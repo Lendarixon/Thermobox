@@ -14,9 +14,13 @@ var min_y_m: float = -500.0
 var max_y_m: float = 1600.0
 var relief_m: float = 7100.0
 
+var _base_mineral_img: Image = null
 var _mineral_img: Image = null
 var _mineral_tex: ImageTexture = null
 var _mineral_dirty: bool = false
+var _bio_kg: PackedFloat32Array = PackedFloat32Array()
+var _has_bio_kg: bool = false
+var _producer_col: Color = Color(0.28, 0.48, 0.28)
 
 
 func configure(tf: TerrainField, ov_data: Dictionary = {}) -> void:
@@ -34,8 +38,8 @@ func configure(tf: TerrainField, ov_data: Dictionary = {}) -> void:
 	min_y_m = TerrainField.WATER_SURFACE_M + (-0.35 * 12.0) * macro_scale - 40.0
 	max_y_m = TerrainField.WATER_SURFACE_M + (0.65 * 12.0) * macro_scale + 40.0
 
-	_mineral_img = Image.create(tf.world_w, tf.world_h, false, Image.FORMAT_RGBA8)
-	_mineral_img.fill(Color(0.5, 0.5, 0.5, 0.0))
+	_base_mineral_img = Image.create(tf.world_w, tf.world_h, false, Image.FORMAT_RGBA8)
+	_base_mineral_img.fill(Color(0.5, 0.5, 0.5, 0.0))
 	var terrain: Dictionary = ov_data.get("terrain", {}) as Dictionary
 	var min_rgb_grid: Variant = terrain.get("mineral_rgb", null)
 	if min_rgb_grid is Array:
@@ -47,20 +51,93 @@ func configure(tf: TerrainField, ov_data: Dictionary = {}) -> void:
 					var c_v: Variant = row[cx]
 					if c_v is Array and (c_v as Array).size() >= 3:
 						var ca: Array = c_v as Array
-						_mineral_img.set_pixel(cx, cy, Color(float(ca[0]), float(ca[1]), float(ca[2]), 1.0))
+						_base_mineral_img.set_pixel(cx, cy, Color(float(ca[0]), float(ca[1]), float(ca[2]), 1.0))
+	_mineral_img = Image.create(tf.world_w, tf.world_h, false, Image.FORMAT_RGBA8)
 	_mineral_tex = ImageTexture.create_from_image(_mineral_img)
 	_mineral_dirty = false
 
+	var n_cells: int = tf.world_w * tf.world_h
+	_bio_kg.resize(n_cells)
+	_bio_kg.fill(0.0)
+	_has_bio_kg = false
+	update_bio_from_overworld(ov_data)
+	_rebuild_mineral_composite()
+	_mineral_tex.update(_mineral_img)
+	_mineral_dirty = false
+
+
+func update_bio_from_overworld(ov_data: Dictionary) -> bool:
+	if field == null:
+		return false
+	var prod_rgb: Variant = ov_data.get("producer_rgb", null)
+	if prod_rgb is Array and (prod_rgb as Array).size() >= 3:
+		var pr: Array = prod_rgb as Array
+		_producer_col = Color(clampf(float(pr[0]), 0.0, 1.0), clampf(float(pr[1]), 0.0, 1.0), clampf(float(pr[2]), 0.0, 1.0), 1.0)
+	var bio_kg_grid: Variant = ov_data.get("bio_kg", null)
+	if not (bio_kg_grid is Array):
+		return false
+	var brows: Array = bio_kg_grid as Array
+	for cy: int in range(mini(field.world_h, brows.size())):
+		if brows[cy] is Array:
+			var brow: Array = brows[cy] as Array
+			var base: int = cy * field.world_w
+			for cx: int in range(mini(field.world_w, brow.size())):
+				_bio_kg[base + cx] = maxf(0.0, float(brow[cx]))
+	_has_bio_kg = true
+	_rebuild_mineral_composite()
+	_mineral_dirty = true
+	return true
+
+
+func _cell_canopy_cover(bio_kg: float) -> float:
+	# Physical canopy cover fraction from cell biomass (`eco.bio` in kg):
+	#   cell_area = CELL_SIZE_M^2 = 1e6 m^2
+	#   sigma_bio = bio_kg / cell_area  (kg/m^2)
+	#   From mechanisms.producer_individuals (Greenhill buckling + Yoda self-thinning),
+	#   a mature ~8 m tree has M_tree ~ 1500 kg and crown_r ~ 3.0 m -> A_crown = pi * r^2 ~ 28.3 m^2,
+	#   giving woody crown areal mass sigma_crown = M_tree / A_crown ~ 53.0 kg/m^2.
+	#   Photosynthetic foliage + understory mat is ~1% of woody stand mass
+	#   (sigma_foliage ~ 0.55 kg/m^2 at closed canopy, LAI ~ 2.5); by Beer-Lambert:
+	#   f_cover = 1.0 - exp(-sigma_bio / sigma_foliage).
+	if bio_kg <= 0.0:
+		return 0.0
+	var cell_area_m2: float = TerrainField.CELL_SIZE_M * TerrainField.CELL_SIZE_M
+	var sigma_bio: float = bio_kg / cell_area_m2
+	const SIGMA_FOLIAGE_KG_M2: float = 0.55
+	return clampf(1.0 - exp(-sigma_bio / SIGMA_FOLIAGE_KG_M2), 0.0, 0.92)
+
+
+func _update_composite_pixel(cx: int, cy: int) -> void:
+	if field == null or _base_mineral_img == null or _mineral_img == null:
+		return
+	var f_cover: float = _cell_canopy_cover(_bio_kg[cy * field.world_w + cx]) if _has_bio_kg else 0.0
+	if f_cover > 0.005:
+		# Encode canopy cover in alpha (0.5, 1.0] with producer_rgb so observer_terrain.gdshader
+		# updates orbital vegetation tint live without rebuilding LOD meshes.
+		_mineral_img.set_pixel(cx, cy, Color(_producer_col.r, _producer_col.g, _producer_col.b, 0.5 + 0.5 * f_cover))
+	else:
+		var base_c: Color = _base_mineral_img.get_pixel(cx, cy)
+		_mineral_img.set_pixel(cx, cy, Color(base_c.r, base_c.g, base_c.b, 0.5 * base_c.a))
+
+
+func _rebuild_mineral_composite() -> void:
+	if field == null or _base_mineral_img == null or _mineral_img == null:
+		return
+	for cy: int in range(field.world_h):
+		for cx: int in range(field.world_w):
+			_update_composite_pixel(cx, cy)
+
 
 func set_cell_mineral_color(cx: int, cy: int, col: Color) -> void:
-	if field == null or _mineral_img == null:
+	if field == null or _base_mineral_img == null:
 		return
 	if cx < 0 or cx >= field.world_w or cy < 0 or cy >= field.world_h:
 		return
 	var target := Color(col.r, col.g, col.b, 1.0)
-	if _mineral_img.get_pixel(cx, cy).is_equal_approx(target):
+	if _base_mineral_img.get_pixel(cx, cy).is_equal_approx(target):
 		return
-	_mineral_img.set_pixel(cx, cy, target)
+	_base_mineral_img.set_pixel(cx, cy, target)
+	_update_composite_pixel(cx, cy)
 	_mineral_dirty = true
 
 
@@ -124,6 +201,25 @@ func height_m(x_m: float, z_m: float, octaves: int = 4) -> float:
 	return h_m
 
 
+func _sample_bio_kg(x_m: float, z_m: float) -> float:
+	if field == null or not _has_bio_kg or _bio_kg.is_empty():
+		return 0.0
+	var gx: float = clampf(x_m / TerrainField.CELL_SIZE_M - 0.5, 0.0, float(field.world_w - 1))
+	var gz: float = clampf(z_m / TerrainField.CELL_SIZE_M - 0.5, 0.0, float(field.world_h - 1))
+	var ix0: int = clampi(floori(gx), 0, field.world_w - 1)
+	var iz0: int = clampi(floori(gz), 0, field.world_h - 1)
+	var ix1: int = mini(ix0 + 1, field.world_w - 1)
+	var iz1: int = mini(iz0 + 1, field.world_h - 1)
+	var fx: float = gx - float(ix0)
+	var fz: float = gz - float(iz0)
+	var w: int = field.world_w
+	var b00: float = _bio_kg[iz0 * w + ix0]
+	var b10: float = _bio_kg[iz0 * w + ix1]
+	var b01: float = _bio_kg[iz1 * w + ix0]
+	var b11: float = _bio_kg[iz1 * w + ix1]
+	return lerpf(lerpf(b00, b10, fx), lerpf(b01, b11, fx), fz)
+
+
 func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 	if field == null:
 		return Color(0.45, 0.45, 0.42)
@@ -136,7 +232,7 @@ func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 
 	# Rich physical-field color derivation (no hardcoded zone names):
 	# - Moisture controls arid ochre vs dark fertile loam
-	# - Biomass adds lush photosynthetic green/olive
+	# - Biomass adds producer canopy tint derived from `eco.bio` & `optics.producer_rgb`
 	# - Temperature shifts cold toward alpine snow/ice and hot toward iron-oxide/basalt
 	# - Slope & elevation expose mineral rock strata
 	# - Depth below WATER_SURFACE_M transitions to sandy shore & seabed
@@ -146,23 +242,20 @@ func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 	var dark_cliff := Color(0.24, 0.23, 0.25)
 	var sand_col := Color(0.76, 0.69, 0.50)
 	var seabed_col := Color(0.18, 0.26, 0.30)
-	var bio_col := Color(0.17, 0.46, 0.21)
-	var lush_col := Color(0.12, 0.38, 0.16)
+	var bio_col: Color = _producer_col
+	var lush_col: Color = _producer_col.darkened(0.22)
 	var frost_col := Color(0.90, 0.94, 0.98)
 	var hot_col := Color(0.54, 0.24, 0.15)
 
 	var col: Color = arid_col.lerp(moist_soil, moist)
 
-	# Moisture + subtle elevation greening even before biomass accumulates,
-	# amplified strongly by actual producer biomass
-	var veg_potential: float = clampf((moist - 0.32) * 1.1, 0.0, 0.35) * clampf(1.0 - absf(temp_k - 290.0) / 45.0, 0.0, 1.0)
-	var bio_factor: float = clampf(bio / 12.0, 0.0, 1.0) * clampf(moist * 1.4, 0.2, 1.0)
-	col = col.lerp(bio_col, clampf(veg_potential + bio_factor * 0.85, 0.0, 0.92))
-	if bio > 8.0:
-		col = col.lerp(lush_col, clampf((bio - 8.0) / 16.0, 0.0, 0.65))
-
-	# River valley fertility
-	if river > 0.20 and h_m >= TerrainField.WATER_SURFACE_M:
+	# Canopy cover tinting from `eco.bio` & `optics.producer_rgb` is applied live via
+	# `u_mineral_tex` in `observer_terrain.gdshader` (see `_cell_canopy_cover`), so
+	# already-built orbit LOD meshes update immediately as simulation ticks advance.
+	var bio_kg: float = _sample_bio_kg(x_m, z_m) if _has_bio_kg else (bio * 600.0)
+	var f_cover: float = _cell_canopy_cover(bio_kg)
+	# River valley fertility (only where producers actually exist)
+	if river > 0.20 and h_m >= TerrainField.WATER_SURFACE_M and f_cover > 0.01:
 		col = col.lerp(lush_col, clampf((river - 0.20) * 1.2, 0.0, 0.45))
 
 	# Shorelines & underwater seabed (scaled to planetary meters, smoothstep to avoid vertex stair-steps)

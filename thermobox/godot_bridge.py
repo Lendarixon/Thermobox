@@ -1650,8 +1650,24 @@ class WorldSession:
                 "last_action_name": ACTION_NAME_BY_ID.get(int(a["last_action"][idx]), "unknown"),
             })
         bio_grid = np.asarray(s.eco.bio, dtype=np.float64).sum(axis=1).reshape(h, w)
+        pm = float(getattr(s.eco, "parcel_moles", 0.0) or parcel_moles())
+        bio_masses = np.array([float(s.chem.mass(int(cid))) for cid in s.eco.bio_cids], dtype=np.float64)
+        bio_slot_kg = np.asarray(s.eco.bio, dtype=np.float64) * bio_masses[None, :] * (pm / 1000.0)
+        bio_kg_grid = bio_slot_kg.sum(axis=1).reshape(h, w)
+        slot_totals = bio_slot_kg.sum(axis=0)
+        tot_kg = float(slot_totals.sum())
+        dom_tissue: dict[int, float] = {}
+        if tot_kg > 0.0:
+            for slot, cid_raw in enumerate(s.eco.bio_cids):
+                sk = float(slot_totals[slot])
+                if sk > 0.0:
+                    cid = int(cid_raw)
+                    dom_tissue[cid] = dom_tissue.get(cid, 0.0) + sk / tot_kg
+        elif len(s.eco.bio_cids) > 0:
+            dom_tissue[int(s.eco.bio_cids[0])] = 1.0
         clk = self._solar_clock()
         sol_opt = self._solar_optics(clk)
+        prod_rgb = optics.producer_rgb(dom_tissue, chem=s.chem, T_eff_K=float(sol_opt["T_eff_K"]))
         t_range = self._planet_T_range()
         return {
             "schema": "thermobox.overworld.v1",
@@ -1676,6 +1692,8 @@ class WorldSession:
             "terrain": terrain_payload,
             "planet": planet_payload,
             "bio_total": bio_grid.tolist(),
+            "bio_kg": bio_kg_grid.tolist(),
+            "producer_rgb": [float(c) for c in prod_rgb],
             "agent_density": density.tolist(),
             "agents": agents,
         }

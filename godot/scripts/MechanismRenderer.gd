@@ -7,10 +7,10 @@ extends Node3D
 ## Supports bucketed MultiMeshInstance3D batching so 500+ producers and
 ## minerals render in a handful of draw calls.
 
-var _shared_material: StandardMaterial3D = null
-var _shadow_mat: StandardMaterial3D = null
-var _shadow_mesh: QuadMesh = null
-var _mesh_cache: Dictionary = {}
+static var _shared_material: StandardMaterial3D = null
+static var _shadow_mat: StandardMaterial3D = null
+static var _shadow_mesh: QuadMesh = null
+static var _mesh_cache: Dictionary = {}
 var _multimesh_nodes: Array[MultiMeshInstance3D] = []
 var _body_nodes: Array[Node3D] = []
 
@@ -146,8 +146,8 @@ func _record_color(rec: Dictionary) -> Color:
 
 func _producer_bucket_key(rec: Dictionary) -> String:
 	var h: float = maxf(0.02, float(rec.get("height_m", 1.0)))
-	var br: int = clampi(int(rec.get("branching", 0)), 0, 8)
-	var stem_ratio: float = clampf(float(rec.get("stem_radius_m", 0.05)) / h, 0.015, 0.35)
+	var br: int = clampi(int(rec.get("branching", 0)), 0, 10)
+	var stem_ratio: float = clampf(float(rec.get("stem_radius_m", 0.05)) / h, 0.012, 0.35)
 	var crown_ratio: float = clampf(float(rec.get("crown_radius_m", 0.25)) / h, 0.08, 1.2)
 	var q_stem: int = int(round(stem_ratio * 25.0))
 	var q_crown: int = int(round(crown_ratio * 10.0))
@@ -238,8 +238,8 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 		var frac: float = 0.40 + 0.44 * (float(bi) / maxf(1.0, float(br)))
 		var ang: float = float(bi) * 2.399963  # golden angle
 		var b_start := Vector3(0.0, trunk_h * frac, 0.0)
-		var b_len: float = trunk_h * (0.24 + 0.14 * (1.0 - frac)) + crown_r * 0.46
-		var b_end := b_start + Vector3(cos(ang) * b_len, b_len * 0.55, sin(ang) * b_len)
+		var b_len: float = crown_r * (0.65 + 0.25 * (1.0 - frac))
+		var b_end := b_start + Vector3(cos(ang) * b_len, b_len * 0.45 + trunk_h * 0.08, sin(ang) * b_len)
 		_append_tapered_cylinder(
 			verts, norms, cols,
 			b_start, b_end,
@@ -249,14 +249,14 @@ func build_producer_mesh(rec: Dictionary, unit_height: bool = false) -> ArrayMes
 		_append_foliage_cluster(
 			verts, norms, cols,
 			b_end,
-			crown_r * 0.62,
+			crown_r * 0.68,
 			bi * 17 + br,
 			crown_col
 		)
 
 	# Primary apex canopy cluster
 	var apex_pos := Vector3(0.0, trunk_h * 0.84 + crown_r * 0.22, 0.0)
-	_append_foliage_cluster(verts, norms, cols, apex_pos, crown_r * 0.88, 101 + br, crown_col)
+	_append_foliage_cluster(verts, norms, cols, apex_pos, crown_r * 0.92, 101 + br, crown_col)
 
 	return _finalize_array_mesh(verts, norms, cols)
 
@@ -615,9 +615,9 @@ func _append_foliage_cluster(
 			side = Vector3.RIGHT
 		side = side.normalized()
 		var up_n := side.cross(dir).normalized()
-		var len_r: float = radius * (0.72 if fi < 3 else 0.85)
-		var wid_r: float = radius * 0.46
-		var thk_r: float = radius * 0.22
+		var len_r: float = radius * (0.76 if fi < 3 else 0.90)
+		var wid_r: float = radius * 0.56
+		var thk_r: float = radius * 0.32
 
 		var tip: Vector3 = c_pos + dir * len_r
 		var base: Vector3 = c_pos - dir * (len_r * 0.55)
