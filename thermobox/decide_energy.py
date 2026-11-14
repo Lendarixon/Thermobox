@@ -61,6 +61,7 @@ caps and heat_cost come from the layer payload; _MEAL_Q/_SIGMA0 reuse the core
 mapping. Unsensed matter (take/heat cids absent from observe_local) is
 skipped, so decisions cannot leak layer truth.
 """
+import math
 import time
 
 import numpy as np
@@ -1035,6 +1036,21 @@ class BodySnapshot:
             stock[hcol] += r
         return _exchange_surplus(before, self.value_stock(stock))
 
+    def exchange_head_base(self, base, gcol, q, hcol, r, before_f):
+        """exchange_head() with the stock vector prebuilt once per plan and the
+        `before` value already a float: same values, same arithmetic as
+        body.exchange_surplus (after - before - 0.0, finite check), without the
+        per-call float/finite wrappers that dominated the trade profile."""
+        stock = base.copy()
+        if gcol is not None:
+            stock[gcol] -= q
+        if hcol is not None:
+            stock[hcol] += r
+        after = self.value_stock(stock)
+        if not (math.isfinite(after) and math.isfinite(before_f)):
+            raise ValueError("finite scalar required; physical quantities cannot be negative")
+        return after - before_f - 0.0
+
 
 def body_snapshot(sim, i):
     snap = BodySnapshot(sim.a, int(i), sim.cfg, sim.tick, getattr(sim, 'body_recipes', []),
@@ -1051,6 +1067,10 @@ def plan_trade_body(snapshot, own, cellmates, ids):
               np.any((r['atoms'] > 0) & (snapshot.deficit > 0) & (snapshot.prices > 0))}
     head = snapshot.stock_head(own)
     columns = snapshot.columns
+    base = np.empty(len(head) + snapshot.E, dtype=np.float64)
+    base[:len(head)] = head
+    base[len(head):] = snapshot.environment
+    before_f = float(before)
     for j, hold in sorted(cellmates.items()):
         for g, qh in sorted(own.items()):
             gcol = columns.get(g)
@@ -1068,7 +1088,7 @@ def plan_trade_body(snapshot, own, cellmates, ids):
                         r = fr * rcap
                         if r - q > snapshot.room:
                             continue
-                        surplus = snapshot.exchange_head(head, gcol, q, hcol, r, before)
+                        surplus = snapshot.exchange_head_base(base, gcol, q, hcol, r, before_f)
                         if surplus > 0 and (best is None or surplus > best[0]):
                             best = surplus, 1., dict(give_cid=g, give_qty=q, want_cid=h,
                                                     want_qty=r, target_id=int(ids[j]))
