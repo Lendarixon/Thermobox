@@ -16,6 +16,8 @@ extends Control
 ##   focus_agent(agent_id)        feed click on a single-agent event
 ##   agent_selected(agent_id)     map cell-card click -> scene opens the card
 ##   hints_toggled(enabled)
+##   legend_toggled(open)
+##   retry_requested / quit_requested   server-failure overlay buttons
 ##   map_toggled(open) / chronicle_toggled(open)   (optional, for the scene)
 ##
 ## SIGNALS IN (called by Observer.gd):
@@ -36,6 +38,9 @@ signal focus_world(x_m: float, z_m: float)
 signal focus_agent(agent_id: int)
 signal agent_selected(agent_id: int)
 signal hints_toggled(enabled: bool)
+signal legend_toggled(open: bool)
+signal retry_requested
+signal quit_requested
 signal map_toggled(open: bool)
 signal chronicle_toggled(open: bool)
 
@@ -49,6 +54,7 @@ var _lbl_follow: Label = Label.new()
 var _speed_btns: Array[Button] = []
 var _btn_lang: Button = Button.new()
 var _btn_hints: Button = Button.new()
+var _btn_legend: Button = Button.new()
 var _btn_map: Button = Button.new()
 var _btn_chron: Button = Button.new()
 var _season_ring: Control = null
@@ -61,6 +67,9 @@ var _card: ObserverAgentCard = ObserverAgentCard.new()
 var _chronicle: ObserverChronicle = ObserverChronicle.new()
 var _map: ObserverMapModal = ObserverMapModal.new()
 var _welcome: ObserverWelcome = ObserverWelcome.new()
+var _hints: ObserverHints = ObserverHints.new()
+var _legend: ObserverLegend = ObserverLegend.new()
+var _error: ObserverErrorOverlay = ObserverErrorOverlay.new()
 
 var _last_status: Dictionary = {}
 var _last_ov: Dictionary = {}
@@ -68,6 +77,7 @@ var _events: Array[Dictionary] = []
 var _event_keys: Dictionary = {}
 var _children_by_parent: Dictionary = {}
 var _hints_enabled: bool = true
+var _hints_loaded: bool = false
 var _welcome_shown: bool = false
 var _ticks_per_day: int = 24
 
@@ -92,11 +102,17 @@ func _add_panels() -> void:
 	_chronicle.name = "ObserverChronicle"
 	_map.name = "ObserverMapModal"
 	_welcome.name = "ObserverWelcome"
+	_hints.name = "ObserverHints"
+	_legend.name = "ObserverLegend"
+	_error.name = "ObserverErrorOverlay"
 	add_child(_feed)
 	add_child(_card)
 	add_child(_chronicle)
 	add_child(_map)
 	add_child(_welcome)
+	add_child(_hints)
+	add_child(_legend)
+	add_child(_error)
 
 
 func _wire_panels() -> void:
@@ -117,9 +133,20 @@ func _wire_panels() -> void:
 	_welcome.dismissed.connect(func() -> void: pass)
 	_welcome.disabled.connect(func() -> void:
 		_hints_enabled = false
+		_hints.set_enabled(false)
 		_refresh_hints_btn()
 		hints_toggled.emit(false)
 	)
+
+	_hints.disabled.connect(func() -> void:
+		_hints_enabled = false
+		_refresh_hints_btn()
+		hints_toggled.emit(false)
+	)
+	_hints.shown_key.connect(func(key: String) -> void: _persist_hints())
+
+	_error.retry_requested.connect(func() -> void: retry_requested.emit())
+	_error.quit_requested.connect(func() -> void: quit_requested.emit())
 
 
 # --- top bar ---------------------------------------------------------------
@@ -187,24 +214,32 @@ func _build_top_bar() -> void:
 
 	_btn_map.text = Loc.t("obs_btn_map")
 	_btn_map.add_theme_font_size_override("font_size", 11)
+	_btn_map.tooltip_text = Loc.t("obs_btn_map_tt")
 	_btn_map.pressed.connect(func() -> void: toggle_map())
 	_top_hbox.add_child(_btn_map)
 
 	_btn_chron.text = Loc.t("obs_btn_chronicle")
 	_btn_chron.add_theme_font_size_override("font_size", 11)
+	_btn_chron.tooltip_text = Loc.t("obs_btn_chron_tt")
 	_btn_chron.pressed.connect(func() -> void: toggle_chronicle())
 	_top_hbox.add_child(_btn_chron)
 
 	_btn_hints.add_theme_font_size_override("font_size", 11)
 	_btn_hints.pressed.connect(func() -> void:
 		_hints_enabled = not _hints_enabled
+		_hints.set_enabled(_hints_enabled)
 		_refresh_hints_btn()
+		_persist_hints()
 		if _hints_enabled and not _welcome_shown:
 			_welcome.show_card()
 		hints_toggled.emit(_hints_enabled)
 	)
 	_top_hbox.add_child(_btn_hints)
 	_refresh_hints_btn()
+
+	_btn_legend.add_theme_font_size_override("font_size", 11)
+	_btn_legend.pressed.connect(func() -> void: toggle_legend())
+	_top_hbox.add_child(_btn_legend)
 
 	_btn_lang.text = Loc.lang.to_upper()
 	_btn_lang.add_theme_font_size_override("font_size", 11)
@@ -218,6 +253,22 @@ func _build_top_bar() -> void:
 
 func _refresh_hints_btn() -> void:
 	_btn_hints.text = Loc.t("obs_hints_btn", [Loc.t("obs_on") if _hints_enabled else Loc.t("obs_off")])
+	_btn_hints.tooltip_text = Loc.t("obs_hints_tt")
+	_btn_legend.text = Loc.t("obs_btn_legend")
+	_btn_legend.tooltip_text = Loc.t("obs_btn_legend_tt")
+	_btn_map.tooltip_text = Loc.t("obs_btn_map_tt")
+	_btn_chron.tooltip_text = Loc.t("obs_btn_chron_tt")
+
+
+## Settings file shared with GameConfig (user://settings.cfg). Hints own only
+## the [hints] section; ObserverHints.save_state() merge-writes it so display
+## and language settings are left alone.
+func _settings_path() -> String:
+	return "user://settings.cfg"
+
+
+func _persist_hints() -> void:
+	_hints.save_state(_settings_path())
 
 
 func _draw_season_ring() -> void:
@@ -258,9 +309,14 @@ func _build_hover_pill() -> void:
 func set_speed_index(idx: int) -> void:
 	for i: int in range(_speed_btns.size()):
 		_speed_btns[i].set_pressed_no_signal(i == idx)
+	# W24: 64x is the last button; explain the speed row the first time the
+	# player actually uses it.
+	if idx == _speed_btns.size() - 1:
+		trigger_hint("speed")
 
 
 func update_status(st: Dictionary) -> void:
+	var first_status: bool = _last_status.is_empty()
 	_last_status = st
 	_ticks_per_day = maxi(1, int(st.get("ticks_per_day", _ticks_per_day)))
 	var tick: int = int(st.get("tick", 0))
@@ -280,6 +336,12 @@ func update_status(st: Dictionary) -> void:
 	]
 	if _season_ring != null:
 		_season_ring.queue_redraw()
+	# W24: the first status of a session is the moment the player can act, so
+	# that is when the "click an agent" hint is worth raising.
+	if first_status:
+		trigger_hint("click_agent")
+		if int(st.get("deaths", 0)) > 0:
+			trigger_hint("death")
 
 
 func set_overworld(ov: Dictionary) -> void:
@@ -292,6 +354,10 @@ func set_overworld(ov: Dictionary) -> void:
 func ingest_events(events: Array) -> void:
 	if not events.is_empty():
 		_feed.visible = true
+		# W24: the feed is the first thing that moves on its own; explain it
+		# once, when it first has something in it.
+		trigger_hint("feed")
+		trigger_hint("legend")
 	_feed.set_ticks_per_day(_ticks_per_day)
 	_feed.ingest_events(events)
 	# Mirror the bridge's chronicle ring (4096 entries) so the modal opens
@@ -342,6 +408,8 @@ func set_following_agent(agent_id: int) -> void:
 	else:
 		_lbl_follow.visible = true
 		_lbl_follow.text = Loc.t("obs_following", [agent_id])
+		# W24: following is the one thing a new player cannot guess.
+		trigger_hint("follow")
 
 
 func show_hover(screen_pos: Vector2, summary: Dictionary) -> void:
@@ -353,7 +421,9 @@ func show_hover(screen_pos: Vector2, summary: Dictionary) -> void:
 	var act: String = String(ad.get("act", ad.get("last_action_name", "idle")))
 	var lim: String = String(ad.get("limiting", "?"))
 	var gen: int = int(ad.get("gen", ad.get("generation", 0)))
-	_lbl_hover.text = "#%d · G%d · %s · %s" % [aid, gen, act, lim]
+	_lbl_hover.text = "%s · G%d · %s · %s" % [
+		String(ad.get("label", "#%d" % aid)), gen, act, lim
+	]
 	_hover_pill.visible = true
 	_hover_pill.position = screen_pos + Vector2(14, -26)
 
@@ -364,6 +434,9 @@ func hide_hover() -> void:
 
 func toggle_map() -> bool:
 	_chronicle.close()
+	if _legend.visible:
+		_legend.close()
+		legend_toggled.emit(false)
 	var open: bool = _map.toggle()
 	map_toggled.emit(open)
 	return open
@@ -371,18 +444,24 @@ func toggle_map() -> bool:
 
 func toggle_chronicle() -> bool:
 	_map.close()
+	if _legend.visible:
+		_legend.close()
+		legend_toggled.emit(false)
 	var open: bool = _chronicle.toggle()
 	chronicle_toggled.emit(open)
 	return open
 
 
 func is_modal_open() -> bool:
-	return _map.visible or _chronicle.visible
+	return _map.visible or _chronicle.visible or _legend.visible
 
 
 func close_modals() -> void:
 	_map.close()
 	_chronicle.close()
+	if _legend.visible:
+		_legend.close()
+		legend_toggled.emit(false)
 
 
 func show_welcome_if_needed() -> void:
@@ -395,6 +474,71 @@ func hints_enabled() -> bool:
 	return _hints_enabled
 
 
+# --- W24: contextual hints, legend, failure overlay ------------------------
+
+## Load the persisted hint state ([hints] in user://settings.cfg) and apply it
+## to the top-bar toggle. Called once by the scene in _ready().
+func load_hint_state() -> void:
+	_hints.load_state(_settings_path())
+	_hints_loaded = true
+	_hints_enabled = _hints.is_enabled()
+	_hints.set_enabled(_hints_enabled)
+	_refresh_hints_btn()
+
+
+## Raise one contextual hint. Returns true when it actually appeared (hints on
+## and this key never shown). The HUD persists the shown key itself.
+##
+## Hints stay silent until the scene has called `load_hint_state()`: raising
+## them before the saved state is known would teach a returning player again.
+func trigger_hint(key: String) -> bool:
+	if not _hints_enabled or not _hints_loaded:
+		return false
+	return _hints.trigger(key)
+
+
+func hints_shown_count() -> int:
+	return _hints.shown_count()
+
+
+func current_hint() -> String:
+	return _hints.current_key()
+
+
+func dismiss_hint() -> void:
+	_hints._on_dismiss()
+
+
+func reset_hints() -> void:
+	_hints.reset()
+	_persist_hints()
+
+
+func toggle_legend() -> bool:
+	close_modals()
+	var open: bool = _legend.toggle()
+	legend_toggled.emit(open)
+	return open
+
+
+func legend_open() -> bool:
+	return _legend.visible
+
+
+## Server did not come up: replace the black viewport with an explanation.
+## `info` = {error, server, python, port, log} (all optional).
+func show_server_failure(info: Dictionary) -> void:
+	_error.show_failure(info)
+
+
+func hide_server_failure() -> void:
+	_error.hide_overlay()
+
+
+func server_failure_shown() -> bool:
+	return _error.is_shown()
+
+
 func refresh_labels() -> void:
 	_btn_map.text = Loc.t("obs_btn_map")
 	_btn_chron.text = Loc.t("obs_btn_chronicle")
@@ -404,6 +548,9 @@ func refresh_labels() -> void:
 	_chronicle.refresh_labels()
 	_map.refresh_labels()
 	_welcome.refresh_labels()
+	_hints.refresh_labels()
+	_legend.refresh_labels()
+	_error.refresh_labels()
 	if not _last_status.is_empty():
 		update_status(_last_status)
 

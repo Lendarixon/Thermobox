@@ -125,7 +125,11 @@ func hide_card() -> void:
 
 func refresh_labels() -> void:
 	var gen: int = int(_details.get("generation", _summary.get("gen", 0)))
-	_lbl_title.text = Loc.t("agent_title", [_agent_id, gen])
+	var label: String = String(_details.get("label", _summary.get("label", "")))
+	if label.is_empty():
+		_lbl_title.text = Loc.t("agent_title", [_agent_id, gen])
+	else:
+		_lbl_title.text = Loc.t("agent_title_named", [label, _agent_id, gen])
 	_btn_close.text = "X"
 	_btn_follow.text = Loc.t("obs_agent_following") if _following else Loc.t("obs_agent_follow")
 	if _details.is_empty():
@@ -138,6 +142,16 @@ func _rebuild() -> void:
 		return
 	var si: Dictionary = _details.get("si", {}) as Dictionary
 	var lines: Array[String] = []
+
+	# W24: the decision is what a new player opens the card for, so it goes
+	# first — above the identity, body ratios and TRPG list that need scrolling.
+	# Bracket colour tags only: the RichTextLabel's theme font size is small, and
+	# `[i]`/`[b]` are not used anywhere else in this card.
+	var decision: Dictionary = _details.get("decision", {}) as Dictionary
+	var dec_block: String = ObserverDecision.to_bbcode(decision)
+	if not dec_block.is_empty():
+		lines.append(dec_block)
+		lines.append("")
 
 	# --- identity -----------------------------------------------------------
 	var age_ticks: int = int(si.get("age_ticks", 0))
@@ -186,22 +200,26 @@ func _rebuild() -> void:
 		lines.append("[color=#7dd3fc]%s[/color]" % Loc.t("obs_agent_target", [
 			int(_summary.get("target_cx", 0)), int(_summary.get("target_cy", 0))
 		]))
-	var why: Array[String] = []
-	var shape: Dictionary = _summary.get("shape", {}) as Dictionary
-	if shape.has("height_m"):
-		why.append(Loc.t("obs_agent_why_shape", [
-			ObserverFormat.num(float(shape.get("height_m", 0.0))),
-			ObserverFormat.num(float(shape.get("width_m", 0.0))),
-			int(shape.get("n_supports", 0)),
+
+	# Falls back to the old one-line "why" when the server sends no trace
+	# (older build, or the agent has not chosen yet).
+	if dec_block.is_empty():
+		var why: Array[String] = []
+		var shape: Dictionary = _summary.get("shape", {}) as Dictionary
+		if shape.has("height_m"):
+			why.append(Loc.t("obs_agent_why_shape", [
+				ObserverFormat.num(float(shape.get("height_m", 0.0))),
+				ObserverFormat.num(float(shape.get("width_m", 0.0))),
+				int(shape.get("n_supports", 0)),
+			]))
+		var e_txt: String = Loc.t("obs_agent_nodata")
+		if si.get("energy_kJ", null) != null:
+			e_txt = ObserverFormat.num_unit(float(si.get("energy_kJ", 0.0)), "kJ")
+		why.append(Loc.t("obs_agent_why_act", [
+			float(si.get("phi", 1.0)), String(si.get("limiting_element", "?")), e_txt
 		]))
-	var e_txt: String = Loc.t("obs_agent_nodata")
-	if si.get("energy_kJ", null) != null:
-		e_txt = ObserverFormat.num_unit(float(si.get("energy_kJ", 0.0)), "kJ")
-	why.append(Loc.t("obs_agent_why_act", [
-		float(si.get("phi", 1.0)), String(si.get("limiting_element", "?")), e_txt
-	]))
-	for w: String in why:
-		lines.append("[color=#94a3b8][i]%s[/i][/color]" % w)
+		for w: String in why:
+			lines.append("[color=#94a3b8][i]%s[/i][/color]" % w)
 
 	# --- reverse-TRPG readout with causal tooltips --------------------------
 	lines.append("")

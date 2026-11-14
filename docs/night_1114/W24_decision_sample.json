@@ -1,0 +1,408 @@
+[
+ {
+  "agent_idx": 0,
+  "id": 1,
+  "alive": true,
+  "is_player": true,
+  "parent": -1,
+  "generation": 0,
+  "pos": [
+   11,
+   20
+  ],
+  "health": 0.9949856400489807,
+  "effective_health": 0.9733435233049358,
+  "kills": 0,
+  "last_action": 2,
+  "last_action_name": "harvest",
+  "cargo": {
+   "1": 1.5052231550216675,
+   "29": 8.032736778259277,
+   "8": 0.5328531265258789
+  },
+  "cargo_formulas": {
+   "1": "H",
+   "29": "C2H6O",
+   "8": "O"
+  },
+  "si": {
+   "physical_units": true,
+   "parcel_moles": 1332.112230455416,
+   "energy_engine": 146.17872619628906,
+   "energy_cap_engine": 154.1195656010488,
+   "energy_kJ": 482726.9166472076,
+   "energy_cap_kJ": 508950.00000000006,
+   "age_ticks": 40,
+   "ticks_per_day": 24,
+   "cell_edge_m": 1000.0,
+   "bmr_kJ_per_day": 29580.360678630357,
+   "walk_cost_kJ_per_km": 788.2105409578004,
+   "elemental_mass_kg": 118.25785485355489,
+   "dry_mass_kg": 47.303141941421956,
+   "water_mass_kg": 70.95471291213293,
+   "phi": 0.9782488149849283,
+   "limiting_element": "S",
+   "body_ratios": {
+    "S": 0.9782488149849283,
+    "H": 1.9989007407407406,
+    "C": 0.9782488149849287,
+    "N": 0.9782488149849288,
+    "P": 0.9782488149849288,
+    "O": 1.9989007407407406
+   }
+  },
+  "trpg": {
+   "STR": {
+    "score": 70,
+    "scale": 128,
+    "raw": 1.3235294117647058,
+    "unit": "",
+    "label": "strength",
+    "text": "70/128 # 1.324"
+   },
+   "END": {
+    "score": 43,
+    "scale": 128,
+    "raw": 0.3333333333333333,
+    "unit": "",
+    "label": "toxin_res",
+    "text": "43/128 # 0.3333"
+   },
+   "DEX": {
+    "score": 40,
+    "scale": 128,
+    "raw": 1.619607843137255,
+    "unit": "",
+    "label": "speed",
+    "text": "40/128 # 1.62"
+   },
+   "INT": {
+    "score": 56,
+    "scale": 128,
+    "raw": 0.9905882352941175,
+    "unit": "",
+    "label": "learn_rate",
+    "text": "56/128 # 0.9906"
+   },
+   "PER": {
+    "score": 91,
+    "scale": 128,
+    "raw": 4.0,
+    "unit": "",
+    "label": "perception",
+    "text": "91/128 # 4"
+   },
+   "WIS": {
+    "score": 50,
+    "scale": 128,
+    "raw": 0.873764705882353,
+    "unit": "",
+    "label": "time_pref",
+    "text": "50/128 # 0.8738"
+   },
+   "CHA": {
+    "score": 65,
+    "scale": 128,
+    "raw": 0.5098039215686274,
+    "unit": "",
+    "label": "sociability",
+    "text": "65/128 # 0.5098"
+   },
+   "TRU": {
+    "score": 67,
+    "scale": 128,
+    "raw": 0.5215686274509804,
+    "unit": "",
+    "label": "trust",
+    "text": "67/128 # 0.5216"
+   },
+   "AGG": {
+    "score": 79,
+    "scale": 128,
+    "raw": 0.6196078431372549,
+    "unit": "",
+    "label": "aggression",
+    "text": "79/128 # 0.6196"
+   },
+   "RSK": {
+    "score": 78,
+    "scale": 128,
+    "raw": 0.6078431372549019,
+    "unit": "",
+    "label": "risk",
+    "text": "78/128 # 0.6078"
+   },
+   "MET": {
+    "score": 72,
+    "scale": 128,
+    "raw": 1.0388235294117647,
+    "unit": "",
+    "label": "metab_rate",
+    "text": "72/128 # 1.039"
+   },
+   "ASM": {
+    "score": 43,
+    "scale": 128,
+    "raw": 0.8372549019607843,
+    "unit": "",
+    "label": "assimilation",
+    "text": "43/128 # 0.8373"
+   },
+   "MEM": {
+    "score": 54,
+    "scale": 128,
+    "raw": 0.6541176470588235,
+    "unit": "",
+    "label": "memory_cap",
+    "text": "54/128 # 0.6541"
+   },
+   "FEC": {
+    "score": 31,
+    "scale": 128,
+    "raw": 0.8647058823529412,
+    "unit": "",
+    "label": "fecundity",
+    "text": "31/128 # 0.8647"
+   },
+   "CAR": {
+    "score": 67,
+    "scale": 128,
+    "raw": 12.407843137254902,
+    "unit": "",
+    "label": "carry_cap",
+    "text": "67/128 # 12.41"
+   },
+   "LON": {
+    "score": 54,
+    "scale": 128,
+    "raw": 1.0235294117647058,
+    "unit": "",
+    "label": "longevity",
+    "text": "54/128 # 1.024"
+   },
+   "VIT": {
+    "score": 125,
+    "scale": 128,
+    "raw": 118.25785485355489,
+    "unit": "kg",
+    "label": "structural_vitality",
+    "text": "125/128 # 118.3 kg"
+   },
+   "STA": {
+    "score": 121,
+    "scale": 128,
+    "raw": 482726.9166472076,
+    "unit": "kJ",
+    "label": "energy_store",
+    "text": "121/128 # 4.827e+05 kJ"
+   }
+  },
+  "label": "Piamam",
+  "parents": [],
+  "decision": {
+   "tick": 39,
+   "chosen_idx": 0,
+   "chosen": {
+    "act": "harvest",
+    "expected_kJ": 17198.03760561274,
+    "expected_engine": 5.207886992764587,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     11,
+     20
+    ],
+    "target_id": null,
+    "cid": 8
+   },
+   "candidates": [
+    {
+     "act": "harvest",
+     "expected_kJ": 17198.03760561274,
+     "expected_engine": 5.207886992764587,
+     "sigma_kJ": 91.87597929364429,
+     "target_cell": [
+      11,
+      20
+     ],
+     "target_id": null,
+     "cid": 8
+    },
+    {
+     "act": "move",
+     "expected_kJ": 14238.827729264063,
+     "expected_engine": 4.311782973381168,
+     "sigma_kJ": 93.3583639348122,
+     "target_cell": [
+      12,
+      20
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "move",
+     "expected_kJ": 11553.674592547668,
+     "expected_engine": 3.4986684532848433,
+     "sigma_kJ": 71.61416575509875,
+     "target_cell": [
+      11,
+      19
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "move",
+     "expected_kJ": 11282.159932253475,
+     "expected_engine": 3.416448743099447,
+     "sigma_kJ": 94.82893860863167,
+     "target_cell": [
+      12,
+      20
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "move",
+     "expected_kJ": 6871.523195405764,
+     "expected_engine": 2.08082556222314,
+     "sigma_kJ": 91.87597929364429,
+     "target_cell": [
+      12,
+      20
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "harvest",
+     "expected_kJ": 6818.521458922313,
+     "expected_engine": 2.0647756465085694,
+     "sigma_kJ": 91.87597929364429,
+     "target_cell": [
+      11,
+      20
+     ],
+     "target_id": null,
+     "cid": 4
+    },
+    {
+     "act": "harvest",
+     "expected_kJ": 6561.552855290655,
+     "expected_engine": 1.9869607539556284,
+     "sigma_kJ": 91.87597929364429,
+     "target_cell": [
+      11,
+      20
+     ],
+     "target_id": null,
+     "cid": 7
+    },
+    {
+     "act": "harvest",
+     "expected_kJ": 6400.31765301201,
+     "expected_engine": 1.938135723334188,
+     "sigma_kJ": 91.87597929364429,
+     "target_cell": [
+      11,
+      20
+     ],
+     "target_id": null,
+     "cid": 0
+    },
+    {
+     "act": "move",
+     "expected_kJ": 3629.279775769034,
+     "expected_engine": 1.0990136997469206,
+     "sigma_kJ": 71.61416575509875,
+     "target_cell": [
+      11,
+      19
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "move",
+     "expected_kJ": 3433.0933021497553,
+     "expected_engine": 1.0396047713826317,
+     "sigma_kJ": 71.61416575509875,
+     "target_cell": [
+      11,
+      19
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "move",
+     "expected_kJ": 3309.995906937683,
+     "expected_engine": 1.0023285810364184,
+     "sigma_kJ": 71.61416575509875,
+     "target_cell": [
+      11,
+      19
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "consume",
+     "expected_kJ": 2905.786917931414,
+     "expected_engine": 0.8799265498001767,
+     "sigma_kJ": 0.0,
+     "target_cell": null,
+     "target_id": null,
+     "cid": 1
+    },
+    {
+     "act": "consume",
+     "expected_kJ": 1710.1558261460834,
+     "expected_engine": 0.5178671245421693,
+     "sigma_kJ": 93.3583639348122,
+     "target_cell": null,
+     "target_id": null,
+     "cid": 29
+    },
+    {
+     "act": "move",
+     "expected_kJ": 821.526998597403,
+     "expected_engine": 0.24877371874126175,
+     "sigma_kJ": 91.87597929364429,
+     "target_cell": [
+      12,
+      20
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "move",
+     "expected_kJ": 671.7455393560293,
+     "expected_engine": 0.20341709543175845,
+     "sigma_kJ": 91.87597929364429,
+     "target_cell": [
+      12,
+      20
+     ],
+     "target_id": null,
+     "cid": null
+    },
+    {
+     "act": "idle",
+     "expected_kJ": 0.0,
+     "expected_engine": 0.0,
+     "sigma_kJ": 277.9166787979397,
+     "target_cell": null,
+     "target_id": null,
+     "cid": null
+    }
+   ],
+   "reason": {
+    "limiting_element": "S",
+    "energy_hours": 395.519287109375
+   }
+  }
+ }
+]

@@ -1,0 +1,408 @@
+{
+ "agent_idx": 0,
+ "id": 1,
+ "alive": true,
+ "is_player": true,
+ "parent": -1,
+ "generation": 0,
+ "pos": [
+  11,
+  21
+ ],
+ "health": 0.9977539777755737,
+ "effective_health": 0.9868431550735097,
+ "kills": 0,
+ "last_action": 1,
+ "last_action_name": "move",
+ "cargo": {
+  "1": 2.0949482917785645
+ },
+ "cargo_formulas": {
+  "1": "H"
+ },
+ "si": {
+  "physical_units": true,
+  "parcel_moles": 1332.112230455416,
+  "energy_engine": 29.255706787109375,
+  "energy_cap_engine": 154.1195656010488,
+  "energy_kJ": 96611.30247305856,
+  "energy_cap_kJ": 508950.00000000006,
+  "age_ticks": 20,
+  "ticks_per_day": 24,
+  "cell_edge_m": 1000.0,
+  "bmr_kJ_per_day": 10986.218937490776,
+  "walk_cost_kJ_per_km": 1075.8930943278533,
+  "elemental_mass_kg": 75.03737329599069,
+  "dry_mass_kg": 30.014949318396276,
+  "water_mass_kg": 45.022423977594414,
+  "phi": 0.98906461618285,
+  "limiting_element": "C",
+  "body_ratios": {
+   "S": 0.9890646161828501,
+   "H": 1.9989007407407406,
+   "C": 0.98906461618285,
+   "N": 0.9890646161828504,
+   "P": 0.9890646161828501,
+   "O": 0.9890646161828504
+  }
+ },
+ "trpg": {
+  "STR": {
+   "score": 70,
+   "scale": 128,
+   "raw": 1.3235294117647058,
+   "unit": "",
+   "label": "strength",
+   "text": "70/128 # 1.324"
+  },
+  "END": {
+   "score": 43,
+   "scale": 128,
+   "raw": 0.3333333333333333,
+   "unit": "",
+   "label": "toxin_res",
+   "text": "43/128 # 0.3333"
+  },
+  "DEX": {
+   "score": 40,
+   "scale": 128,
+   "raw": 1.619607843137255,
+   "unit": "",
+   "label": "speed",
+   "text": "40/128 # 1.62"
+  },
+  "INT": {
+   "score": 56,
+   "scale": 128,
+   "raw": 0.9905882352941175,
+   "unit": "",
+   "label": "learn_rate",
+   "text": "56/128 # 0.9906"
+  },
+  "PER": {
+   "score": 91,
+   "scale": 128,
+   "raw": 4.0,
+   "unit": "",
+   "label": "perception",
+   "text": "91/128 # 4"
+  },
+  "WIS": {
+   "score": 50,
+   "scale": 128,
+   "raw": 0.873764705882353,
+   "unit": "",
+   "label": "time_pref",
+   "text": "50/128 # 0.8738"
+  },
+  "CHA": {
+   "score": 65,
+   "scale": 128,
+   "raw": 0.5098039215686274,
+   "unit": "",
+   "label": "sociability",
+   "text": "65/128 # 0.5098"
+  },
+  "TRU": {
+   "score": 67,
+   "scale": 128,
+   "raw": 0.5215686274509804,
+   "unit": "",
+   "label": "trust",
+   "text": "67/128 # 0.5216"
+  },
+  "AGG": {
+   "score": 79,
+   "scale": 128,
+   "raw": 0.6196078431372549,
+   "unit": "",
+   "label": "aggression",
+   "text": "79/128 # 0.6196"
+  },
+  "RSK": {
+   "score": 78,
+   "scale": 128,
+   "raw": 0.6078431372549019,
+   "unit": "",
+   "label": "risk",
+   "text": "78/128 # 0.6078"
+  },
+  "MET": {
+   "score": 72,
+   "scale": 128,
+   "raw": 1.0388235294117647,
+   "unit": "",
+   "label": "metab_rate",
+   "text": "72/128 # 1.039"
+  },
+  "ASM": {
+   "score": 43,
+   "scale": 128,
+   "raw": 0.8372549019607843,
+   "unit": "",
+   "label": "assimilation",
+   "text": "43/128 # 0.8373"
+  },
+  "MEM": {
+   "score": 54,
+   "scale": 128,
+   "raw": 0.6541176470588235,
+   "unit": "",
+   "label": "memory_cap",
+   "text": "54/128 # 0.6541"
+  },
+  "FEC": {
+   "score": 31,
+   "scale": 128,
+   "raw": 0.8647058823529412,
+   "unit": "",
+   "label": "fecundity",
+   "text": "31/128 # 0.8647"
+  },
+  "CAR": {
+   "score": 67,
+   "scale": 128,
+   "raw": 12.407843137254902,
+   "unit": "",
+   "label": "carry_cap",
+   "text": "67/128 # 12.41"
+  },
+  "LON": {
+   "score": 54,
+   "scale": 128,
+   "raw": 1.0235294117647058,
+   "unit": "",
+   "label": "longevity",
+   "text": "54/128 # 1.024"
+  },
+  "VIT": {
+   "score": 126,
+   "scale": 128,
+   "raw": 75.03737329599069,
+   "unit": "kg",
+   "label": "structural_vitality",
+   "text": "126/128 # 75.04 kg"
+  },
+  "STA": {
+   "score": 24,
+   "scale": 128,
+   "raw": 96611.30247305856,
+   "unit": "kJ",
+   "label": "energy_store",
+   "text": "24/128 # 9.661e+04 kJ"
+  }
+ },
+ "label": "Piamam",
+ "parents": [],
+ "decision": {
+  "tick": 19,
+  "chosen_idx": 0,
+  "chosen": {
+   "act": "move",
+   "expected_kJ": 58800.52857151411,
+   "expected_engine": 17.805898262213994,
+   "sigma_kJ": 91.87597929364429,
+   "target_cell": [
+    11,
+    21
+   ],
+   "target_id": null,
+   "cid": null
+  },
+  "candidates": [
+   {
+    "act": "move",
+    "expected_kJ": 58800.52857151411,
+    "expected_engine": 17.805898262213994,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 51150.43934925121,
+    "expected_engine": 15.48930836586971,
+    "sigma_kJ": 63.19479697521418,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 4354.664615893751,
+    "expected_engine": 1.318673777266535,
+    "sigma_kJ": 63.19479697521418,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "harvest",
+    "expected_kJ": 2462.5264601317454,
+    "expected_engine": 0.7456990044534689,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     12,
+     21
+    ],
+    "target_id": null,
+    "cid": 2
+   },
+   {
+    "act": "harvest",
+    "expected_kJ": 2462.526460131706,
+    "expected_engine": 0.7456990044534568,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     12,
+     21
+    ],
+    "target_id": null,
+    "cid": 4
+   },
+   {
+    "act": "harvest",
+    "expected_kJ": 2462.526460131706,
+    "expected_engine": 0.7456990044534568,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     12,
+     21
+    ],
+    "target_id": null,
+    "cid": 7
+   },
+   {
+    "act": "harvest",
+    "expected_kJ": 2462.526460131706,
+    "expected_engine": 0.7456990044534568,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     12,
+     21
+    ],
+    "target_id": null,
+    "cid": 8
+   },
+   {
+    "act": "move",
+    "expected_kJ": 1147.9392365585932,
+    "expected_engine": 0.34761744076001566,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 1147.9392365585932,
+    "expected_engine": 0.34761744076001566,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 1147.9392365585932,
+    "expected_engine": 0.34761744076001566,
+    "sigma_kJ": 91.87597929364429,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "consume",
+    "expected_kJ": 873.158853075842,
+    "expected_engine": 0.26440880859958493,
+    "sigma_kJ": 0.0,
+    "target_cell": null,
+    "target_id": null,
+    "cid": 1
+   },
+   {
+    "act": "move",
+    "expected_kJ": 775.6415856377259,
+    "expected_engine": 0.2348787587004519,
+    "sigma_kJ": 63.19479697521418,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 775.6415856377259,
+    "expected_engine": 0.2348787587004519,
+    "sigma_kJ": 63.19479697521418,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 775.6415856377259,
+    "expected_engine": 0.2348787587004519,
+    "sigma_kJ": 93.3583639348122,
+    "target_cell": [
+     13,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 775.6415856377259,
+    "expected_engine": 0.2348787587004519,
+    "sigma_kJ": 93.3583639348122,
+    "target_cell": [
+     13,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   },
+   {
+    "act": "move",
+    "expected_kJ": 775.6415856377259,
+    "expected_engine": 0.2348787587004519,
+    "sigma_kJ": 63.19479697521418,
+    "target_cell": [
+     11,
+     21
+    ],
+    "target_id": null,
+    "cid": null
+   }
+  ],
+  "reason": {
+   "limiting_element": "C",
+   "energy_hours": 213.7047576904297
+  }
+ }
+}
