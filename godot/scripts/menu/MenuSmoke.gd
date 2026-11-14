@@ -74,6 +74,12 @@ func _run() -> void:
 	_check(cfg.seed == 7 and cfg.world_size == "medium" and cfg.load_path.is_empty(), "new_world sets seed/size")
 	cfg.load_save("user://saves/x.npz")
 	_check(cfg.server_extra_args() == PackedStringArray(["--load", "user://saves/x.npz"]), "load_save -> --load arg")
+	# A preset goes to the server by NAME (--preset), never as a copied seed/size:
+	# thermobox/presets.py is the single source of the preset's data.
+	cfg.new_world(2, "small", "reference")
+	_check(cfg.server_extra_args() == PackedStringArray(["--preset", "reference"]), "preset -> --preset arg")
+	cfg.new_world(7, "small")
+	_check(cfg.server_extra_args().is_empty(), "plain world -> no extra args")
 
 	if _fails.is_empty():
 		print("MENU_SMOKE_OK")

@@ -6,7 +6,7 @@ extends Node3D
 ## MultiMesh element-colored badges.
 
 const BODY_LOD_DIST_M: float = 220.0
-const BADGE_MIN_DIST_M: float = 65.0
+const BADGE_MIN_DIST_M: float = 12.0
 const MAX_3D_BODIES: int = 64
 const NEUTRAL_BODY_COLOR := Color(0.62, 0.62, 0.64, 1.0)
 
@@ -274,14 +274,16 @@ func update_visuals(delta: float, cam_pos: Vector3) -> void:
 				bn.visible = false
 
 		if dist >= BADGE_MIN_DIST_M:
-			badge_items.append({"pos": pos, "dist": dist, "color": rec["color"], "above_body": dist < BODY_LOD_DIST_M})
+			var head_y: float = float(bn.get_meta("head_top_y", 1.7)) if (bn != null and is_instance_valid(bn)) else 1.7
+			badge_items.append({"pos": pos, "dist": dist, "color": rec["color"], "above_body": dist < BODY_LOD_DIST_M, "head_y": head_y})
 
 	_badge_mm.instance_count = badge_items.size()
 	for i: int in range(badge_items.size()):
 		var bi: Dictionary = badge_items[i]
 		var d: float = float(bi["dist"])
-		var s: float = clampf(d * 0.013, 0.85, 450.0)
-		var y_off: float = (s * 1.1 + 2.0) if bool(bi.get("above_body", false)) else (s * 0.85)
+		var above: bool = bool(bi.get("above_body", false))
+		var s: float = clampf(d * 0.015, 0.28, 450.0) if above else clampf(d * 0.014, 0.85, 450.0)
+		var y_off: float = (float(bi.get("head_y", 1.7)) + 1.45 + s * 0.65) if above else (s * 0.85)
 		var p: Vector3 = (bi["pos"] as Vector3) + Vector3(0.0, y_off, 0.0)
 		var xform := Transform3D(Basis.from_scale(Vector3(s, s, s)), p)
 		_badge_mm.set_instance_transform(i, xform)
@@ -415,10 +417,13 @@ func _animate_agent_body(rec: Dictionary, bn: Node3D, delta: float, step_dist: f
 func _update_agent_overlays(rec: Dictionary, bn: Node3D, aid: int, dist: float = 100.0) -> void:
 	var is_sel: bool = (aid == _selected_id)
 	var is_hov: bool = (aid == _hovered_id)
+	var marker_scale: float = clampf(dist / 20.0, 0.85, 2.6)
 	var ring: Node3D = bn.get_node_or_null("SelectRing") as Node3D
 	if ring != null:
 		ring.visible = is_sel
-	var show_lbl: bool = is_sel or is_hov or dist < 35.0
+		if is_sel:
+			ring.scale = Vector3(marker_scale, 1.0, marker_scale)
+	var show_lbl: bool = is_sel or is_hov or dist < 55.0
 	var lbl: Label3D = bn.get_node_or_null("OverheadLabel") as Label3D
 	var bg: MeshInstance3D = bn.get_node_or_null("OverheadBackdrop") as MeshInstance3D
 	if lbl != null:
@@ -427,9 +432,14 @@ func _update_agent_overlays(rec: Dictionary, bn: Node3D, aid: int, dist: float =
 			var ad: Dictionary = rec.get("data", {}) as Dictionary
 			var act: String = String(ad.get("act", "idle"))
 			lbl.text = "#%d · %s" % [aid, act]
+			lbl.pixel_size = 0.011 * marker_scale
+			var head_top_y: float = float(bn.get_meta("head_top_y", 1.7))
+			var lbl_y: float = head_top_y + 0.45 + 0.35 * marker_scale
+			lbl.position.y = lbl_y
 			if bg != null and bg.mesh is QuadMesh:
 				var qm := bg.mesh as QuadMesh
-				qm.size = Vector2(maxf(1.4, float(lbl.text.length()) * 0.25 + 0.4), 0.58)
+				qm.size = Vector2(maxf(1.4, float(lbl.text.length()) * 0.25 + 0.4) * marker_scale, 0.58 * marker_scale)
+				bg.position.y = lbl_y
 				bg.visible = true
 		elif bg != null:
 			bg.visible = false

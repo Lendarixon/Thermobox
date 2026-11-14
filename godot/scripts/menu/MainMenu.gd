@@ -41,7 +41,41 @@ func _ready() -> void:
 	# A language change is applied by rebuilding the menu (see _on_settings_closed).
 	GameConfig.language_changed.connect(_on_language_changed)
 	if not _shot_path.is_empty():
-		_take_shot.call_deferred()
+		# `--world`: no menu screenshot — switch to the Observer right away and let
+		# it take the shot (build_release.py --verify). Deferred, so the scene tree
+		# is ready for change_scene_to_file().
+		if _has_world_arg():
+			_start_world_from_args.call_deferred()
+		else:
+			_take_shot.call_deferred()
+
+
+## True when the command line asks for a running world rather than a menu shot.
+func _has_world_arg() -> bool:
+	for arg: String in OS.get_cmdline_user_args():
+		if arg == "--world" or arg.begins_with("--world="):
+			return true
+	return false
+
+
+## `--world [--seed=N --size=S] [--preset=NAME]`: the same thing the menu buttons
+## do, driven from the command line. The Observer keeps the rest of the
+## screenshot arguments (--screenshot / --step-before-shot / --cam).
+func _start_world_from_args() -> void:
+	var p_seed := _read_seed()
+	var p_size := SIZES[maxi(0, _size_opt.selected)]
+	var p_preset := ""
+	for arg: String in OS.get_cmdline_user_args():
+		if arg.begins_with("--seed=") and arg.substr(7).is_valid_int():
+			p_seed = int(arg.substr(7))
+		elif arg.begins_with("--size=") and arg.substr(7) in SIZES:
+			p_size = arg.substr(7)
+		elif arg.begins_with("--preset="):
+			p_preset = arg.substr(9)
+		elif arg.begins_with("--world="):
+			p_preset = arg.substr(8)
+	GameConfig.new_world(p_seed, p_size, p_preset)
+	_go()
 
 
 func _parse_cmdline() -> void:
@@ -121,7 +155,10 @@ func _build() -> void:
 	_ref_btn = MenuUI.make_button(MenuStrings.t("reference"), 260.0, Color("#23304a"))
 	_ref_btn.tooltip_text = MenuStrings.t("reference_tip")
 	_ref_btn.pressed.connect(_on_reference_world)
-	_ref_btn.visible = FileAccess.file_exists(PRESETS_PY)
+	# In a release the preset table travels inside the .pck (export_presets.cfg
+	# include_filter), so a missing res://../thermobox/presets.py does not mean
+	# the server lacks presets — it always ships thermobox/presets.py.
+	_ref_btn.visible = GameConfig.is_release or FileAccess.file_exists(PRESETS_PY)
 	left.add_child(_ref_btn)
 
 	_load_btn = MenuUI.make_button(MenuStrings.t("load"), 260.0)
@@ -229,10 +266,11 @@ func _on_new_world() -> void:
 func _on_reference_world() -> void:
 	if _busy:
 		return
-	# The preset's seed/size live in thermobox/presets.py; the menu cannot read
-	# Python, so it hands the preset NAME to GameConfig and the server resolves
-	# it (--preset). Until the server knows --preset (patch in W15_report.md),
-	# the reference world is the preset as documented: seed 2, small.
+	# The preset's seed/size/flags live in thermobox/presets.py; the menu cannot
+	# read Python, so it hands the preset NAME to GameConfig and the server
+	# resolves it (`--preset`, which overrides --seed/--size/--flags). The seed
+	# and size below are only the label shown by describe_world(); the server
+	# ignores them for a preset world.
 	GameConfig.new_world(2, "small", "reference")
 	_go()
 
@@ -322,6 +360,12 @@ func _on_quit() -> void:
 ## `-- --screenshot=<abs.png> [--panel=load|credits|settings] [--lang=ru]`:
 ## wait a few frames for layout, optionally open a panel, save the window, quit.
 ## Same convention as Observer.gd's screenshot automation.
+##
+## `-- --world [--seed=N --size=S] [--preset=NAME] --screenshot=<abs.png>`:
+## instead of shooting the menu, start that world and let Observer.tscn take the
+## screenshot (--step-before-shot / --cam are read by the Observer). This is how
+## scripts/build_release.py --verify proves the exported exe runs its bundled
+## server and renders a world.
 func _take_shot() -> void:
 	# Collect first: set_language() rebuilds this menu, which re-reads the args.
 	var panel := ""

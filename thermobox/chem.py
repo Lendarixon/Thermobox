@@ -31,8 +31,9 @@ def _free_sites_list(chem, cid):
 class Chem(ChemAPI):
     FOLD_USES = 8
     FOLD_STABILITY = 0.6
+    MAX_COMPOUNDS = 256
 
-    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy", barrier: str = "legacy", canonical: str = "legacy", elements: str = "random"):
+    def __init__(self, seed: int, n_elements: int, max_atoms=MAX_ATOMS, physics: bool = False, thermodynamics: str = "legacy", barrier: str = "legacy", canonical: str = "legacy", elements: str = "random", max_compounds=None):
         if elements not in ("random", "real"):
             raise ValueError("elements must be random or real")
         self.elements_mode = elements
@@ -53,6 +54,7 @@ class Chem(ChemAPI):
         if max_atoms is not None and (not isinstance(max_atoms, Integral) or max_atoms < 1):
             raise ValueError("max_atoms must be positive")
         self.max_atoms = None if max_atoms is None else int(max_atoms)
+        self.max_compounds = None if max_compounds is None else int(max_compounds)
         self.physics = bool(physics)
         self._temperature = 1.0
         rng = np.random.default_rng(seed)
@@ -249,7 +251,7 @@ class Chem(ChemAPI):
 
         return digest, search(initial)
 
-    def intern(self, atoms: tuple, bonds: tuple) -> int:
+    def intern(self, atoms: tuple, bonds: tuple, *, _create: bool = True) -> int:
         # Cache exact validated inputs, not just canonical graphs. Include the
         # public valence table, and restrict hits to integer tuples so invalid
         # float ids cannot alias a previously validated integer graph.
@@ -276,6 +278,8 @@ class Chem(ChemAPI):
                     cache.clear()
                 cache[cache_key] = cid
             return cid
+        if not _create:
+            raise ValueError("compound catalog limit reached")
         atoms, bonds = key[1]
         cid = self.n_compounds
         self._interned[key] = cid
@@ -293,6 +297,12 @@ class Chem(ChemAPI):
                 cache.clear()
             cache[cache_key] = cid
         return cid
+
+    def _intern_candidate(self, atoms: tuple, bonds: tuple) -> int:
+        """Intern a candidate reaction product unless the catalog cap is reached."""
+        cap = getattr(self, "max_compounds", self.MAX_COMPOUNDS)
+        create = (cap is None or self.n_compounds < cap)
+        return self.intern(atoms, bonds, _create=create)
 
     def graph(self, cid: int) -> tuple:
         return self._graphs[self._cid(cid)]
@@ -657,7 +667,7 @@ class Chem(ChemAPI):
                     self.elem_valence, getattr(self, "max_atoms", MAX_ATOMS),
                     with_bonds=True):
                 try:
-                    p_cids = [self.intern(pa, pb) for pa, pb in group]
+                    p_cids = [self._intern_candidate(pa, pb) for pa, pb in group]
                 except ValueError:
                     continue
                 produces = dict(_Counter(p_cids))
@@ -762,7 +772,7 @@ class Chem(ChemAPI):
                         limit = getattr(self, "max_atoms", MAX_ATOMS)
                         if limit is not None and len(aa) + len(ba) > limit:
                             break
-                        prod = self.intern(
+                        prod = self._intern_candidate(
                             aa + ba,
                             ab + tuple((u + len(aa), v + len(aa), o) for u, v, o in bb)
                             + ((i, j + len(aa), 1),))
@@ -900,7 +910,7 @@ class Chem(ChemAPI):
             if len(cache) >= 65536:
                 cache.clear()
         _free_cache = self._free_cache
-        _reaction, _intern = self._reaction, self.intern
+        _reaction, _intern = self._reaction, self._intern_candidate
         _components = self._components
         max_atoms = getattr(self, 'max_atoms', MAX_ATOMS)
 
@@ -974,13 +984,18 @@ class Chem(ChemAPI):
                 for u, v, o in remaining:
                     adj[u, v] = adj[v, u] = o
                 products = []
-                for part in _components(adj):
-                    remap = {old: new for new, old in enumerate(part)}
-                    products.append(_intern(tuple(atoms[u] for u in part),
-                                    tuple((remap[u], remap[v], o) for u, v, o in remaining
-                                          if u in remap and v in remap)))
+                try:
+                    for part in _components(adj):
+                        remap = {old: new for new, old in enumerate(part)}
+                        products.append(_intern(tuple(atoms[u] for u in part),
+                                        tuple((remap[u], remap[v], o) for u, v, o in remaining
+                                              if u in remap and v in remap)))
+                except ValueError:
+                    products = None
                 _split_cache[key] = products
             products = _split_cache[key]
+            if products is None:
+                continue
             reactions.append(_reaction({cid: 1}, products, catalysts))
             # Bond-order rewrites conserve every element, including on rings.
             for new_order in (order - 1, order + 1):

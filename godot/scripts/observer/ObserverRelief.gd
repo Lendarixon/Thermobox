@@ -115,8 +115,10 @@ func height_m(x_m: float, z_m: float, octaves: int = 4) -> float:
 			freq *= 2.35
 			amp *= 0.48
 		var detail_n: float = detail_sum / maxf(norm, 1e-6)
-		var land_f: float = clampf((elev - 0.30) / 0.12, 0.0, 1.0)
-		var detail_amp_m: float = (3.5 + rough * 14.0) * lerpf(0.25, 1.0, land_f)
+		var lf_t: float = clampf((elev - 0.32) / 0.14, 0.0, 1.0)
+		var land_f: float = lf_t * lf_t * (3.0 - 2.0 * lf_t)
+		var shore_calm: float = clampf(absf(elev - SEA_LEVEL_ELEV) / 0.035, 0.25, 1.0)
+		var detail_amp_m: float = (3.5 + rough * 14.0) * lerpf(0.20, 1.0, land_f) * shore_calm
 		h_m += detail_n * detail_amp_m
 
 	return h_m
@@ -163,13 +165,15 @@ func surface_color(x_m: float, z_m: float, slope: float, h_m: float) -> Color:
 	if river > 0.20 and h_m >= TerrainField.WATER_SURFACE_M:
 		col = col.lerp(lush_col, clampf((river - 0.20) * 1.2, 0.0, 0.45))
 
-	# Shorelines & underwater seabed (scaled to planetary meters)
+	# Shorelines & underwater seabed (scaled to planetary meters, smoothstep to avoid vertex stair-steps)
 	var rel_h: float = h_m - TerrainField.WATER_SURFACE_M
-	if rel_h < 22.0:
-		var shore_t: float = clampf((22.0 - rel_h) / 36.0, 0.0, 1.0)
+	if rel_h < 24.0:
+		var st_u: float = clampf((24.0 - rel_h) / 38.0, 0.0, 1.0)
+		var shore_t: float = st_u * st_u * (3.0 - 2.0 * st_u)
 		col = col.lerp(sand_col, shore_t * 0.72)
 	if rel_h < -8.0:
-		var deep_t: float = clampf((-8.0 - rel_h) / 180.0, 0.0, 1.0)
+		var dt_u: float = clampf((-8.0 - rel_h) / 180.0, 0.0, 1.0)
+		var deep_t: float = dt_u * dt_u * (3.0 - 2.0 * dt_u)
 		col = col.lerp(seabed_col, deep_t * 0.85)
 
 	# Steep slopes & high ridges expose mineral rock

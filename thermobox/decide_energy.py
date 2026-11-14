@@ -442,7 +442,12 @@ def score_pool_row(sim, pool, i, gamma, eff, room, prior, kinds_r,
 def choose(sim, idx):
     """Drop-in replacement for Sim._choose with identical return structure."""
     if 'body' in sim.a:
-        if getattr(sim, 'body_batch', False):
+        has_sexes = bool(getattr(sim, 'has_sexes', lambda: False)())
+        if (
+            getattr(sim, 'body_batch', False)
+            and not has_sexes
+            and not getattr(sim, 'record_decision_trace', False)
+        ):
             from .body_batch import choose_body_batch
             return choose_body_batch(sim, idx)
         return choose_body(sim, idx)

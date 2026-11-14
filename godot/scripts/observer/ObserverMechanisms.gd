@@ -136,7 +136,9 @@ func _request_patch(pk: Vector2i) -> void:
 		var recs: Array = []
 		if data.has("producers") and data["producers"] is Array:
 			recs.append_array(data["producers"] as Array)
-		elif not data.has("minerals"):
+		if data.has("minerals") and data["minerals"] is Array:
+			recs.append_array(data["minerals"] as Array)
+		if not data.has("producers") and not data.has("minerals"):
 			recs = data.get("records", data.get("mechanisms", data.get("props", []))) as Array
 		_patch_cache[pk] = recs
 		_lru_tick[pk] = _frame

@@ -150,7 +150,6 @@ def test_no_lightning_without_precipitation(world):
     assert energy.sum() == 0.0
 
 
-@pytest.mark.xfail(reason="W14 open: synthetic CAPE*precip gives <1 flash per cell per tick; flash draw unresolved", strict=False)
 def test_lightning_energy_and_determinism(world):
     t, p = world
     st = _state(world)
@@ -159,7 +158,7 @@ def test_lightning_energy_and_determinism(world):
     e1 = C.lightning(st, cape, precip, 3600.0, st.cell_area_m2, 7, 3, [])
     e2 = C.lightning(st, cape, precip, 3600.0, st.cell_area_m2, 7, 3, [])
     assert np.array_equal(e1, e2)
-    assert (e1 == 0.0).all() or (e1 == C.FLASH_ENERGY_J).all()
+    assert ((e1 == 0.0) | (e1 == C.FLASH_ENERGY_J)).all()
     # A different tick draws a different set of cells.
     e3 = C.lightning(st, cape, precip, 3600.0, st.cell_area_m2, 7, 4, [])
     assert not np.array_equal(e1, e3)
@@ -225,7 +224,6 @@ def test_fire_does_not_start_below_activation_temperature(world, chem):
     assert burn.sum() == 0.0
 
 
-@pytest.mark.xfail(reason="W14 open: zero burn at T=Ea/R, cause not found", strict=False)
 def test_fire_consumes_fuel_and_oxygen_and_releases_heat(world, chem):
     t, p = world
     st = _state(world)

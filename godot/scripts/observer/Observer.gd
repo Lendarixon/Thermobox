@@ -31,6 +31,10 @@ var _supports_agents_all: bool = true
 var _selected_agent_id: int = -1
 var _follow_agent_id: int = -1
 var _last_ov: Dictionary = {}
+var _stellar_flux_W_m2: float = 1361.0
+var _star_T_eff_K: float = 5772.0
+var _star_radius_m: float = 6.957e8
+var _orbit_m: float = 1.496e11
 var _events_cursor: int = 0
 var _pause_menu: PauseMenu = null
 
@@ -145,6 +149,7 @@ func _on_bridge_connected() -> void:
 
 func _init_world_from_overworld(ov: Dictionary) -> void:
 	_last_ov = ov
+	_cache_star_params(ov)
 	_hud.set_overworld(ov)
 	field.set_from_overworld(ov)
 	relief.configure(field, ov)
@@ -432,7 +437,21 @@ func _fallback_agents_from_overworld(done_cb: Callable, interval_s: float, snap:
 	)
 
 
+func _cache_star_params(ov: Dictionary) -> void:
+	var planet: Dictionary = ov.get("planet", {}) as Dictionary
+	var params: Dictionary = planet.get("params", {}) as Dictionary
+	var star: Dictionary = planet.get("star", ov.get("star", {})) as Dictionary
+	_stellar_flux_W_m2 = float(params.get("stellar_flux_W_m2", 1361.0))
+	_star_T_eff_K = float(star.get("T_eff_K", params.get("star_T_eff_K", 5772.0)))
+	_star_radius_m = float(star.get("radius_m", params.get("star_radius_m", 6.957e8)))
+	_orbit_m = float(params.get("orbit_m", 1.496e11))
+
+
 func _update_sun_and_sky(st: Dictionary) -> void:
+	if st.has("star") and st["star"] is Dictionary:
+		var st_star: Dictionary = st["star"] as Dictionary
+		if st_star.has("T_eff_K"):
+			_star_T_eff_K = float(st_star["T_eff_K"])
 	var sd_raw: Variant = st.get("sun_dir", null)
 	if not (sd_raw is Array) or (sd_raw as Array).size() < 3:
 		return
@@ -445,6 +464,17 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 	var t_day: float = clampf((sun_dir.y + 0.08) / 0.30, 0.0, 1.0)
 	var day_f: float = t_day * t_day * (3.0 - 2.0 * t_day)
 
+	# Derive lighting & exposure physically from host star flux (Earth S0 = 1361 W/m^2)
+	# and visible-band luminous efficacy from T_eff_K (cooler stars emit more IR).
+	var flux_rel: float = clampf(_stellar_flux_W_m2 / 1361.0, 0.05, 8.0)
+	var vis_eff: float = clampf(pow(minf(_star_T_eff_K, 6800.0) / 5772.0, 1.35), 0.22, 1.15)
+	var eff_flux: float = flux_rel * vis_eff
+	var day_sun_energy: float = clampf(0.82 * eff_flux, 0.22, 1.55)
+	var day_sky_energy: float = clampf(0.54 * eff_flux, 0.16, 0.92)
+	var day_ambient: float = clampf(0.16 * sqrt(maxf(eff_flux, 0.25)), 0.10, 0.26)
+	var day_exposure: float = clampf(0.76 / pow(maxf(eff_flux, 0.20), 0.28), 0.52, 1.15)
+	var sun_ang_deg: float = clampf(rad_to_deg(atan2(_star_radius_m, maxf(_orbit_m, 1.0))) * 1.15, 0.28, 2.2)
+
 	# Sun color from bridge if provided (W12), else neutral white
 	var sun_col := Color(1.0, 0.98, 0.94, 1.0)
 	if st.has("sun_rgb") and st["sun_rgb"] is Array and (st["sun_rgb"] as Array).size() >= 3:
@@ -456,7 +486,7 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 		var up_v: Vector3 = Vector3.FORWARD if absf(light_dir.y) > 0.98 else Vector3.UP
 		_sun.basis = Basis.looking_at(light_dir, up_v)
 		_sun.light_color = sun_col
-		_sun.light_energy = lerpf(0.0, 1.15, day_f)
+		_sun.light_energy = lerpf(0.0, day_sun_energy, day_f)
 		_sun.visible = (sun_dir.y > -0.04)
 
 	# Sky color from bridge if provided (W12), else neutral day/night modulation
@@ -465,16 +495,16 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 		var skr: Array = st["sky_rgb"] as Array
 		day_horizon = Color(float(skr[0]), float(skr[1]), float(skr[2]), 1.0)
 	var day_top: Color = day_horizon.darkened(0.62)
-	var night_horizon := Color(0.035, 0.055, 0.10, 1.0)
-	var night_top := Color(0.012, 0.018, 0.04, 1.0)
+	var night_horizon := Color(0.055, 0.088, 0.16, 1.0)
+	var night_top := Color(0.020, 0.034, 0.070, 1.0)
 
 	var cur_horizon: Color = night_horizon.lerp(day_horizon, day_f)
 	var cur_top: Color = night_top.lerp(day_top, day_f)
 
 	if _world_env != null and _world_env.environment != null:
 		var env: Environment = _world_env.environment
-		env.ambient_light_energy = lerpf(0.11, 0.18, day_f)
-		env.tonemap_exposure = lerpf(1.25, 0.92, day_f)
+		env.ambient_light_energy = lerpf(0.28, day_ambient, day_f)
+		env.tonemap_exposure = lerpf(1.12, day_exposure, day_f)
 		env.fog_light_color = cur_horizon
 		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
 			var psm := env.sky.sky_material as ProceduralSkyMaterial
@@ -482,9 +512,9 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 			psm.sky_horizon_color = cur_horizon
 			psm.ground_horizon_color = cur_horizon.darkened(0.18)
 			psm.ground_bottom_color = cur_top.darkened(0.35)
-			psm.sun_angle_max = 1.2
-			psm.sun_curve = 0.04
-			psm.energy_multiplier = lerpf(0.18, 0.78, day_f)
+			psm.sun_angle_max = sun_ang_deg
+			psm.sun_curve = 0.16
+			psm.energy_multiplier = lerpf(0.32, day_sky_energy, day_f)
 	_terrain.set_horizon_color(cur_horizon)
 
 

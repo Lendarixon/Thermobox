@@ -99,10 +99,11 @@ CPE_REF_PA = 101325.0        # Pa, ISO 2533
 CPE_REF_T_K = 373.15         # K, boiling point at 1 atm
 
 # Romps et al. 2014 (Science 346:851) flash-rate parameterisation:
-#   flash rate [flashes/s] ~= 0.004 * CAPE[J/kg] * P[kg/s of precip]
-# The published coefficient is per second of real time; the module converts a
-# tick to seconds with world_scale.json (86400 / ticks_per_day).
-ROMPS_COEFF = 0.004          # (J/kg)^-1 (kg of precip)^-1 flashes
+#   flash rate [flashes/s] = (eta / E_flash) * CAPE[J/kg] * P[kg/s of precip]
+# where eta = ROMPS_COEFF (~0.004, dimensionless efficiency) and E_flash =
+# FLASH_ENERGY_J (1e9 J/flash). CAPE * P has units of W (J/s), so dividing by
+# E_flash converts convective power into flashes/s.
+ROMPS_COEFF = 0.004          # dimensionless efficiency eta (Romps et al. 2014)
 MIN_CAPE_J_KG = 0.0          # CAPE below this cannot sustain a discharge
 
 # Parcel-ascent geometry for CAPE: the parcel rises to the level where its
@@ -584,6 +585,8 @@ def evaporate(state, dt_s, area_m2, humidity_scale=None):
     kg = flux * area_m2 * dt_s * np.clip(state.water_frac, 0.0, 1.0)
     kg = np.minimum(kg, state.water_available)
     state.water_available = np.maximum(state.water_available - kg, 0.0)
+    dry_kg = np.maximum(state.dry_air_mol() * M_DRY_AIR, 1e-30)
+    state.q_vap = state.q_vap + kg / dry_kg
     lv = latent_heat_J_kg(t_surf)
     return kg, kg * lv
 
@@ -678,7 +681,7 @@ def lightning(state, cape, precip_kg, dt_s, area_m2, seed, tick, events):
     Returns the per-cell energy deposited (J) and appends events.
     """
     rate_kg_s = precip_kg * area_m2 / max(dt_s, 1e-9)
-    f_rate = ROMPS_COEFF * np.maximum(cape, MIN_CAPE_J_KG) * rate_kg_s  # flashes/s
+    f_rate = (ROMPS_COEFF / FLASH_ENERGY_J) * np.maximum(cape, MIN_CAPE_J_KG) * rate_kg_s  # flashes/s
     expect = f_rate * dt_s
     energy = np.zeros(state.n_cells, dtype=np.float64)
     hot = np.flatnonzero((cape > MIN_CAPE_J_KG) & (expect > 0.0))
@@ -789,6 +792,28 @@ def arrhenius_rate(T_K, Ea_J_mol):
     return np.exp(-float(Ea_J_mol) / (R_GAS * np.maximum(t, 1.0)))
 
 
+def _gas_name_to_cid(chem, gas_name):
+    """Resolve an atmospheric species name (e.g. 'O2') to its compound id in chem."""
+    if not gas_name or chem is None:
+        return None
+    if gas_name == "O2":
+        ox_cid = getattr(chem, "ox_cid", None)
+        if ox_cid is not None and _compound_gas_name(chem, int(ox_cid)) == "O2":
+            return int(ox_cid)
+    for cid in range(int(getattr(chem, "n_compounds", 0))):
+        if _compound_gas_name(chem, cid) == gas_name:
+            return cid
+    if gas_name == "O2":
+        syms = getattr(chem, "element_symbols", None)
+        if syms and "O" in syms:
+            iO = syms.index("O")
+            try:
+                return int(chem.intern((iO, iO), ((0, 1, 2),)))
+            except ValueError:
+                return None
+    return None
+
+
 def ignite_and_burn(state, fuel_mol, chem, planet, ox_name, fuel_cid, dt_s,
                     area_m2, events, tick, seed, ignite_energy_J=None):
     """Burn the combustible biomass of each cell at an Arrhenius rate.
@@ -815,7 +840,12 @@ def ignite_and_burn(state, fuel_mol, chem, planet, ox_name, fuel_cid, dt_s,
 
     Returns (fuel_burned_mol, heat_J) per cell.
     """
-    route = fire_route(chem, fuel_cid, ox_name and state.index(ox_name))
+    if not ox_name or ox_name not in state.species:
+        return np.zeros(state.n_cells), np.zeros(state.n_cells)
+    ox_cid = _gas_name_to_cid(chem, ox_name)
+    if ox_cid is None:
+        return np.zeros(state.n_cells), np.zeros(state.n_cells)
+    route = fire_route(chem, fuel_cid, ox_cid)
     if route is None:
         return np.zeros(state.n_cells), np.zeros(state.n_cells)
     ox_i = state.index(ox_name)
@@ -941,7 +971,7 @@ def surface_energy_step(state, planet, dt_s, area_m2, insol_factor,
     dTg = (sw + lw_g - h_sens - latent) * dt_s / c_gr
     # Air: sensible gain, net longwave, latent heat released by condensation,
     # fire and lightning.
-    cond_latent_J = (float(np.sum(cond_kg)) * float(np.mean(latent_heat_J_kg(state.T_air_K)))
+    cond_latent_J = (np.asarray(cond_kg, dtype=np.float64) * latent_heat_J_kg(state.T_air_K)
                      if cond_kg is not None else 0.0)
     air_J = (h_sens * area_m2 * dt_s + lw_a * area_m2 * dt_s
              + cond_latent_J + fire_heat_J + flash_energy_J)

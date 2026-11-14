@@ -5,6 +5,7 @@ uniform vec3 u_cam_pos = vec3(0.0, 100.0, 0.0);
 uniform float u_morph_start = 200.0;
 uniform float u_morph_end = 400.0;
 uniform vec2 u_planet_size = vec2(32000.0, 32000.0);
+uniform float u_water_y = 7.425;
 uniform sampler2D u_mineral_tex : source_color, filter_linear, repeat_disable;
 
 varying vec3 v_world_pos;
@@ -67,8 +68,13 @@ void fragment() {
 		col = clamp(col + vec3(grain), vec3(0.0), vec3(1.0));
 	}
 
+	// Per-pixel wet-sand & shoreline smoothing so coarse LOD triangles never stair-step
+	float rel_y = v_world_pos.y - u_water_y;
+	float wet_band = 1.0 - smoothstep(-2.0, 5.5, rel_y);
+	col = mix(col, col * vec3(0.74, 0.72, 0.68), wet_band * 0.55);
+
 	ALBEDO = col;
-	ROUGHNESS = mix(0.88, 0.96, slope);
+	ROUGHNESS = mix(mix(0.88, 0.96, slope), 0.42, wet_band * 0.65);
 	METALLIC = 0.02;
 	SPECULAR = 0.12;
 }

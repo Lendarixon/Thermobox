@@ -64,20 +64,21 @@ void fragment() {
 	water_col = mix(water_col, u_deep_color, smoothstep(0.30, 0.85, depth_norm));
 
 	// Smooth shoreline feather & subtle foam from height-level intersection (fades out at orbit)
-	float shore_fade = smoothstep(0.0, 0.008, depth_norm);
+	float shore_fade = smoothstep(0.0, 0.026, depth_norm);
 	float foam_dist_fade = 1.0 - smoothstep(250.0, 2200.0, cam_dist);
-	float foam_band = smoothstep(0.0, 0.004, depth_norm) * (1.0 - smoothstep(0.004, 0.022, depth_norm)) * in_bounds;
+	float foam_band = smoothstep(0.0, 0.006, depth_norm) * (1.0 - smoothstep(0.006, 0.028, depth_norm)) * in_bounds;
 	float foam_n = noise2d(v_world_pos.xz * 0.22 + vec2(TIME * 0.12, -TIME * 0.09));
 	float foam = foam_band * smoothstep(0.42, 0.82, foam_n) * 0.42 * foam_dist_fade;
 
 	vec3 col = mix(water_col.rgb, vec3(0.84, 0.91, 0.95), foam);
 	col = mix(col, u_horizon_color * 0.75, fresnel * 0.36);
 
+	float orbit_rough = smoothstep(450.0, 5500.0, cam_dist);
 	ALBEDO = col;
 	float final_alpha = clamp((water_col.a + fresnel * 0.14) * shore_fade + foam * 0.35, 0.0, 0.98);
 	ALPHA = mix(final_alpha, 1.0, 1.0 - in_bounds);
-	ROUGHNESS = mix(0.18, 0.06, fresnel);
-	METALLIC = 0.06;
-	SPECULAR = 0.85;
+	ROUGHNESS = mix(mix(0.22, 0.08, fresnel), 0.44, orbit_rough);
+	METALLIC = 0.04;
+	SPECULAR = mix(0.65, 0.28, orbit_rough);
 	NORMAL = (VIEW_MATRIX * vec4(n, 0.0)).xyz;
 }

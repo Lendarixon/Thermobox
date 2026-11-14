@@ -80,7 +80,7 @@ func _rebuild_level_configs() -> void:
 	_lod_ranges.clear()
 	for lvl: int in range(_max_level + 1):
 		var node_size: float = _root_size_m / float(1 << (_max_level - lvl))
-		var lod_r: float = node_size * 2.25 if lvl < _max_level else 1e9
+		var lod_r: float = node_size * 2.65 if lvl < _max_level else 1e9
 		_lod_ranges.append(lod_r)
 
 		var mat := ShaderMaterial.new()
@@ -91,6 +91,7 @@ func _rebuild_level_configs() -> void:
 		mat.set_shader_parameter("u_morph_end", morph_end)
 		mat.set_shader_parameter("u_cam_pos", _last_cam_pos)
 		mat.set_shader_parameter("u_planet_size", Vector2(_planet_w_m, _planet_h_m))
+		mat.set_shader_parameter("u_water_y", TerrainField.WATER_SURFACE_M)
 		if _relief != null and _relief.get_mineral_texture() != null:
 			mat.set_shader_parameter("u_mineral_tex", _relief.get_mineral_texture())
 		_level_materials.append(mat)

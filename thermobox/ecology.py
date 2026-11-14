@@ -325,6 +325,8 @@ class Ecology:
         if cfg.n_elements != chem.n_elements:
             raise ValueError("configuration and chemistry element counts differ")
         self.cfg, self.chem, self.rng = cfg, chem, rng
+        if getattr(chem, "max_compounds", None) is None and hasattr(chem, "MAX_COMPOUNDS"):
+            chem.max_compounds = chem.MAX_COMPOUNDS
         self.width, self.height = int(cfg.width), int(cfg.height)
         self.n_cells = self.width * self.height
         self.n_elements = chem.n_elements
@@ -1008,11 +1010,13 @@ class Ecology:
 
     def pollution_index(self):
         """Mean toxic waste load per cell (quantity times toxicity)."""
-        toxicity = np.zeros(self.chem.n_compounds, dtype=np.float64)
+        n_c = int(self.chem.n_compounds)
+        toxicity = np.zeros(n_c, dtype=np.float64)
         for cid in np.unique(self.waste_cid):
-            if cid >= 0:
-                toxicity[cid] = self.chem.properties(int(cid))[P_TOXICITY]
-        valid = (self.waste_cid >= 0) & (self.waste_qty > 0)
+            icid = int(cid)
+            if 0 <= icid < n_c:
+                toxicity[icid] = self.chem.properties(icid)[P_TOXICITY]
+        valid = (self.waste_cid >= 0) & (self.waste_cid < n_c) & (self.waste_qty > 0)
         return float(np.sum(toxicity[self.waste_cid[valid]]
                             * self.waste_qty[valid].astype(np.float64))) / self.n_cells
 

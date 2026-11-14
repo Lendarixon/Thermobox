@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -279,29 +280,170 @@ def verify() -> bool:
     ok = ok and good
 
     # 3. The bundled server answers RPC on its own: run it from dist with a
-    #    throw-away stdio session and ask for `status`. (The Observer's world
-    #    screenshot needs the BridgeClient patch, which is not applied yet, so
-    #    the full in-game check is left to the lead after patching.)
+    #    throw-away stdio session and ask for `status`.
     py = OUT / "runtime" / "python.exe"
     srv = OUT / "runtime" / "server" / "scripts" / "godot_server.py"
     req = json.dumps({"id": 1, "cmd": "status"}) + "\n" + json.dumps({"id": 2, "cmd": "quit"}) + "\n"
     t0 = time.time()
     r = run([py, "-B", srv, "--seed", "1", "--size", "small", "--mode", "stdio"],
             input=req, capture_output=True, text=True, timeout=240, cwd=OUT / "runtime" / "server" / "scripts")
-    first = (r.stdout or "").splitlines()[0] if (r.stdout or "").strip() else ""
-    try:
-        st = json.loads(first)
-        good = bool(st.get("ok")) and "data" in st and "tick" in st["data"]
-    except (ValueError, IndexError):
-        st = {}
-        good = False
+    st = _first_json(r.stdout)
+    good = bool(st.get("ok")) and "data" in st and "tick" in st["data"]
     log(f"bundled server status: {'ok' if good else 'FAILED'} ({time.time() - t0:.0f}s)"
         + (f" tick={st['data'].get('tick')} alive={st['data'].get('alive')}" if good else ""))
     if not good:
-        log("  stdout: " + (r.stdout or "")[:500])
-        log("  stderr: " + (r.stderr or "")[-1500:])
+        _dump(r)
+    ok = ok and good
+
+    # 4. `--preset` end-to-end: the same argv the menu produces
+    #    (GameConfig.server_extra_args -> ["--preset", <name>]) must make the
+    #    bundled server build the preset world, not a seed/size default. The
+    #    seed is passed deliberately wrong (--seed 999999 --size medium) and the
+    #    world's own `world_seed` from `overworld` must still be the preset's
+    #    (thermobox/presets.py): that is what proves the flag was honoured.
+    preset, want_seed = "reference", None
+    try:
+        sys.path.insert(0, str(ROOT))
+        from thermobox.presets import preset_args  # noqa: E402  (repo copy, dev-side)
+        want_seed = int(preset_args(preset)["seed"])
+    except Exception as exc:  # pragma: no cover - repo always has the module
+        log(f"  (cannot read thermobox/presets.py: {exc})")
+    req = (json.dumps({"id": 1, "cmd": "overworld"}) + "\n"
+           + json.dumps({"id": 2, "cmd": "quit"}) + "\n")
+    t0 = time.time()
+    r = run([py, "-B", srv, "--seed", "999999", "--size", "medium", "--mode", "stdio",
+             "--preset", preset],
+            input=req, capture_output=True, text=True, timeout=240, cwd=OUT / "runtime" / "server" / "scripts")
+    ov = _first_json(r.stdout)
+    data = ov.get("data") if isinstance(ov.get("data"), dict) else {}
+    got_seed = data.get("world_seed")
+    good = bool(ov.get("ok")) and got_seed is not None and (want_seed is None or int(got_seed) == want_seed)
+    log(f"preset world: {'ok' if good else 'FAILED'} ({time.time() - t0:.0f}s)"
+        + f" --preset {preset} -> seed={got_seed} (expected {want_seed}), "
+          f"agents={len(data.get('agents') or [])}")
+    if not good:
+        _dump(r)
+    ok = ok and good
+
+    # 5. The exported exe runs its bundled server and renders a world: `--world`
+    #    makes the main menu start a world instead of photographing itself, and
+    #    the Observer only captures after the bridge delivered `overworld`, so a
+    #    non-blank world screenshot means exe -> runtime/python.exe ->
+    #    runtime/server/scripts/godot_server.py all worked inside dist.
+    #    Tick 12 = local noon (sun_dir.y = cos(2*pi*(12/24 - 0.5)) = 1): at tick 0
+    #    the sun is below the horizon and the world is legitimately dark.
+    world_png = shots / "world.png"
+    if world_png.exists():
+        world_png.unlink()
+    t0 = time.time()
+    r = run([exe, "--", "--world", "--seed=1", "--size=small",
+             f"--screenshot={world_png}", "--step-before-shot=12", "--cam=close"],
+            capture_output=True, text=True, timeout=280, cwd=OUT)
+    shot_line = next((ln.strip() for ln in (r.stdout or "").splitlines() if "OBSERVER_SHOT" in ln), "")
+    stats = _png_stats(world_png)
+    good = (world_png.exists() and bool(shot_line) and stats is not None
+            and stats["distinct"] > 64 and stats["mean"] > 4.0)
+    log(f"world shot: {'ok' if good else 'FAILED'} ({time.time() - t0:.0f}s) "
+        + (f"{stats['w']}x{stats['h']} mean={stats['mean']:.1f} distinct={stats['distinct']}" if stats else "no png"))
+    if shot_line:
+        log("  " + shot_line)
+    if not good:
+        _dump(r)
     ok = ok and good
     return ok
+
+
+def _first_json(stdout: str) -> dict:
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    return {}
+
+
+def _dump(r: subprocess.CompletedProcess) -> None:
+    log("  stdout: " + (r.stdout or "")[-800:])
+    log("  stderr: " + (r.stderr or "")[-1500:])
+
+
+def _png_stats(path: Path) -> dict | None:
+    """Size, mean luma and number of distinct colours of a PNG (stdlib only).
+
+    A blank frame (sky-only, black, or a single fill) has a handful of distinct
+    values; a rendered world has thousands. Used to tell "the exe drew a world"
+    from "the exe drew nothing".
+    """
+    if not path.exists() or path.stat().st_size == 0:
+        return None
+    import zlib
+
+    raw = path.read_bytes()
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, idat, w, h, bitdepth, ctype = 8, bytearray(), 0, 0, 8, 6
+    while pos < len(raw):
+        (length,) = struct.unpack(">I", raw[pos:pos + 4])
+        ctag = raw[pos + 4:pos + 8]
+        body = raw[pos + 8:pos + 8 + length]
+        if ctag == b"IHDR":
+            w, h, bitdepth, ctype = struct.unpack(">IIBB", body[:10])
+        elif ctag == b"IDAT":
+            idat += body
+        elif ctag == b"IEND":
+            break
+        pos += 12 + length
+    if bitdepth != 8 or ctype not in (2, 6):
+        return {"w": w, "h": h, "mean": 0.0, "distinct": 0}
+    bpp = 4 if ctype == 6 else 3
+    stride = w * bpp
+    try:
+        data = zlib.decompress(bytes(idat))
+    except zlib.error:
+        return None
+    prev = bytearray(stride)
+    colours: set[int] = set()
+    total = 0
+    count = 0
+    step = max(1, w // 160)  # sample columns: enough for a colour census
+    for y in range(h):
+        off = y * (stride + 1)
+        if off + stride + 1 > len(data):
+            break
+        ftype = data[off]
+        line = bytearray(data[off + 1:off + 1 + stride])
+        if ftype == 1:
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = line[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+        prev = line
+        if y % 4:
+            continue
+        for x in range(0, w, step):
+            i = x * bpp
+            r_, g_, b_ = line[i], line[i + 1], line[i + 2]
+            total += (r_ * 299 + g_ * 587 + b_ * 114) // 1000
+            count += 1
+            colours.add((r_ >> 3) << 10 | (g_ >> 3) << 5 | (b_ >> 3))
+    return {"w": w, "h": h, "mean": (total / count) if count else 0.0, "distinct": len(colours)}
 
 
 # ------------------------------------------------------------------ main

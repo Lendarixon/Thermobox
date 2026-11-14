@@ -103,11 +103,19 @@ func load_save(path: String) -> void:
 
 ## Extra argv for scripts/godot_server.py (beyond --seed/--size/--mode/--host/--port
 ## which BridgeClient already passes). Empty when nothing special is selected.
+##
+## A preset is passed by NAME, not by its seed/size: the server resolves it from
+## thermobox/presets.py (`--preset` overrides --seed/--size/--flags), so the
+## preset's data lives in exactly one place. The seed/size the menu shows for a
+## preset are only a label (see MainMenu._on_reference_world).
 func server_extra_args() -> PackedStringArray:
 	var out := PackedStringArray()
 	if not load_path.is_empty():
 		out.append("--load")
 		out.append(load_path)
+	elif not preset.is_empty():
+		out.append("--preset")
+		out.append(preset)
 	return out
 
 
