@@ -9,6 +9,11 @@ const BODY_LOD_DIST_M: float = 220.0
 const BADGE_MIN_DIST_M: float = 12.0
 const MAX_3D_BODIES: int = 64
 const NEUTRAL_BODY_COLOR := Color(0.62, 0.62, 0.64, 1.0)
+const REF_MASS_KG: float = 60.0
+const MASS_SCALE_MIN: float = 0.72
+const MASS_SCALE_MAX: float = 1.38
+const MARKER_SCREEN_FRAC: float = 0.020
+const BEACON_HEIGHT_UNITS: float = 1.8
 
 var _field: TerrainField = null
 var _relief: ObserverRelief = null
@@ -55,6 +60,7 @@ func _ensure_initialized() -> void:
 
 	_badge_mat = StandardMaterial3D.new()
 	_badge_mat.vertex_color_use_as_albedo = true
+	_badge_mat.vertex_color_is_srgb = true
 	_badge_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_badge_mat.cull_mode = BaseMaterial3D.CULL_BACK
 
@@ -134,6 +140,27 @@ func _body_color_from_data(ad: Dictionary) -> Color:
 		if ca2.size() >= 3:
 			return Color(float(ca2[0]), float(ca2[1]), float(ca2[2]), 1.0)
 	return NEUTRAL_BODY_COLOR
+
+
+func _marker_color_from_data(ad: Dictionary, base_col: Color) -> Color:
+	# Modulate marker brightness and saturation by body energy reserve `energy_frac` (0..1).
+	var e_frac: float = clampf(float(ad.get("energy_frac", 1.0)), 0.0, 1.0)
+	var luma: float = base_col.r * 0.2126 + base_col.g * 0.7152 + base_col.b * 0.0722
+	var desat := Color(luma, luma, luma, 1.0)
+	var sat_col: Color = desat.lerp(base_col, lerpf(0.35, 1.0, e_frac))
+	var val_scale: float = lerpf(0.30, 1.0, sqrt(e_frac))
+	return Color(sat_col.r * val_scale, sat_col.g * val_scale, sat_col.b * val_scale, 1.0)
+
+
+## Physical size scaling from body mass: for roughly uniform tissue density
+## rho (~1000 kg/m^3), body volume V = m / rho, so characteristic linear size
+## L ~ V^(1/3) ~ m^(1/3). Normalized to REF_MASS_KG and clamped to a narrow
+## readable range [MASS_SCALE_MIN, MASS_SCALE_MAX].
+func _marker_mass_scale(ad: Dictionary) -> float:
+	var m_kg: float = float(ad.get("mass_kg", 0.0))
+	if m_kg <= 0.0:
+		return 1.0
+	return clampf(pow(m_kg / REF_MASS_KG, 1.0 / 3.0), MASS_SCALE_MIN, MASS_SCALE_MAX)
 
 
 func _agent_target_xz(ad: Dictionary) -> Vector2:
@@ -229,11 +256,19 @@ func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false)
 		_agents.erase(aid)
 
 
-func update_visuals(delta: float, cam_pos: Vector3) -> void:
+func update_visuals(delta: float, cam_pos: Vector3, cam_fov_deg: float = 70.0, env_exposure: float = 1.0) -> void:
 	_ensure_initialized()
 	if _agents.is_empty():
 		_badge_mm.instance_count = 0
 		return
+
+	# Keep unshaded marker colors readable across day/night exposure adaptation
+	# without washing out tissue hues or energy contrast to pure white.
+	var exp_comp: float = clampf(lerpf(1.0, 1.0 / maxf(env_exposure, 1.0), 0.78), 0.22, 1.0)
+	_badge_mat.albedo_color = Color(exp_comp, exp_comp, exp_comp, 1.0)
+
+	var tan_half_fov: float = tan(deg_to_rad(clampf(cam_fov_deg, 15.0, 120.0)) * 0.5)
+	var base_screen_k: float = (2.0 * tan_half_fov * MARKER_SCREEN_FRAC) / BEACON_HEIGHT_UNITS
 
 	_interp_t = minf(1.0, _interp_t + delta / _interp_duration)
 	var badge_items: Array[Dictionary] = []
@@ -274,15 +309,24 @@ func update_visuals(delta: float, cam_pos: Vector3) -> void:
 				bn.visible = false
 
 		if dist >= BADGE_MIN_DIST_M:
+			var ad_b: Dictionary = rec.get("data", {}) as Dictionary
 			var head_y: float = float(bn.get_meta("head_top_y", 1.7)) if (bn != null and is_instance_valid(bn)) else 1.7
-			badge_items.append({"pos": pos, "dist": dist, "color": rec["color"], "above_body": dist < BODY_LOD_DIST_M, "head_y": head_y})
+			badge_items.append({
+				"pos": pos,
+				"dist": dist,
+				"color": _marker_color_from_data(ad_b, rec["color"] as Color),
+				"mass_scale": _marker_mass_scale(ad_b),
+				"above_body": dist < BODY_LOD_DIST_M,
+				"head_y": head_y,
+			})
 
 	_badge_mm.instance_count = badge_items.size()
 	for i: int in range(badge_items.size()):
 		var bi: Dictionary = badge_items[i]
 		var d: float = float(bi["dist"])
 		var above: bool = bool(bi.get("above_body", false))
-		var s: float = clampf(d * 0.015, 0.28, 450.0) if above else clampf(d * 0.014, 0.85, 450.0)
+		var m_scale: float = float(bi.get("mass_scale", 1.0))
+		var s: float = maxf(d * base_screen_k, 0.28 if above else 0.65) * m_scale
 		var y_off: float = (float(bi.get("head_y", 1.7)) + 1.45 + s * 0.65) if above else (s * 0.85)
 		var p: Vector3 = (bi["pos"] as Vector3) + Vector3(0.0, y_off, 0.0)
 		var xform := Transform3D(Basis.from_scale(Vector3(s, s, s)), p)

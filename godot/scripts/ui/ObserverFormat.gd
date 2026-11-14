@@ -157,3 +157,71 @@ static func trpg_tooltips(agent_data: Dictionary) -> Dictionary:
 		if trpg.has(abbr):
 			out[abbr] = trpg_tooltip(abbr, trpg[abbr] as Dictionary, si)
 	return out
+
+
+## Display name for an agent: `label (#id)` when the bridge sent a non-empty
+## label, otherwise `#id`.
+static func agent_ref(agent_id: int, label: String = "") -> String:
+	var clean: String = label.strip_edges()
+	if clean.is_empty():
+		return "#%d" % agent_id
+	if agent_id < 0:
+		return clean
+	return "%s (#%d)" % [clean, agent_id]
+
+
+## Pair an array of agent IDs with an optional parallel array of labels.
+static func agent_refs(ids: Array, labels: Array = [], sep: String = ", ") -> String:
+	var out: Array[String] = []
+	for i: int in range(ids.size()):
+		var lbl: String = String(labels[i]) if i < labels.size() else ""
+		out.append(agent_ref(int(ids[i]), lbl))
+	return sep.join(out) if not out.is_empty() else Loc.t("obs_agent_none")
+
+
+## Format one `events_since` entry (birth, death, trade, gen_record) using only
+## bridge-provided labels, formulas, quantities, and optional roles/masses.
+static func format_event(ev: Dictionary) -> String:
+	var typ: String = String(ev.get("type", ""))
+	var agent: int = int(ev.get("agent", -1))
+	var label: String = String(ev.get("label", ""))
+	var who_ref: String = agent_ref(agent, label)
+	match typ:
+		"birth":
+			var parents: Array = ev.get("parents", []) as Array
+			var p_labels: Array = ev.get("parent_labels", []) as Array
+			var gen: int = int(ev.get("gen", 0))
+			if parents.is_empty():
+				return Loc.t("obs_feed_birth_noparent", [who_ref, gen])
+			return Loc.t("obs_feed_birth", [who_ref, gen, agent_refs(parents, p_labels)])
+		"death":
+			return Loc.t("obs_feed_death", [who_ref, String(ev.get("cause", Loc.t("unknown")))])
+		"trade":
+			var who: Array = ev.get("who", []) as Array
+			var who_labels: Array = ev.get("who_labels", []) as Array
+			var sep: String = " ↔ " if who.size() == 2 else ", "
+			var partners: String = agent_refs(who, who_labels, sep)
+			var formulas: Array = ev.get("formulas", []) as Array
+			var qty: Array = ev.get("how_much", []) as Array
+			var qty_kg: Array = ev.get("how_much_kg", []) as Array
+			var roles: Array = ev.get("roles", ev.get("dominant_roles", [])) as Array
+			var parts: Array[String] = []
+			for i: int in range(formulas.size()):
+				var q_str: String = "?"
+				if i < qty_kg.size() and qty_kg[i] != null:
+					var kg: float = float(qty_kg[i])
+					q_str = "%.2f kg" % kg if kg >= 1.0 else "%.0f g" % (kg * 1000.0)
+				elif i < qty.size() and qty[i] != null:
+					# `how_much` from godot_bridge.events_since is engine inventory units (not kg).
+					q_str = "%s u" % num(float(qty[i]))
+				var item: String = "%s %s" % [q_str, String(formulas[i])]
+				if i < roles.size():
+					var role_s: String = String(roles[i]).strip_edges()
+					if not role_s.is_empty():
+						item += " [%s]" % role_s
+				parts.append(item)
+			var body: String = ", ".join(parts) if not parts.is_empty() else Loc.t("obs_agent_nodata")
+			return Loc.t("obs_feed_trade", [partners, body])
+		"gen_record":
+			return Loc.t("obs_feed_gen_record", [int(ev.get("gen", 0)), who_ref])
+	return ""

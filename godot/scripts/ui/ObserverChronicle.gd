@@ -173,34 +173,10 @@ func _make_row(ev: Dictionary) -> Control:
 
 
 func _line_text(ev: Dictionary) -> String:
-	var typ: String = String(ev.get("type", ""))
-	var agent: int = int(ev.get("agent", -1))
-	match typ:
-		"birth":
-			var parents: Array = ev.get("parents", []) as Array
-			var ids: Array[String] = []
-			for p: Variant in parents:
-				ids.append("#%d" % int(p))
-			var ptxt: String = ", ".join(ids) if not ids.is_empty() else Loc.t("obs_agent_none")
-			return Loc.t("obs_feed_birth", [agent, int(ev.get("gen", 0)), ptxt])
-		"death":
-			return Loc.t("obs_feed_death", [agent, String(ev.get("cause", Loc.t("unknown")))])
-		"trade":
-			var who: Array[String] = []
-			for w: Variant in (ev.get("who", []) as Array):
-				who.append("#%d" % int(w))
-			var parts: Array[String] = []
-			var formulas: Array = ev.get("formulas", []) as Array
-			var qty: Array = ev.get("how_much", []) as Array
-			for i: int in range(formulas.size()):
-				parts.append("%s %s" % [ObserverFormat.num(float(qty[i])) if i < qty.size() else "?", String(formulas[i])])
-			return Loc.t("obs_feed_trade", [
-				", ".join(who) if not who.is_empty() else Loc.t("obs_agent_none"),
-				", ".join(parts) if not parts.is_empty() else Loc.t("obs_agent_nodata"),
-			])
-		"gen_record":
-			return Loc.t("obs_feed_gen_record", [int(ev.get("gen", 0)), agent])
-	return "%s #%d" % [typ, agent]
+	var txt: String = ObserverFormat.format_event(ev)
+	if not txt.is_empty():
+		return txt
+	return "%s %s" % [String(ev.get("type", "")), ObserverFormat.agent_ref(int(ev.get("agent", -1)), String(ev.get("label", "")))]
 
 
 func refresh_labels() -> void:

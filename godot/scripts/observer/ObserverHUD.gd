@@ -89,7 +89,36 @@ func _ready() -> void:
 	_build_hover_pill()
 	_add_panels()
 	_wire_panels()
+	_layout_right_sidebar()
 	set_speed_index(1)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED and is_inside_tree():
+		_layout_right_sidebar()
+
+
+func _layout_right_sidebar() -> void:
+	var vp_h: float = get_viewport_rect().size.y
+	if vp_h <= 0.0:
+		vp_h = 720.0
+	if _card.visible:
+		var card_top: float = 56.0
+		var card_bottom: float = minf(470.0, maxf(260.0, vp_h * 0.56))
+		_card.offset_top = card_top
+		_card.offset_bottom = card_bottom
+		var feed_top: float = card_bottom + 8.0
+		var avail_h: float = vp_h - feed_top - 10.0
+		if avail_h >= 120.0 and not _events.is_empty():
+			_feed.offset_top = feed_top
+			_feed.offset_bottom = minf(feed_top + 250.0, vp_h - 10.0)
+			_feed.visible = true
+		else:
+			_feed.visible = false
+	else:
+		_feed.offset_top = 56.0
+		_feed.offset_bottom = minf(330.0, vp_h - 10.0)
+		_feed.visible = not _events.is_empty()
 
 
 func _tr(en: String, ru: String) -> String:
@@ -120,7 +149,10 @@ func _wire_panels() -> void:
 	_feed.focus_agent.connect(func(aid: int) -> void: focus_agent.emit(aid))
 
 	_card.follow_requested.connect(func(aid: int) -> void: follow_requested.emit(aid))
-	_card.close_requested.connect(func() -> void: card_closed.emit())
+	_card.close_requested.connect(func() -> void:
+		_layout_right_sidebar()
+		card_closed.emit()
+	)
 	_card.focus_agent_requested.connect(func(aid: int) -> void: focus_agent.emit(aid))
 
 	_chronicle.focus_world.connect(func(x_m: float, z_m: float) -> void: focus_world.emit(x_m, z_m))
@@ -353,7 +385,6 @@ func set_overworld(ov: Dictionary) -> void:
 
 func ingest_events(events: Array) -> void:
 	if not events.is_empty():
-		_feed.visible = true
 		# W24: the feed is the first thing that moves on its own; explain it
 		# once, when it first has something in it.
 		trigger_hint("feed")
@@ -383,6 +414,7 @@ func ingest_events(events: Array) -> void:
 		])
 	_chronicle.set_ticks_per_day(_ticks_per_day)
 	_chronicle.set_events(_events)
+	_layout_right_sidebar()
 
 
 func set_children(ids: Array) -> void:
@@ -391,14 +423,17 @@ func set_children(ids: Array) -> void:
 
 func show_agent_loading(summary: Dictionary) -> void:
 	_card.show_loading(summary)
+	_layout_right_sidebar()
 
 
 func show_agent_details(details: Dictionary) -> void:
 	_card.set_details(details)
+	_layout_right_sidebar()
 
 
 func hide_agent_card() -> void:
 	_card.hide_card()
+	_layout_right_sidebar()
 
 
 func set_following_agent(agent_id: int) -> void:

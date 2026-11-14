@@ -9,9 +9,12 @@ signal agent_selected(agent_id: int)
 const SPEED_INTERVALS: Array[float] = [0.0, 2.0, 0.5, 0.125, 0.125]
 const SPEED_TICKS: Array[int] = [0, 1, 1, 1, 4]
 
+const ObserverExposureScript := preload("res://scripts/observer/ObserverExposure.gd")
+
 var bridge: BridgeClient = BridgeClient.new()
 var field: TerrainField = TerrainField.new()
 var relief: ObserverRelief = ObserverRelief.new()
+var _exposure: ObserverExposureScript = ObserverExposureScript.new()
 
 @onready var _subviewport: SubViewport = $ViewportContainer/SubViewport
 @onready var _world_env: WorldEnvironment = $ViewportContainer/SubViewport/World3D/WorldEnvironment
@@ -52,6 +55,7 @@ func _ready() -> void:
 	theme = ThemeHelper.build_app_theme()
 	add_to_group("observer")
 	_parse_cmdline_args()
+	_exposure.configure_camera(_camera)
 
 	bridge.port = 18800 + (Time.get_ticks_msec() % 300)
 	add_child(bridge)
@@ -158,7 +162,11 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 	_agents.configure(field, ov.get("element_symbols", []) as Array, relief)
 	_agents.sync_agents(ov.get("agents", []) as Array, SPEED_INTERVALS[1], true)
 	_mechanisms.configure(field, bridge, relief, _terrain)
+	_exposure.reset()
 	_update_sun_and_sky(ov)
+	_exposure.snap()
+	if _world_env != null and _world_env.environment != null:
+		_world_env.environment.tonemap_exposure = _exposure.exposure()
 
 	_apply_camera_preset(ov)
 	_world_ready = true
@@ -173,6 +181,9 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 					var sdata: Dictionary = sresp.get("data", {}) as Dictionary
 					_hud.update_status(sdata)
 					_update_sun_and_sky(sdata)
+					_exposure.snap()
+					if _world_env != null and _world_env.environment != null:
+						_world_env.environment.tonemap_exposure = _exposure.exposure()
 				_refresh_agents_after_step(func() -> void:
 					_apply_camera_preset_after_step()
 					_shot_state = "waiting_lod"
@@ -323,9 +334,12 @@ func _process(delta: float) -> void:
 			_camera.stop_follow()
 
 	var cam_pos: Vector3 = _camera.global_position
+	var cur_exp: float = _exposure.update(delta)
+	if _world_env != null and _world_env.environment != null:
+		_world_env.environment.tonemap_exposure = cur_exp
 	_update_atmosphere_for_altitude(cam_pos)
 	_terrain.update_lod(cam_pos, PlanetQuadtreeTerrain.MAX_MESH_UPLOADS_PER_FRAME)
-	_agents.update_visuals(delta, cam_pos)
+	_agents.update_visuals(delta, cam_pos, _camera.fov, cur_exp)
 	_mechanisms.update_around(cam_pos)
 
 	# 2. Screenshot automation state machine
@@ -489,22 +503,34 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 		_sun.light_energy = lerpf(0.0, day_sun_energy, day_f)
 		_sun.visible = (sun_dir.y > -0.04)
 
-	# Sky color from bridge if provided (W12), else neutral day/night modulation
+	# Sky color from bridge if provided (W12). Night sky scatter is derived strictly
+	# from `sky_rgb` × scattering fraction; if absent, night sky ambient is 0.
+	var has_sky_data: bool = st.has("sky_rgb") and st["sky_rgb"] is Array and (st["sky_rgb"] as Array).size() >= 3
 	var day_horizon := Color(0.46, 0.68, 0.86, 1.0)
-	if st.has("sky_rgb") and st["sky_rgb"] is Array and (st["sky_rgb"] as Array).size() >= 3:
+	var night_horizon := Color(0.0, 0.0, 0.0, 1.0)
+	if has_sky_data:
 		var skr: Array = st["sky_rgb"] as Array
 		day_horizon = Color(float(skr[0]), float(skr[1]), float(skr[2]), 1.0)
+		night_horizon = day_horizon * 0.55
 	var day_top: Color = day_horizon.darkened(0.62)
-	var night_horizon := Color(0.055, 0.088, 0.16, 1.0)
-	var night_top := Color(0.020, 0.034, 0.070, 1.0)
+	var night_top: Color = night_horizon.darkened(0.62)
 
 	var cur_horizon: Color = night_horizon.lerp(day_horizon, day_f)
 	var cur_top: Color = night_top.lerp(day_top, day_f)
+	var night_ambient: float = 1.4 if has_sky_data else 0.0
+	var night_sky_energy: float = (0.25 * eff_flux) if has_sky_data else 0.0
+	var cur_ambient: float = lerpf(night_ambient, day_ambient, day_f)
+	var cur_sky_energy: float = lerpf(night_sky_energy, day_sky_energy, day_f)
+
+	var sun_energy: float = _sun.light_energy if _sun != null else 0.0
+	var sun_vis: bool = _sun != null and _sun.visible
+	_exposure.update_target(sun_dir, sun_energy, sun_vis, cur_sky_energy, cur_ambient, cur_horizon, day_f)
 
 	if _world_env != null and _world_env.environment != null:
 		var env: Environment = _world_env.environment
-		env.ambient_light_energy = lerpf(0.28, day_ambient, day_f)
-		env.tonemap_exposure = lerpf(1.12, day_exposure, day_f)
+		env.ambient_light_sky_contribution = 1.0
+		env.ambient_light_energy = cur_ambient
+		env.tonemap_exposure = _exposure.exposure()
 		env.fog_light_color = cur_horizon
 		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
 			var psm := env.sky.sky_material as ProceduralSkyMaterial
@@ -514,7 +540,7 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 			psm.ground_bottom_color = cur_top.darkened(0.35)
 			psm.sun_angle_max = sun_ang_deg
 			psm.sun_curve = 0.16
-			psm.energy_multiplier = lerpf(0.32, day_sky_energy, day_f)
+			psm.energy_multiplier = cur_sky_energy
 	_terrain.set_horizon_color(cur_horizon)
 
 

@@ -24,7 +24,10 @@ signal close_requested
 
 var _lbl_title: Label = Label.new()
 var _btn_close: Button = Button.new()
+var _scroll: ScrollContainer = ScrollContainer.new()
 var _txt: RichTextLabel = RichTextLabel.new()
+var _bars_box: VBoxContainer = VBoxContainer.new()
+var _txt_bottom: RichTextLabel = RichTextLabel.new()
 var _btn_follow: Button = Button.new()
 
 var _agent_id: int = -1
@@ -64,11 +67,33 @@ func _init() -> void:
 	)
 	hdr.add_child(_btn_close)
 
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(_scroll)
+
+	var body_v := VBoxContainer.new()
+	body_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_v.add_theme_constant_override("separation", 4)
+	_scroll.add_child(body_v)
+
 	_txt.bbcode_enabled = true
-	_txt.scroll_active = true
-	_txt.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_txt.fit_content = true
+	_txt.scroll_active = false
+	_txt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_txt.meta_clicked.connect(_on_meta_clicked)
-	v.add_child(_txt)
+	body_v.add_child(_txt)
+
+	_bars_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bars_box.add_theme_constant_override("separation", 3)
+	body_v.add_child(_bars_box)
+
+	_txt_bottom.bbcode_enabled = true
+	_txt_bottom.fit_content = true
+	_txt_bottom.scroll_active = false
+	_txt_bottom.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_txt_bottom.meta_clicked.connect(_on_meta_clicked)
+	body_v.add_child(_txt_bottom)
 
 	_btn_follow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ThemeHelper.style_button(_btn_follow, Color("#1b4332"))
@@ -88,7 +113,9 @@ func show_loading(summary: Dictionary) -> void:
 	_agent_id = int(summary.get("id", -1))
 	visible = true
 	refresh_labels()
+	_clear_bars()
 	_txt.text = Loc.t("obs_agent_loading", [_agent_id])
+	_txt_bottom.text = ""
 
 
 func set_details(details: Dictionary) -> void:
@@ -166,7 +193,11 @@ func _rebuild() -> void:
 	lines.append(_link_line("obs_agent_children", _children))
 
 	# --- body ---------------------------------------------------------------
+	_clear_bars()
 	var tot: Variant = si.get("elemental_mass_kg", null)
+	var phi: float = float(si.get("phi", 1.0))
+	var has_deficit: bool = phi < 0.9995
+	var lim: String = String(si.get("limiting_element", ""))
 	if tot != null:
 		lines.append("")
 		lines.append("[color=#fde68a]%s[/color]" % Loc.t("obs_agent_body", [
@@ -175,29 +206,29 @@ func _rebuild() -> void:
 			ObserverFormat.num_unit(float(si.get("water_mass_kg", 0.0)), "kg"),
 		]))
 		var rows: Array[Dictionary] = ObserverFormat.body_rows(_details)
-		var lim: String = String(si.get("limiting_element", ""))
-		for r: Dictionary in rows:
-			var sym: String = String(r["sym"])
-			var ratio: float = float(r["ratio"])
-			var col: String = "#f59e0b" if sym == lim else "#94a3b8"
-			var mark: String = " ◀" if sym == lim else ""
-			lines.append("[color=%s]  %s body/birth = %s%s[/color]" % [col, sym, ObserverFormat.num(ratio), mark])
+		_build_element_bars(rows, lim, has_deficit)
 	else:
 		lines.append("[color=#94a3b8]%s[/color]" % Loc.t("obs_agent_body_nomass"))
 
-	lines.append("[color=#fca5a5]%s[/color]" % Loc.t("obs_agent_limiting", [
-		String(si.get("limiting_element", Loc.t("obs_agent_nodata"))), float(si.get("phi", 1.0))
-	]))
+	_txt.text = "\n".join(lines)
+
+	var bot: Array[String] = []
+	if has_deficit:
+		bot.append("[color=#fca5a5]%s[/color]" % Loc.t("obs_agent_limiting", [
+			lim if not lim.is_empty() else Loc.t("obs_agent_nodata"), phi
+		]))
+	else:
+		bot.append("[color=#86efac]%s[/color]" % Loc.t("obs_agent_homeostasis", [phi]))
 	var hrs: Variant = ObserverFormat.reserve_hours(si)
 	if hrs != null:
-		lines.append("[color=#86efac]%s[/color]" % Loc.t("obs_agent_reserve", [float(hrs)]))
+		bot.append("[color=#86efac]%s[/color]" % Loc.t("obs_agent_reserve", [float(hrs)]))
 
 	# --- action + why -------------------------------------------------------
-	lines.append("")
+	bot.append("")
 	var act: String = String(_summary.get("act", _details.get("last_action_name", "idle")))
-	lines.append("[color=#7dd3fc]%s[/color]" % Loc.t("obs_agent_action", [act]))
+	bot.append("[color=#7dd3fc]%s[/color]" % Loc.t("obs_agent_action", [act]))
 	if _summary.has("target_cx") and _summary.has("target_cy"):
-		lines.append("[color=#7dd3fc]%s[/color]" % Loc.t("obs_agent_target", [
+		bot.append("[color=#7dd3fc]%s[/color]" % Loc.t("obs_agent_target", [
 			int(_summary.get("target_cx", 0)), int(_summary.get("target_cy", 0))
 		]))
 
@@ -216,14 +247,14 @@ func _rebuild() -> void:
 		if si.get("energy_kJ", null) != null:
 			e_txt = ObserverFormat.num_unit(float(si.get("energy_kJ", 0.0)), "kJ")
 		why.append(Loc.t("obs_agent_why_act", [
-			float(si.get("phi", 1.0)), String(si.get("limiting_element", "?")), e_txt
+			phi, String(si.get("limiting_element", "?")), e_txt
 		]))
 		for w: String in why:
-			lines.append("[color=#94a3b8][i]%s[/i][/color]" % w)
+			bot.append("[color=#94a3b8][i]%s[/i][/color]" % w)
 
 	# --- reverse-TRPG readout with causal tooltips --------------------------
-	lines.append("")
-	lines.append("[color=#7dd3fc]%s[/color]" % Loc.t("obs_agent_stats"))
+	bot.append("")
+	bot.append("[color=#7dd3fc]%s[/color]" % Loc.t("obs_agent_stats"))
 	var trpg: Dictionary = _details.get("trpg", {}) as Dictionary
 	var tips: Dictionary = ObserverFormat.trpg_tooltips(_details)
 	var row: Array[String] = []
@@ -238,12 +269,62 @@ func _rebuild() -> void:
 		row.append(cell)
 		# Two stats per line keeps the card narrow.
 		if row.size() == 2:
-			lines.append("  ".join(row))
+			bot.append("  ".join(row))
 			row.clear()
 	if not row.is_empty():
-		lines.append("  ".join(row))
+		bot.append("  ".join(row))
 
-	_txt.text = "\n".join(lines)
+	_txt_bottom.text = "\n".join(bot)
+
+
+func _clear_bars() -> void:
+	for c: Node in _bars_box.get_children():
+		c.queue_free()
+
+
+func _build_element_bars(rows: Array[Dictionary], lim: String, has_deficit: bool) -> void:
+	for r: Dictionary in rows:
+		var sym: String = String(r["sym"])
+		var ratio: float = float(r["ratio"])
+		var is_lim: bool = has_deficit and sym == lim
+		var fill_col: Color = Color("#f59e0b") if is_lim else (Color("#86efac") if ratio >= 0.9995 else Color("#38bdf8"))
+
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		_bars_box.add_child(h)
+
+		var lbl_sym := Label.new()
+		lbl_sym.text = sym
+		lbl_sym.custom_minimum_size = Vector2(20, 0)
+		lbl_sym.add_theme_font_size_override("font_size", 11)
+		lbl_sym.add_theme_color_override("font_color", fill_col)
+		h.add_child(lbl_sym)
+
+		var bar := ProgressBar.new()
+		bar.min_value = 0.0
+		bar.max_value = 1.0
+		bar.value = clampf(ratio, 0.0, 1.0)
+		bar.show_percentage = false
+		bar.custom_minimum_size = Vector2(0, 10)
+		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var bg_sb := StyleBoxFlat.new()
+		bg_sb.bg_color = Color(0.08, 0.13, 0.20, 0.9)
+		bg_sb.set_corner_radius_all(3)
+		var fg_sb := StyleBoxFlat.new()
+		fg_sb.bg_color = fill_col
+		fg_sb.set_corner_radius_all(3)
+		bar.add_theme_stylebox_override("background", bg_sb)
+		bar.add_theme_stylebox_override("fill", fg_sb)
+		h.add_child(bar)
+
+		var lbl_val := Label.new()
+		lbl_val.text = "%s%s" % [ObserverFormat.num(ratio), " ◀" if is_lim else ""]
+		lbl_val.custom_minimum_size = Vector2(56, 0)
+		lbl_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		lbl_val.add_theme_font_size_override("font_size", 11)
+		lbl_val.add_theme_color_override("font_color", fill_col if is_lim else Color("#cbd5e1"))
+		h.add_child(lbl_val)
 
 
 func _link_line(key: String, ids: Array) -> String:

@@ -32,11 +32,11 @@ var _rows: Array[Dictionary] = []
 func _init() -> void:
 	visible = false
 	set_anchors_preset(Control.PRESET_CENTER)
-	custom_minimum_size = Vector2(560, 0)
-	offset_left = -280
-	offset_top = -230
-	offset_right = 280
-	offset_bottom = 230
+	custom_minimum_size = Vector2(600, 0)
+	offset_left = -300
+	offset_top = -290
+	offset_right = 300
+	offset_bottom = 290
 	add_theme_stylebox_override(
 		"panel",
 		ThemeHelper.make_panel_style(Color(0.05, 0.08, 0.13, 0.96), Color("#38bdf8"), 12, 16, 14, 2)
@@ -159,6 +159,7 @@ func refresh_labels() -> void:
 func open() -> void:
 	visible = true
 	refresh_labels()
+	call_deferred("_fit_height")
 
 
 func close() -> void:
@@ -169,7 +170,20 @@ func toggle() -> bool:
 	visible = not visible
 	if visible:
 		refresh_labels()
+		call_deferred("_fit_height")
 	return visible
+
+
+func _fit_height() -> void:
+	if not is_inside_tree():
+		return
+	var vp_h: float = get_viewport_rect().size.y
+	if vp_h <= 0.0:
+		vp_h = 720.0
+	var content_h: float = _rows_box.get_combined_minimum_size().y + 84.0
+	var target_h: float = clampf(content_h, 320.0, vp_h - 40.0)
+	offset_top = -target_h * 0.5
+	offset_bottom = target_h * 0.5
 
 
 func row_count() -> int:

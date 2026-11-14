@@ -49,11 +49,11 @@ func _init() -> void:
 	visible = false
 	set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	offset_left = -300
+	offset_left = -350
 	offset_top = 56
 	offset_right = -10
 	offset_bottom = 330
-	custom_minimum_size = Vector2(290, 0)
+	custom_minimum_size = Vector2(340, 0)
 	add_theme_stylebox_override(
 		"panel",
 		ThemeHelper.make_panel_style(Color(0.05, 0.08, 0.13, 0.80), Color(0.24, 0.39, 0.55, 0.55), 9, 8, 6)
@@ -136,37 +136,7 @@ func _push_event(ev: Dictionary) -> bool:
 
 
 func _event_text(ev: Dictionary) -> String:
-	var typ: String = String(ev.get("type", ""))
-	var agent: int = int(ev.get("agent", -1))
-	match typ:
-		"birth":
-			var parents: Array = ev.get("parents", []) as Array
-			var gen: int = int(ev.get("gen", 0))
-			if parents.is_empty():
-				return Loc.t("obs_feed_birth_noparent", [agent, gen])
-			return Loc.t("obs_feed_birth", [agent, gen, _ids(parents)])
-		"death":
-			return Loc.t("obs_feed_death", [agent, String(ev.get("cause", Loc.t("unknown")))])
-		"trade":
-			var who: Array = ev.get("who", []) as Array
-			var formulas: Array = ev.get("formulas", []) as Array
-			var qty: Array = ev.get("how_much", []) as Array
-			var parts: Array[String] = []
-			for i: int in range(formulas.size()):
-				var q: String = ObserverFormat.num(float(qty[i])) if i < qty.size() else "?"
-				parts.append("%s %s" % [q, String(formulas[i])])
-			var body: String = ", ".join(parts) if not parts.is_empty() else Loc.t("obs_agent_nodata")
-			return Loc.t("obs_feed_trade", [_ids(who), body])
-		"gen_record":
-			return Loc.t("obs_feed_gen_record", [int(ev.get("gen", 0)), agent])
-	return ""
-
-
-func _ids(arr: Array) -> String:
-	var out: Array[String] = []
-	for v: Variant in arr:
-		out.append("#%d" % int(v))
-	return ", ".join(out) if not out.is_empty() else Loc.t("obs_agent_none")
+	return ObserverFormat.format_event(ev)
 
 
 func _rebuild() -> void:
@@ -199,7 +169,8 @@ func _rebuild() -> void:
 		var btn := Button.new()
 		btn.text = "%s  %s" % [ObserverFormat.clock(int(item.get("tick", 0)), _ticks_per_day), String(item.get("text", ""))]
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.clip_text = true
+		btn.clip_text = false
+		btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.add_theme_font_size_override("font_size", 10)
 		ThemeHelper.style_button(btn, cols["bg"] as Color, cols["fg"] as Color)
