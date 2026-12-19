@@ -1,0 +1,137 @@
+{
+ "tag": "v_A14",
+ "ok": true,
+ "ticks": 600,
+ "play_args": [],
+ "seeds": [
+  {
+   "seed": 1,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 190,
+   "max_agents": 756,
+   "ticks": 608,
+   "alive_end": 162,
+   "alive_min": 161,
+   "births": 456,
+   "deaths": 484,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 9,
+   "save_load": {
+    "tick": 304,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 64.87,
+   "wall_s": 9.4
+  },
+  {
+   "seed": 2,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 205,
+   "max_agents": 816,
+   "ticks": 608,
+   "alive_end": 183,
+   "alive_min": 173,
+   "births": 482,
+   "deaths": 504,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 2,
+   "save_load": {
+    "tick": 304,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 52.91,
+   "wall_s": 11.5
+  },
+  {
+   "seed": 3,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 200,
+   "max_agents": 796,
+   "ticks": 608,
+   "alive_end": 160,
+   "alive_min": 148,
+   "births": 415,
+   "deaths": 455,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 304,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 57.89,
+   "wall_s": 10.5
+  },
+  {
+   "seed": 4,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 185,
+   "max_agents": 736,
+   "ticks": 608,
+   "alive_end": 161,
+   "alive_min": 141,
+   "births": 397,
+   "deaths": 421,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 26,
+   "save_load": {
+    "tick": 304,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 63.34,
+   "wall_s": 9.6
+  },
+  {
+   "seed": 5,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 184,
+   "max_agents": 732,
+   "ticks": 608,
+   "alive_end": 157,
+   "alive_min": 149,
+   "births": 415,
+   "deaths": 442,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 304,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 61.5,
+   "wall_s": 9.9
+  }
+ ],
+ "ui": {
+  "sdl": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Headless UI: 300 frames, tick 300"
+   ]
+  },
+  "tui": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Z rest, S store, X rules, P autopilot, F1 help, Space pause, 1-5/+/- speed, F5/F9 save/load, Q quit",
+    "Menus: Up/Down or W/S + Enter; Esc cancels. Numbers: Backspace edits default.",
+    "Headless UI: 12 frames, tick 12"
+   ]
+  }
+ },
+ "wall_s": 17.3
+}

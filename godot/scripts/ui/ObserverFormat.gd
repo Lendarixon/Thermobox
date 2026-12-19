@@ -267,6 +267,12 @@ static func format_event(ev: Dictionary) -> String:
 			var cx: int = int(ev.get("cx", 0))
 			var cy: int = int(ev.get("cy", 0))
 			return Loc.t("obs_feed_fire_out", [cx, cy])
+		"milestone":
+			var mid: String = String(ev.get("milestone_id", ""))
+			return Loc.t("obs_feed_milestone", [Loc.t("ms_" + mid), int(ev.get("reward", 0))])
+		"steward":
+			var tool_id: String = String(ev.get("tool", ""))
+			return Loc.t("obs_feed_steward", [Loc.t("tool_" + tool_id), int(ev.get("cx", 0)), int(ev.get("cy", 0))])
 		_:
 			if typ.is_empty():
 				return ""

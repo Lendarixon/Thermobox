@@ -1,0 +1,3 @@
+built 1.1s alive 10001 max 40000 grid 64x64
+tick 25 alive 10001 births 0 deaths 0 trades 508 tps 0.41 mean_disp 0.33 max_disp 5
+tick 50 alive 9993 births 0 deaths 8 trades 6371 tps 0.23 mean_disp 0.76 max_disp 5

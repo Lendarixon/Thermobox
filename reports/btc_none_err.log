@@ -1,0 +1,4 @@
+seed=1 ablation=none tick=100 alive=300 trades=103
+seed=1 ablation=none tick=200 alive=300 trades=184
+seed=1 ablation=none tick=300 alive=300 trades=235
+seed=1 ablation=none tick=400 alive=300 trades=279

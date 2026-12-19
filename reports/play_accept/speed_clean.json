@@ -1,0 +1,54 @@
+{
+ "tag": "speed_clean",
+ "ok": true,
+ "ticks": 300,
+ "play_args": [],
+ "seeds": [
+  {
+   "seed": 1,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 301,
+   "max_agents": 2400,
+   "ticks": 304,
+   "alive_end": 301,
+   "alive_min": 301,
+   "births": 0,
+   "deaths": 0,
+   "trades": 176,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 160,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 7.67,
+   "wall_s": 39.6
+  },
+  {
+   "seed": 2,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 301,
+   "max_agents": 2400,
+   "ticks": 304,
+   "alive_end": 301,
+   "alive_min": 301,
+   "births": 0,
+   "deaths": 0,
+   "trades": 292,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 160,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 7.92,
+   "wall_s": 38.4
+  }
+ ],
+ "ui": {},
+ "wall_s": 40.0
+}

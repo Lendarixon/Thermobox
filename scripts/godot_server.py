@@ -92,6 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Named world preset from thermobox/presets.py (overrides --seed/--size/--flags)",
     )
     p.add_argument("--no-player", action="store_true")
+    p.add_argument("--sandbox", action="store_true", help="Unlimited Steward Energy sandbox mode")
     p.add_argument("--log", type=Path, default=None, help="Append stderr (tracebacks) to this file")
     p.add_argument("--mode", choices=["stdio", "tcp"], default="stdio")
     p.add_argument("--host", default="127.0.0.1")
@@ -119,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
         args.flags = ",".join(list(pa["flags"]) + extra)
     if args.load is not None:
         session = WorldSession.load(args.load)
+        if args.sandbox:
+            session.sandbox_mode = True
     else:
         flags = args.flags
         tokens = [t.strip() for t in str(flags).split(",") if t.strip()]
@@ -134,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
             agents=args.agents,
             with_player=not args.no_player,
             flags=",".join(tokens),
+            sandbox=bool(args.sandbox),
         )
     if args.mode == "stdio":
         return handle_stream(session, sys.stdin, sys.stdout)

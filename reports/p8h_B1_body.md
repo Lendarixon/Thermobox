@@ -1,6 +1,18 @@
 # B1 conserved CHNOPS bodies ? thermobox-playable-8h-20261030
 
-Status: implementation present, acceptance NOT complete. The requested medium worlds fail conservative genesis on all three seeds. No population-survival or emergent-trade success is claimed.
+## 2026-10-31 addendum: current working-tree measurements
+
+The older sections below describe an earlier checkout that rejected medium genesis. The current checkout initializes and runs the requested medium world; the numbers here are this session's measurements, not a claim that the lead's re-run has been completed.
+
+- `tests/test_body.py`: 73 passed (4.35 s).
+- `scripts/accept.py --level hash`: fast 124 passed / 0 failed; hash: match.
+- `scripts/energy_hash.py`: seed1 `434939632baa13b3`, seed2 `20730d4f33874240`, seed3 `dc20c557f783bbc0`.
+- Medium (48x48, 300 agents, max 2000, real 9 elements, fast, energy decider, geography, formation) seed 1: 300 alive at tick 20 (2 trades, mass error 6.6e-16, 21.2 ticks/s incl. init) and 300 alive at tick 200 (184 trades, 0.1 s/tick).
+- Longer seed-1 runs reached 300 alive at tick 400 (279 trades) and tick 600 (633 trades), but the full 3x1000 acceptance run was repeatedly interrupted by environment restarts and by the measurement script being disabled/rewritten underneath the run. No final 1000-tick JSON was produced, so survival at t=1000 on all three seeds is not verified here.
+- A separate inline 1000-tick run against the concurrently modified uncommitted batch path lost the cohort by tick 100 (0 alive), so the current uncommitted `body_batch` changes are not stable enough to certify acceptance.
+
+Status: implementation present; acceptance 1 verified; acceptance 2 (3 seeds x 1000) not completed in this contested working tree.
+
 
 Only this isolated B1c checkout was used. No network, installs or push. The local venv launcher printed `No Python at` (exit 103); commands used the explicitly authorized fallback `C:\Users\ninja\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe`, with PYTHONPATH containing this checkout and its linked `venv/Lib/site-packages`, and PYTHONIOENCODING=utf-8.
 

@@ -14,7 +14,7 @@ const UNLOAD_RADIUS_M: float = 400.0
 const MAX_ALTITUDE_M: float = 420.0
 const MAX_CACHED_PATCHES: int = 96
 const MAX_INFLIGHT_RPCS: int = 24
-const REFRESH_TICK_INTERVAL: int = 8
+const REFRESH_TICK_INTERVAL: int = 16
 ## observer: patch meshes built per frame (each first build ~40 ms of GDScript);
 ## spreading them keeps frames under ~16 ms instead of 120-150 ms hitches.
 const MAX_SPAWNS_PER_FRAME: int = 1
@@ -100,12 +100,26 @@ func _request_bio_refresh(target_tick: int) -> void:
 		return
 	_bio_refresh_inflight = true
 	_last_bio_refresh_tick = target_tick
-	_bridge.request("overworld", {}, func(resp: Dictionary) -> void:
-		_bio_refresh_inflight = false
-		if not bool(resp.get("ok", false)) or _relief == null:
+	_bridge.request("bio_grid", {}, func(resp: Dictionary) -> void:
+		if not bool(resp.get("ok", false)):
+			var err: String = String(resp.get("error", ""))
+			if err.contains("unknown RPC command") or err.contains("ValueError"):
+				_bridge.request("overworld", {}, func(ov_resp: Dictionary) -> void:
+					_bio_refresh_inflight = false
+					if not bool(ov_resp.get("ok", false)) or _relief == null:
+						return
+					var ov: Dictionary = ov_resp.get("data", {}) as Dictionary
+					if _relief.update_bio_from_overworld(ov) and _terrain != null:
+						_terrain.refresh_mineral_texture()
+				)
+			else:
+				_bio_refresh_inflight = false
 			return
-		var ov: Dictionary = resp.get("data", {}) as Dictionary
-		if _relief.update_bio_from_overworld(ov) and _terrain != null:
+		_bio_refresh_inflight = false
+		if _relief == null:
+			return
+		var bg: Dictionary = resp.get("data", {}) as Dictionary
+		if _relief.update_bio_from_overworld(bg) and _terrain != null:
 			_terrain.refresh_mineral_texture()
 	)
 

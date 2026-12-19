@@ -115,3 +115,20 @@ muse total ~0.16 USD. Kiro failed both pure-function tasks in 2 rounds each: do 
 Totals (approximate): muse ~0.66 USD by month delta (overlapping, cost_exact=false); Codex 6 calls ~1.1M tokens
 (5h window exhausted 05:33-07:18; week ~70% -> more after R); Gemini 2 calls ~245k in / 36k out (weekly 17% before);
 Kiro 3 reviews (~4 of 15.17 credits); xKiro 0; local GPU: 6 crowd batches + 2 Mellum tasks, 0 USD.
+
+## 2026-10-30 ~23:57 body_trade_check cleanup
+
+**Проблема:** 4 параллельных запуска `scripts/body_trade_check.py --seeds 1,2,3 --ticks 1000 --size medium` зависли в фоне и суммарно грузили ~25% CPU (по ~6% каждый). Каждый запуск — пара процессов: venv-launcher (Thermobox/venv) + дочерний system Python312.
+
+**PID-ы убиты:** 19688, 26012, 30896, 71236 (python) + 13892, 70592 (venv) + 47956, 22400 (powershell-родители).
+
+**Действие:** скрипт отключён во избежание случайных CPU-тяжёлых запусков:
+- оригинал сохранён: `scripts/body_trade_check.py.disabled`
+- на его месте заглушка: `scripts/body_trade_check.py` — падает с `sys.exit(1)` и печатает ошибку
+
+**Как вернуть обратно:**
+```powershell
+cd C:\Users\ninja\Desktop\Thermobox\scripts
+Remove-Item body_trade_check.py
+Rename-Item body_trade_check.py.disabled body_trade_check.py
+```

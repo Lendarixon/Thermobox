@@ -1,0 +1,93 @@
+{
+ "tag": "v_U",
+ "ok": true,
+ "ticks": 800,
+ "play_args": [],
+ "seeds": [
+  {
+   "seed": 1,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 190,
+   "max_agents": 756,
+   "ticks": 800,
+   "alive_end": 199,
+   "alive_min": 156,
+   "births": 638,
+   "deaths": 629,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 14,
+   "save_load": {
+    "tick": 400,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 97.18,
+   "wall_s": 8.2
+  },
+  {
+   "seed": 2,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 205,
+   "max_agents": 816,
+   "ticks": 800,
+   "alive_end": 169,
+   "alive_min": 160,
+   "births": 652,
+   "deaths": 688,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 11,
+   "save_load": {
+    "tick": 400,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 82.22,
+   "wall_s": 9.7
+  },
+  {
+   "seed": 3,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 200,
+   "max_agents": 796,
+   "ticks": 800,
+   "alive_end": 183,
+   "alive_min": 83,
+   "births": 471,
+   "deaths": 488,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 37,
+   "save_load": {
+    "tick": 400,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 101.47,
+   "wall_s": 7.9
+  }
+ ],
+ "ui": {
+  "sdl": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Headless UI: 300 frames, tick 300"
+   ]
+  },
+  "tui": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Z rest, S store, X rules, P autopilot, F1 help, Space pause, 1-5/+/- speed, F5/F9 save/load, Q quit",
+    "Menus: Up/Down or W/S + Enter; Esc cancels. Numbers: Backspace edits default.",
+    "Headless UI: 12 frames, tick 12"
+   ]
+  }
+ },
+ "wall_s": 14.9
+}

@@ -15,6 +15,11 @@ var _vol_slider: HSlider
 var _vol_val: Label
 var _sens_slider: HSlider
 var _sens_val: Label
+var _ai_opt: OptionButton
+var _ai_url_edit: LineEdit
+var _ai_key_edit: LineEdit
+var _ai_model_edit: LineEdit
+var _ai_gguf_edit: LineEdit
 
 
 func _ready() -> void:
@@ -112,6 +117,56 @@ func _build() -> void:
 	sens_row.add_child(_sens_val)
 	grid.add_child(sens_row)
 
+	# AI Director settings
+	grid.add_child(MenuUI.make_label(MenuStrings.t("ai_backend")))
+	_ai_opt = OptionButton.new()
+	_ai_opt.add_item(MenuStrings.t("ai_offline"), 0)
+	_ai_opt.add_item(MenuStrings.t("ai_api"), 1)
+	_ai_opt.add_item(MenuStrings.t("ai_gguf"), 2)
+	_ai_opt.item_selected.connect(func(idx: int) -> void:
+		var modes := ["offline", "api", "gguf"]
+		GameConfig.ai_backend = modes[clampi(idx, 0, 2)]
+		GameConfig.save_settings()
+	)
+	grid.add_child(_ai_opt)
+
+	grid.add_child(MenuUI.make_label(MenuStrings.t("ai_url")))
+	_ai_url_edit = LineEdit.new()
+	_ai_url_edit.custom_minimum_size = Vector2(210, 0)
+	_ai_url_edit.text_changed.connect(func(t: String) -> void:
+		GameConfig.ai_api_url = t.strip_edges()
+		GameConfig.save_settings()
+	)
+	grid.add_child(_ai_url_edit)
+
+	grid.add_child(MenuUI.make_label(MenuStrings.t("ai_key")))
+	_ai_key_edit = LineEdit.new()
+	_ai_key_edit.secret = true
+	_ai_key_edit.custom_minimum_size = Vector2(210, 0)
+	_ai_key_edit.text_changed.connect(func(t: String) -> void:
+		GameConfig.ai_api_key = t.strip_edges()
+		GameConfig.save_settings()
+	)
+	grid.add_child(_ai_key_edit)
+
+	grid.add_child(MenuUI.make_label(MenuStrings.t("ai_model")))
+	_ai_model_edit = LineEdit.new()
+	_ai_model_edit.custom_minimum_size = Vector2(210, 0)
+	_ai_model_edit.text_changed.connect(func(t: String) -> void:
+		GameConfig.ai_model = t.strip_edges()
+		GameConfig.save_settings()
+	)
+	grid.add_child(_ai_model_edit)
+
+	grid.add_child(MenuUI.make_label(MenuStrings.t("ai_gguf_path")))
+	_ai_gguf_edit = LineEdit.new()
+	_ai_gguf_edit.custom_minimum_size = Vector2(210, 0)
+	_ai_gguf_edit.text_changed.connect(func(t: String) -> void:
+		GameConfig.ai_gguf_path = t.strip_edges()
+		GameConfig.save_settings()
+	)
+	grid.add_child(_ai_gguf_edit)
+
 	var note := MenuUI.make_label(MenuStrings.t("size_hint"), 11, Color("#6b8199"))
 	note.visible = false
 	v.add_child(note)
@@ -144,6 +199,16 @@ func _refresh_from_config() -> void:
 	_vol_val.text = "%d%%" % int(round(GameConfig.volume * 100.0))
 	_sens_slider.set_value_no_signal(GameConfig.camera_sensitivity)
 	_sens_val.text = "%.2f×" % GameConfig.camera_sensitivity
+	var ai_idx := 0
+	if GameConfig.ai_backend == "api":
+		ai_idx = 1
+	elif GameConfig.ai_backend == "gguf":
+		ai_idx = 2
+	_ai_opt.select(ai_idx)
+	_ai_url_edit.text = GameConfig.ai_api_url
+	_ai_key_edit.text = GameConfig.ai_api_key
+	_ai_model_edit.text = GameConfig.ai_model
+	_ai_gguf_edit.text = GameConfig.ai_gguf_path
 
 
 func _on_lang_selected(idx: int) -> void:

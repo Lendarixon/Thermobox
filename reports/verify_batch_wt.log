@@ -1,0 +1,11 @@
+ModuleNotFoundError: No module named 'play'
+    from thermobox.contracts import WorldConfig, AGENT_FIELDS
+ModuleNotFoundError: No module named 'thermobox'
+    from thermobox.contracts import WorldConfig, AGENT_FIELDS
+ModuleNotFoundError: No module named 'thermobox'
+18 passed, 1 warning in 119.26s (0:01:59)
+viability: skip
+wrote C:/Users/ninja/Desktop/Thermobox/.wt/batch/reports/accept/accept.json ok=True
+seed 1 ok=True alive 101->101 (min 101) trades 126 tps 21.3 
+seed 2 ok=True alive 101->101 (min 101) trades 177 tps 27.79 
+PLAY_ACCEPT OK C:\Users\ninja\Desktop\Thermobox\.wt\batch\reports\play_accept\verify_batch.json

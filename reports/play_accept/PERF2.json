@@ -1,0 +1,54 @@
+{
+ "tag": "PERF2",
+ "ok": true,
+ "ticks": 300,
+ "play_args": [],
+ "seeds": [
+  {
+   "seed": 1,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 301,
+   "max_agents": 2400,
+   "ticks": 304,
+   "alive_end": 300,
+   "alive_min": 300,
+   "births": 11,
+   "deaths": 12,
+   "trades": 59,
+   "player_alive": true,
+   "generation": 12,
+   "save_load": {
+    "tick": 160,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 9.13,
+   "wall_s": 33.3
+  },
+  {
+   "seed": 2,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 301,
+   "max_agents": 2400,
+   "ticks": 304,
+   "alive_end": 300,
+   "alive_min": 300,
+   "births": 11,
+   "deaths": 12,
+   "trades": 52,
+   "player_alive": true,
+   "generation": 12,
+   "save_load": {
+    "tick": 160,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 9.46,
+   "wall_s": 32.2
+  }
+ ],
+ "ui": {},
+ "wall_s": 33.6
+}

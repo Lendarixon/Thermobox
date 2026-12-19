@@ -8,13 +8,22 @@ signal agent_selected(agent_id: int)
 
 const SPEED_INTERVALS: Array[float] = [0.0, 2.0, 0.5, 0.125, 0.125]
 const SPEED_TICKS: Array[int] = [0, 1, 1, 1, 4]
-const DAWN_STEP_TICKS: int = 2
+const DAWN_STEP_TICKS: int = 4
 const DEFAULT_DAY_TICKS: int = 24
 
 const ObserverExposureScript := preload("res://scripts/observer/ObserverExposure.gd")
 const ObserverDawnOverlayScript := preload("res://scripts/ui/ObserverDawnOverlay.gd")
 const ObserverWeatherScript := preload("res://scripts/observer/ObserverWeather.gd")
 const ObserverDepositsScript := preload("res://scripts/observer/ObserverDeposits.gd")
+const ObserverStewardFXScript := preload("res://scripts/observer/ObserverStewardFX.gd")
+
+const TOOL_COLORS: Dictionary = {
+	"inspect": Color("#94a3b8"),
+	"seed_nutrients": Color("#4ade80"),
+	"thermal_pulse": Color("#fb923c"),
+	"spawn_founder": Color("#38bdf8"),
+	"reclaim": Color("#c084fc"),
+}
 
 var bridge: BridgeClient = BridgeClient.new()
 var field: TerrainField = TerrainField.new()
@@ -22,6 +31,9 @@ var relief: ObserverRelief = ObserverRelief.new()
 var _exposure: ObserverExposureScript = ObserverExposureScript.new()
 var _weather: ObserverWeatherScript = null
 var _deposits: ObserverDepositsScript = null
+var _steward_fx: ObserverStewardFXScript = null
+var _active_tool: String = "inspect"
+var _last_sky_col: Color = Color(0.46, 0.68, 0.86, 1.0)
 
 @onready var _subviewport: SubViewport = $ViewportContainer/SubViewport
 @onready var _world_env: WorldEnvironment = $ViewportContainer/SubViewport/World3D/WorldEnvironment
@@ -41,6 +53,7 @@ var _supports_agents_all: bool = true
 var _selected_agent_id: int = -1
 var _follow_agent_id: int = -1
 var _last_ov: Dictionary = {}
+var _last_st: Dictionary = {}
 var _stellar_flux_W_m2: float = 1361.0
 var _star_T_eff_K: float = 5772.0
 var _last_sun_dir: Vector3 = Vector3.ZERO
@@ -84,6 +97,8 @@ func _ready() -> void:
 	$ViewportContainer/SubViewport/World3D.add_child(_weather)
 	_deposits = ObserverDepositsScript.new()
 	$ViewportContainer/SubViewport/World3D.add_child(_deposits)
+	_steward_fx = ObserverStewardFXScript.new()
+	$ViewportContainer/SubViewport/World3D.add_child(_steward_fx)
 
 	bridge.port = 18800 + (Time.get_ticks_msec() % 300)
 	add_child(bridge)
@@ -91,8 +106,38 @@ func _ready() -> void:
 	bridge.rpc_error.connect(_on_bridge_error)
 	bridge.disconnected.connect(_on_bridge_disconnected)
 
+	_hud.load_hint_state()
 	_hud.speed_selected.connect(_on_speed_selected)
 	_hud.follow_requested.connect(_on_follow_requested)
+	_hud.focus_world.connect(func(x_m: float, z_m: float) -> void:
+		_follow_agent_id = -1
+		_hud.set_following_agent(-1)
+		_camera.stop_follow()
+		_camera.jump_to(relief.sphere_pos(x_m, z_m, 2), 260.0)
+	)
+	_hud.focus_agent.connect(func(aid: int) -> void:
+		if _agents.has_agent(aid):
+			_select_agent(aid)
+	)
+	_hud.agent_selected.connect(func(aid: int) -> void:
+		if _agents.has_agent(aid):
+			_select_agent(aid)
+	)
+	_hud.retry_requested.connect(func() -> void:
+		_hud.hide_server_failure()
+		bridge.start_bridge()
+	)
+	_hud.quit_requested.connect(func() -> void:
+		bridge.close_bridge()
+		get_tree().change_scene_to_file("res://scenes/MainMenu.tscn")
+	)
+	_hud.tool_selected.connect(func(tool_id: String) -> void:
+		_set_active_tool(tool_id)
+	)
+	_hud.emergency_seed_requested.connect(_on_emergency_seed)
+	_hud.lore_refresh_requested.connect(func() -> void: _request_ai_lore(true))
+	_hud.atlas_refresh_requested.connect(_request_atlas_data)
+	_hud.orbit_requested.connect(_toggle_globe_view)
 	_hud.card_closed.connect(func() -> void:
 		_selected_agent_id = -1
 		_agents.set_selected_agent(-1)
@@ -179,6 +224,13 @@ func _on_bridge_connected() -> void:
 	# record, so the feed and the [L] history are populated from tick 0 even
 	# when the client attaches to an already-running world.
 	_request_events_since(0)
+	var gc := _gc()
+	if gc != null:
+		bridge.request("ai_configure", gc.ai_config_dict(), func(_r: Dictionary) -> void:
+			_request_ai_lore(false)
+		)
+	else:
+		_request_ai_lore(false)
 	bridge.request("overworld", {}, func(resp: Dictionary) -> void:
 		if not bool(resp.get("ok", false)):
 			return
@@ -188,6 +240,7 @@ func _on_bridge_connected() -> void:
 			var st_data: Dictionary = {}
 			if bool(st_resp.get("ok", false)):
 				st_data = st_resp.get("data", {}) as Dictionary
+				_last_st = st_data
 				_hud.update_status(st_data)
 				_update_sun_and_sky(st_data)
 				_exposure.snap()
@@ -200,6 +253,8 @@ func _on_bridge_connected() -> void:
 				_begin_dawn_seek(st_data)
 			else:
 				_is_new_world = false
+				if _screenshot_path.is_empty() and _perf_secs <= 0.0:
+					_hud.show_welcome_if_needed()
 				_start_screenshot_if_needed()
 		)
 	)
@@ -228,6 +283,10 @@ func _init_world_from_overworld(ov: Dictionary) -> void:
 		_weather.configure(field, bridge, relief, ov)
 	if _deposits != null:
 		_deposits.configure(field, bridge, relief, ov)
+	if _weather != null:
+		_weather.visible = false
+	if _deposits != null:
+		_deposits.visible = false
 	_exposure.reset()
 	_update_sun_and_sky(ov)
 	_exposure.snap()
@@ -334,6 +393,8 @@ func _finish_dawn_seek(found_sunrise: bool) -> void:
 		else:
 			_dawn_overlay.show_eternal_night()
 	_apply_camera_preset_after_step()
+	if _screenshot_path.is_empty() and _perf_secs <= 0.0:
+		_hud.show_welcome_if_needed()
 	_start_screenshot_if_needed()
 
 
@@ -354,6 +415,10 @@ func _extract_dawn_max_ticks(ov: Dictionary, st: Dictionary) -> int:
 func _apply_camera_preset(ov: Dictionary) -> void:
 	if _cam_preset == "orbit":
 		_camera.set_orbit_preset()
+	elif _cam_preset == "regional":
+		_camera.set_regional_preset()
+	elif _cam_preset == "globe":
+		_camera.set_globe_preset()
 	elif _cam_preset == "close":
 		var target_pos: Vector3 = _pick_interesting_close_pos(ov)
 		_camera.set_close_preset(target_pos, _last_sun_dir)
@@ -388,6 +453,10 @@ func _apply_camera_preset_after_step() -> void:
 		_camera.set_close_preset(_pick_interesting_close_pos(_last_ov), _last_sun_dir)
 	elif _cam_preset == "flora":
 		_camera.set_close_preset(_pick_flora_pos(_last_ov), _last_sun_dir, 8.0)
+	elif _cam_preset == "regional":
+		_camera.set_regional_preset()
+	elif _cam_preset == "globe":
+		_camera.set_globe_preset()
 
 
 ## Visibly dry land cell with the most producer biomass (sim `bio_kg`).
@@ -519,7 +588,7 @@ func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
 					com = p2
 			com.y = relief.height_m(com.x, com.z, 4)
 			if com.y > TerrainField.WATER_SURFACE_M:
-				return com
+				return relief.sphere_pos(com.x, com.z, 4)
 
 	# Otherwise pick land cell with highest agent_density, tie-broken by bio_kg
 	var best_x: int = -1
@@ -548,7 +617,7 @@ func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
 	if best_x >= 0 and best_y >= 0:
 		var wx: float = (float(best_x) + 0.5) * TerrainField.CELL_SIZE_M
 		var wz: float = (float(best_y) + 0.5) * TerrainField.CELL_SIZE_M
-		return Vector3(wx, relief.height_m(wx, wz, 4), wz)
+		return relief.sphere_pos(wx, wz, 4)
 
 	# No land at all: fall back to previous behavior
 	var aid: int = _agents.get_first_agent_id()
@@ -556,21 +625,40 @@ func _pick_interesting_close_pos(ov: Dictionary) -> Vector3:
 		return _agents.get_agent_world_pos(aid)
 	var fx: float = (float(field.world_w / 2) + 0.5) * TerrainField.CELL_SIZE_M
 	var fz: float = (float(field.world_h / 2) + 0.5) * TerrainField.CELL_SIZE_M
-	return Vector3(fx, relief.height_m(fx, fz, 4), fz)
+	return relief.sphere_pos(fx, fz, 4)
 
 
 func _on_bridge_error(msg: String) -> void:
-	# Silently degrade when optional W2 RPCs are not yet present on the server
-	if msg.begins_with("agents_all failed:") or msg.begins_with("mechanisms_patch failed:") or msg.begins_with("climate_overlay failed:") or msg.begins_with("deposits failed:"):
+	# Silently degrade when optional RPCs are not yet present on the server
+	if msg.begins_with("agents_all failed:") or msg.begins_with("mechanisms_patch failed:") or msg.begins_with("climate_overlay failed:") or msg.begins_with("deposits failed:") or msg.begins_with("bio_grid failed:"):
 		return
 	push_warning("Observer Bridge Error: " + msg)
+	if not _world_ready and (msg.contains("Timed out") or msg.contains("Failed to launch")):
+		var gc := _gc()
+		_hud.show_server_failure({
+			"error": msg,
+			"server": gc.server_script_path() if gc != null else "",
+			"python": gc.python_exe_path() if gc != null else "",
+			"port": bridge.port,
+			"log": gc.server_log_path() if gc != null else "",
+		})
 
 
 func _on_bridge_disconnected() -> void:
+	var was_ready := _world_ready
 	_world_ready = false
 	_seeking_dawn = false
 	if _dawn_overlay != null:
 		_dawn_overlay.hide_overlay()
+	if was_ready and _screenshot_path.is_empty() and _perf_secs <= 0.0:
+		var gc := _gc()
+		_hud.show_server_failure({
+			"error": Loc.t("msg_bridge_disc"),
+			"server": gc.server_script_path() if gc != null else "",
+			"python": gc.python_exe_path() if gc != null else "",
+			"port": bridge.port,
+			"log": gc.server_log_path() if gc != null else "",
+		})
 
 
 func _on_speed_selected(idx: int) -> void:
@@ -604,14 +692,18 @@ func _process(delta: float) -> void:
 	if _world_env != null and _world_env.environment != null:
 		_world_env.environment.tonemap_exposure = cur_exp
 	_update_atmosphere_for_altitude(cam_pos)
+
+	var space_factor: float = clampf((_camera.get_cur_dist() - 2500.0) / 8000.0, 0.0, 1.0)
+	_terrain.visible = true
+	_agents.visible = true
+	if _world_env != null and _world_env.environment != null and _world_env.environment.sky != null and _world_env.environment.sky.sky_material is ShaderMaterial:
+		(_world_env.environment.sky.sky_material as ShaderMaterial).set_shader_parameter("u_space_factor", space_factor)
+
 	var pt0: int = Time.get_ticks_usec()
 	_terrain.update_lod(cam_pos, PlanetQuadtreeTerrain.MAX_MESH_UPLOADS_PER_FRAME)
 	var pt1: int = Time.get_ticks_usec()
 	_agents.update_visuals(delta, cam_pos, _camera.fov, cur_exp)
 	var pt2: int = Time.get_ticks_usec()
-	if not _seeking_dawn:
-		# The dawn overlay covers the view; streaming plants behind it only slows the turn.
-		_mechanisms.update_around(cam_pos)
 	var pt3: int = Time.get_ticks_usec()
 	if _weather != null:
 		_weather.update(delta, cam_pos)
@@ -681,6 +773,7 @@ func _do_sim_step(ticks: int, interval_s: float) -> void:
 	bridge.request("step", {"ticks": ticks}, func(resp: Dictionary) -> void:
 		if bool(resp.get("ok", false)):
 			var sdata: Dictionary = resp.get("data", {}) as Dictionary
+			_last_st = sdata
 			_hud.update_status(sdata)
 			_update_sun_and_sky(sdata)
 			if _deposits != null:
@@ -822,18 +915,19 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 	# from `sky_rgb` × scattering fraction; if absent, night sky ambient is 0.
 	var has_sky_data: bool = st.has("sky_rgb") and st["sky_rgb"] is Array and (st["sky_rgb"] as Array).size() >= 3
 	var day_horizon := Color(0.46, 0.68, 0.86, 1.0)
-	var night_horizon := Color(0.0, 0.0, 0.0, 1.0)
+	var night_horizon := Color(0.06, 0.10, 0.18, 1.0)
 	if has_sky_data:
 		var skr: Array = st["sky_rgb"] as Array
 		day_horizon = Color(float(skr[0]), float(skr[1]), float(skr[2]), 1.0)
-		night_horizon = day_horizon * 0.55
+		night_horizon = (day_horizon * 0.28).lerp(Color(0.08, 0.13, 0.22, 1.0), 0.5)
 	var day_top: Color = day_horizon.darkened(0.62)
 	var night_top: Color = night_horizon.darkened(0.62)
 
 	var cur_horizon: Color = night_horizon.lerp(day_horizon, day_f)
+	_last_sky_col = day_horizon
 	var cur_top: Color = night_top.lerp(day_top, day_f)
-	var night_ambient: float = 1.4 if has_sky_data else 0.0
-	var night_sky_energy: float = (0.25 * eff_flux) if has_sky_data else 0.0
+	var night_ambient: float = 0.55 if has_sky_data else 0.18
+	var night_sky_energy: float = (0.30 * eff_flux) if has_sky_data else 0.12
 	var cur_ambient: float = lerpf(night_ambient, day_ambient, day_f)
 	var cur_sky_energy: float = lerpf(night_sky_energy, day_sky_energy, day_f)
 
@@ -847,7 +941,14 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 		env.ambient_light_energy = cur_ambient
 		env.tonemap_exposure = _exposure.exposure()
 		env.fog_light_color = cur_horizon
-		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+		if env.sky != null and env.sky.sky_material is ShaderMaterial:
+			var sm := env.sky.sky_material as ShaderMaterial
+			sm.set_shader_parameter("u_top_color", cur_top)
+			sm.set_shader_parameter("u_horizon_color", cur_horizon)
+			sm.set_shader_parameter("u_ground_color", cur_top.darkened(0.45))
+			sm.set_shader_parameter("u_day_factor", day_f)
+			sm.set_shader_parameter("u_sky_energy", maxf(cur_sky_energy, 0.35))
+		elif env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
 			var psm := env.sky.sky_material as ProceduralSkyMaterial
 			psm.sky_top_color = cur_top
 			psm.sky_horizon_color = cur_horizon
@@ -857,15 +958,14 @@ func _update_sun_and_sky(st: Dictionary) -> void:
 			psm.sun_curve = 0.16
 			psm.energy_multiplier = cur_sky_energy
 	_terrain.set_horizon_color(cur_horizon)
+	_terrain.set_sun_dir(sun_dir)
 
 
 func _update_atmosphere_for_altitude(cam_pos: Vector3) -> void:
-	var ground_y: float = maxf(relief.height_m(cam_pos.x, cam_pos.z, 2), TerrainField.WATER_SURFACE_M)
-	var alt: float = maxf(5.0, cam_pos.y - ground_y)
+	var alt: float = maxf(5.0, cam_pos.length() - ObserverRelief.PLANET_RADIUS_M)
 	if _world_env != null and _world_env.environment != null:
-		# Distance fog: keep foreground/planet crisp, blend distant 260 km ocean into sky horizon
-		_world_env.environment.fog_depth_begin = clampf(alt * 1.6, 900.0, 22000.0)
-		_world_env.environment.fog_depth_end = clampf(maxf(alt * 4.8, 32000.0), 32000.0, 95000.0)
+		_world_env.environment.fog_depth_begin = clampf(alt * 1.8, 1200.0, 32000.0)
+		_world_env.environment.fog_depth_end = clampf(maxf(alt * 6.0, 45000.0), 45000.0, 140000.0)
 	if _sun != null:
 		_sun.directional_shadow_max_distance = clampf(alt * 2.4, 220.0, 38000.0)
 
@@ -906,6 +1006,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				_hud.toggle_legend()
 			elif ke.keycode == KEY_L:
 				_hud.toggle_chronicle()
+			elif ke.keycode == KEY_J:
+				_hud.toggle_lore()
+			elif ke.keycode == KEY_K:
+				_hud.toggle_atlas()
+			elif ke.keycode == KEY_O:
+				_toggle_globe_view()
 			elif ke.keycode == KEY_M:
 				_hud.toggle_map()
 			elif ke.keycode == KEY_C and _weather != null:
@@ -920,11 +1026,158 @@ func _unhandled_input(event: InputEvent) -> void:
 				var next_idx: int = 1 if _speed_idx == 0 else 0
 				_hud.set_speed_index(next_idx)
 				_on_speed_selected(next_idx)
+			elif ke.keycode == KEY_1:
+				_set_active_tool("inspect")
+			elif ke.keycode == KEY_2:
+				_set_active_tool("seed_nutrients")
+			elif ke.keycode == KEY_3:
+				_set_active_tool("thermal_pulse")
+			elif ke.keycode == KEY_4:
+				_set_active_tool("spawn_founder")
+			elif ke.keycode == KEY_5:
+				_set_active_tool("reclaim")
+
+
+func _set_active_tool(tool_id: String) -> void:
+	_active_tool = tool_id
+	_hud.set_active_tool(tool_id)
+	if tool_id == "inspect" and _steward_fx != null:
+		_steward_fx.hide_cursor()
+
+
+func _raycast_terrain(screen_pos: Vector2) -> Dictionary:
+	if _camera == null or field == null:
+		return {"hit": false}
+	var ro: Vector3 = _camera.project_ray_origin(screen_pos)
+	var rd: Vector3 = _camera.project_ray_normal(screen_pos)
+	var r_sphere: float = ObserverRelief.PLANET_RADIUS_M
+	var b: float = ro.dot(rd)
+	var c: float = ro.dot(ro) - r_sphere * r_sphere
+	var disc: float = b * b - c
+	if disc < 0.0:
+		return {"hit": false}
+	var t_hit: float = -b - sqrt(disc)
+	if t_hit <= 0.0:
+		return {"hit": false}
+	var hp: Vector3 = ro + rd * t_hit
+	var dir: Vector3 = hp.normalized()
+	var h_land: float = relief.sphere_height_m(dir, 3)
+	var final_pos: Vector3 = dir * (ObserverRelief.PLANET_RADIUS_M + maxf(h_land, 0.0))
+	var xz: Vector2 = relief.unit_dir_to_xz(dir)
+	var cx: int = clampi(int(xz.x / TerrainField.CELL_SIZE_M), 0, maxi(0, field.world_w - 1))
+	var cy: int = clampi(int(xz.y / TerrainField.CELL_SIZE_M), 0, maxi(0, field.world_h - 1))
+	return {
+		"hit": true,
+		"pos": final_pos,
+		"valid": h_land > 0.0,
+		"cx": cx,
+		"cy": cy,
+		"x_m": xz.x,
+		"z_m": xz.y,
+	}
+
+
+func _execute_steward_tool(tool_id: String, world_pos: Vector3) -> void:
+	if not bridge.is_bridge_ready():
+		return
+	var gc := _gc()
+	var is_sb: bool = gc.sandbox_mode if gc != null else false
+	var col: Color = TOOL_COLORS.get(tool_id, Color("#38bdf8")) as Color
+	var dir: Vector3 = world_pos.normalized() if world_pos.length_squared() > 1.0 else Vector3.UP
+	var xz: Vector2 = relief.unit_dir_to_xz(dir)
+	bridge.request("steward_action", {
+		"tool": tool_id,
+		"x_m": xz.x,
+		"z_m": xz.y,
+		"sandbox": is_sb,
+	}, func(resp: Dictionary) -> void:
+		if not bool(resp.get("ok", false)):
+			return
+		var d: Dictionary = resp.get("data", {}) as Dictionary
+		var st: Dictionary = d.get("status", {}) as Dictionary
+		if not st.is_empty():
+			_hud.update_status(st)
+		var applied: bool = bool(d.get("applied", false))
+		var reason: String = String(d.get("reason", ""))
+		if applied:
+			if _steward_fx != null:
+				_steward_fx.spawn_pulse(world_pos, col)
+			_hud.show_steward_feedback(Loc.t("steward_ok_" + tool_id, [int(d.get("cx", 0)), int(d.get("cy", 0))]), true)
+			if tool_id == "spawn_founder":
+				_refresh_agents_after_step(Callable(), SPEED_INTERVALS[_speed_idx], true)
+			elif tool_id == "seed_nutrients" or tool_id == "reclaim":
+				_request_events_since(_events_cursor)
+		else:
+			var err_key := "steward_err_water"
+			if reason == "insufficient_energy":
+				err_key = "steward_err_energy"
+			elif reason == "nothing_to_reclaim":
+				err_key = "steward_err_empty"
+			elif reason == "population_cap":
+				err_key = "steward_err_cap"
+			_hud.show_steward_feedback(Loc.t(err_key), false)
+	)
+
+
+func _toggle_globe_view() -> void:
+	if _camera.get_cur_dist() > 25000.0:
+		_camera.set_orbit_preset()
+	else:
+		_camera.set_globe_preset()
+
+
+func _request_atlas_data() -> void:
+	if not bridge.is_bridge_ready():
+		return
+	bridge.request("climate_overlay", {}, func(resp: Dictionary) -> void:
+		var cl: Dictionary = resp.get("data", {}) as Dictionary if bool(resp.get("ok", false)) else {}
+		_hud.set_atlas_data(_last_ov, _last_st, cl)
+	)
+
+
+func _request_ai_lore(refresh: bool = false) -> void:
+	if not bridge.is_bridge_ready():
+		return
+	var gc := _gc()
+	var mode: String = gc.play_mode if gc != null else "steward"
+	bridge.request("ai_lore", {"refresh": refresh, "mode": mode}, func(resp: Dictionary) -> void:
+		if bool(resp.get("ok", false)):
+			_hud.set_lore(resp.get("data", {}) as Dictionary)
+	)
+
+
+func _on_emergency_seed() -> void:
+	var target: Vector3 = _pick_interesting_close_pos(_last_ov)
+	_execute_steward_tool("spawn_founder", target)
 
 
 func _on_viewport_gui_input(event: InputEvent) -> void:
 	if _camera.handle_input(event):
+		if _active_tool != "inspect" and event is InputEventMouseButton:
+			var mb_c := event as InputEventMouseButton
+			if mb_c.pressed and mb_c.button_index == MOUSE_BUTTON_RIGHT:
+				_set_active_tool("inspect")
 		return
+	if _active_tool != "inspect":
+		if event is InputEventMouseMotion:
+			var mm2 := event as InputEventMouseMotion
+			var hit: Dictionary = _raycast_terrain(mm2.position)
+			if bool(hit.get("hit", false)) and _steward_fx != null:
+				var tcol: Color = TOOL_COLORS.get(_active_tool, Color("#38bdf8")) as Color
+				_steward_fx.set_cursor(hit["pos"] as Vector3, bool(hit.get("valid", false)), tcol)
+			elif _steward_fx != null:
+				_steward_fx.hide_cursor()
+			return
+		elif event is InputEventMouseButton:
+			var mb2 := event as InputEventMouseButton
+			if mb2.pressed and mb2.button_index == MOUSE_BUTTON_LEFT:
+				var hit2: Dictionary = _raycast_terrain(mb2.position)
+				if bool(hit2.get("hit", false)):
+					if bool(hit2.get("valid", false)):
+						_execute_steward_tool(_active_tool, hit2["pos"] as Vector3)
+					else:
+						_hud.show_steward_feedback(Loc.t("steward_err_water"), false)
+				return
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var aid: int = _agents.pick_agent_at_screen_pos(_camera, mm.position, 26.0)

@@ -1,0 +1,78 @@
+{
+ "tag": "smoke_legacy",
+ "ok": true,
+ "ticks": 120,
+ "play_args": [
+  "--agents",
+  "300",
+  "--width",
+  "24",
+  "--height",
+  "24"
+ ],
+ "seeds": [
+  {
+   "seed": 1,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 301,
+   "max_agents": 20000,
+   "ticks": 128,
+   "alive_end": 311,
+   "alive_min": 297,
+   "births": 27,
+   "deaths": 17,
+   "trades": 2,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 64,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 46.47,
+   "wall_s": 2.8
+  },
+  {
+   "seed": 2,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 301,
+   "max_agents": 20000,
+   "ticks": 128,
+   "alive_end": 320,
+   "alive_min": 299,
+   "births": 33,
+   "deaths": 14,
+   "trades": 3,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 64,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 47.4,
+   "wall_s": 2.7
+  }
+ ],
+ "ui": {
+  "sdl": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Headless UI: 300 frames, tick 300"
+   ]
+  },
+  "tui": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Z rest, S store, X rules, P autopilot, F1 help, Space pause, 1-5/+/- speed, F5/F9 save/load, Q quit",
+    "Menus: Up/Down or W/S + Enter; Esc cancels. Numbers: Backspace edits default.",
+    "Headless UI: 12 frames, tick 12"
+   ]
+  }
+ },
+ "wall_s": 10.4
+}

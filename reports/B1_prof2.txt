@@ -1,0 +1,34 @@
+seconds=2.26 ticks_per_second=13.26 alive=300 trades=8
+         3491365 function calls (3476678 primitive calls) in 2.252 seconds
+
+   Ordered by: internal time
+   List reduced from 1002 to 25 due to restriction <25>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+     4086    0.138    0.000    0.579    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\chem.py:872(candidate_reactions)
+     1613    0.114    0.000    0.325    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\sim.py:840(_consume_body)
+7317/7304    0.105    0.000    0.156    0.000 C:\Users\ninja\Desktop\Thermobox\venv\Lib\site-packages\llvmlite\binding\ffi.py:210(__call__)
+       30    0.104    0.003    0.819    0.027 C:\Users\ninja\Desktop\Thermobox\thermobox\ecology.py:771(_react_waste_formation)
+       30    0.074    0.002    0.183    0.006 C:\Users\ninja\Desktop\Thermobox\thermobox\body_batch.py:613(choose_body_batch)
+       30    0.065    0.002    1.305    0.043 C:\Users\ninja\Desktop\Thermobox\thermobox\ecology.py:916(_step_formation)
+    27305    0.058    0.000    0.058    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+    49032    0.054    0.000    0.057    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\chem.py:932(<genexpr>)
+55549/55091    0.051    0.000    0.055    0.000 {built-in method builtins.sorted}
+     9137    0.047    0.000    0.047    0.000 {built-in method numpy.asarray}
+       30    0.046    0.002    0.061    0.002 C:\Users\ninja\Desktop\Thermobox\thermobox\ecology.py:697(_diffuse_formation)
+   234277    0.035    0.000    0.037    0.000 {method 'get' of 'dict' objects}
+   288203    0.035    0.000    0.035    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\ecology.py:975(<genexpr>)
+     9199    0.033    0.000    0.069    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\chem.py:505(_reaction)
+    11315    0.032    0.000    0.037    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\ecology.py:415(_store_formation)
+       60    0.030    0.001    0.043    0.001 C:\Users\ninja\Desktop\Thermobox\thermobox\producers.py:460(_emit_compound)
+   147929    0.030    0.000    0.095    0.000 {built-in method builtins.isinstance}
+       30    0.027    0.001    0.058    0.002 C:\Users\ninja\Desktop\Thermobox\thermobox\body_observe.py:61(observe_body_batch)
+       55    0.027    0.000    0.054    0.001 C:\Users\ninja\Desktop\Thermobox\thermobox\body_batch.py:394(prepare)
+    87388    0.027    0.000    0.033    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\chem.py:148(_cid)
+     2697    0.027    0.000    0.034    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\canon_fast.py:35(refine)
+       30    0.025    0.001    2.261    0.075 C:\Users\ninja\Desktop\Thermobox\thermobox\sim.py:2510(step)
+     1552    0.025    0.000    0.129    0.000 C:\Users\ninja\Desktop\Thermobox\thermobox\chem.py:153(_validate)
+   306724    0.024    0.000    0.024    0.000 {built-in method builtins.len}
+    94441    0.023    0.000    0.049    0.000 {built-in method _abc._abc_instancecheck}
+
+

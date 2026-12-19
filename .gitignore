@@ -23,3 +23,8 @@ external_refs/*/
 /reports/body_batch/pytest_*/
 /reports/body_batch/*/pytest_tmp/
 /reports/body_batch/*.pstats
+
+# local build artifacts and baseline snapshots (not for publication)
+dist/
+.w16_base/
+.soil_test_tmp_1/

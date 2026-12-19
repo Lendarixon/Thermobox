@@ -1,0 +1,27 @@
+{
+  "tag": "B2",
+  "level": "hash",
+  "ticks": 500,
+  "fast": null,
+  "hash": {
+    "legacy_cmp_lead_stdout": "",
+    "legacy_cmp_lead_hash": "",
+    "legacy_cmp_lead_n_alive": null,
+    "legacy_cmp_lead_returncode": 1,
+    "legacy_cmp_lead_stderr_tail": "eback (most recent call last):\n  File \"C:\\Users\\ninja\\Desktop\\Thermobox\\scripts\\legacy_cmp_lead.py\", line 4, in <module>\n    s = Sim(WorldConfig(seed=3, width=24, height=24, n_agents=300, max_agents=900))\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\ninja\\Desktop\\Thermobox\\thermobox\\sim.py\", line 297, in __init__\n    if self.body_model not in BODY_MODELS:\n                              ^^^^^^^^^^^\nNameError: name 'BODY_MODELS' is not defined",
+    "pool_legacy_hash": "",
+    "pool_legacy_hash_returncode": 1,
+    "pool_legacy_hash_stderr_tail": ")\n          ^^^^^^^^^^^^^\n  File \"C:\\Users\\ninja\\Desktop\\Thermobox\\scripts\\pool_legacy_hash.py\", line 17, in legacy_hash\n    s = Sim(WorldConfig(seed=3, width=24, height=24, n_agents=300, max_agents=600))\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\ninja\\Desktop\\Thermobox\\thermobox\\sim.py\", line 297, in __init__\n    if self.body_model not in BODY_MODELS:\n                              ^^^^^^^^^^^\nNameError: name 'BODY_MODELS' is not defined",
+    "seconds": 0.9,
+    "reference": {
+      "legacy_cmp_lead_hash": "c7173d98e10e4005a314547fbb340111fb0cbd9f",
+      "legacy_cmp_lead_n_alive": 217,
+      "pool_legacy_hash": "22b3f0d61a5d68c262177f82a3bec10afc982eb0"
+    },
+    "reference_created": false,
+    "match": false
+  },
+  "viability": null,
+  "hash_reference_created": false,
+  "ok": false
+}

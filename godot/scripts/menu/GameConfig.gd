@@ -25,6 +25,15 @@ var world_size: String = "small"
 var preset: String = ""
 var load_path: String = ""
 var blocks_mode: bool = false
+var sandbox_mode: bool = false
+var play_mode: String = "steward" # steward | sandbox | rpg
+
+## AI / LLM Director settings (persisted under [ai] in settings.cfg).
+var ai_backend: String = "offline" # offline | api | gguf
+var ai_api_url: String = "http://localhost:11434/v1"
+var ai_api_key: String = ""
+var ai_model: String = "llama3.2"
+var ai_gguf_path: String = ""
 
 ## Presentation settings (defaults are the values the client ran with before W15).
 var language: String = "en"
@@ -88,12 +97,13 @@ func server_script_path() -> String:
 
 # ---------------------------------------------------------------- world args
 
-func new_world(p_seed: int, p_size: String, p_preset: String = "", p_blocks: bool = false) -> void:
+func new_world(p_seed: int, p_size: String, p_preset: String = "", p_blocks: bool = false, p_sandbox: bool = false) -> void:
 	seed = p_seed
 	world_size = p_size
 	preset = p_preset
 	load_path = ""
 	blocks_mode = p_blocks
+	sandbox_mode = p_sandbox
 	pending_world = true
 
 
@@ -101,6 +111,7 @@ func load_save(path: String) -> void:
 	load_path = path
 	preset = ""
 	blocks_mode = false
+	sandbox_mode = false
 	pending_world = true
 
 
@@ -125,6 +136,8 @@ func server_extra_args() -> PackedStringArray:
 		if blocks_mode:
 			out.append("--flags")
 			out.append("matter_effects,modifiers,blocks")
+		if sandbox_mode:
+			out.append("--sandbox")
 	return out
 
 
@@ -206,6 +219,11 @@ func load_settings() -> void:
 	vsync = bool(cfg.get_value("display", "vsync", vsync))
 	volume = float(cfg.get_value("audio", "volume", volume))
 	camera_sensitivity = float(cfg.get_value("input", "camera_sensitivity", camera_sensitivity))
+	ai_backend = String(cfg.get_value("ai", "backend", ai_backend))
+	ai_api_url = String(cfg.get_value("ai", "api_url", ai_api_url))
+	ai_api_key = String(cfg.get_value("ai", "api_key", ai_api_key))
+	ai_model = String(cfg.get_value("ai", "model", ai_model))
+	ai_gguf_path = String(cfg.get_value("ai", "gguf_path", ai_gguf_path))
 	_apply_language()
 
 
@@ -219,7 +237,23 @@ func save_settings() -> void:
 	cfg.set_value("display", "vsync", vsync)
 	cfg.set_value("audio", "volume", volume)
 	cfg.set_value("input", "camera_sensitivity", camera_sensitivity)
+	cfg.set_value("ai", "backend", ai_backend)
+	cfg.set_value("ai", "api_url", ai_api_url)
+	cfg.set_value("ai", "api_key", ai_api_key)
+	cfg.set_value("ai", "model", ai_model)
+	cfg.set_value("ai", "gguf_path", ai_gguf_path)
 	cfg.save(SETTINGS_PATH)
+
+
+func ai_config_dict() -> Dictionary:
+	return {
+		"backend": ai_backend,
+		"api_url": ai_api_url,
+		"api_key": ai_api_key,
+		"model": ai_model,
+		"gguf_path": ai_gguf_path,
+		"lang": language,
+	}
 
 
 func set_language(code: String) -> void:
@@ -258,8 +292,12 @@ func apply_render_scale() -> void:
 	var vp := get_tree().get_first_node_in_group("render_viewport") as SubViewport
 	if vp == null:
 		return
+	var s := clampf(render_scale, 0.35, 1.0)
+	var parent_svc := vp.get_parent() as SubViewportContainer
+	if parent_svc != null and parent_svc.stretch:
+		vp.scaling_3d_scale = s
+		return
 	var win := DisplayServer.window_get_size()
 	if win.x <= 0 or win.y <= 0:
 		return
-	var s := clampf(render_scale, 0.35, 1.0)
 	vp.size = Vector2i(maxi(1, int(float(win.x) * s)), maxi(1, int(float(win.y) * s)))

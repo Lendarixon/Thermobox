@@ -8,10 +8,10 @@ extends Node3D
 const BODY_LOD_DIST_M: float = 220.0
 const BADGE_MIN_DIST_M: float = 12.0
 const MAX_3D_BODIES: int = 64
-const NEUTRAL_BODY_COLOR := Color(0.5, 0.5, 0.5, 1.0) # нет данных (нейтральный серый)
+const NEUTRAL_BODY_COLOR := Color(0.28, 0.86, 0.78, 1.0)
 const MASS_SCALE_MIN: float = 0.72
 const MASS_SCALE_MAX: float = 1.38
-const MARKER_SCREEN_FRAC: float = 0.020
+const MARKER_SCREEN_FRAC: float = 0.0115
 const BEACON_HEIGHT_UNITS: float = 1.8
 
 var _ref_mass_kg: float = 1.0
@@ -56,7 +56,12 @@ func _ensure_initialized() -> void:
 	_badge_mm = MultiMesh.new()
 	_badge_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_badge_mm.use_colors = true
-	_badge_mm.mesh = _build_beacon_mesh()
+	var orb := SphereMesh.new()
+	orb.radius = 0.55
+	orb.height = 1.1
+	orb.radial_segments = 12
+	orb.rings = 6
+	_badge_mm.mesh = orb
 	_badge_mm.instance_count = 0
 
 	_badge_mat = StandardMaterial3D.new()
@@ -149,7 +154,7 @@ func _marker_color_from_data(ad: Dictionary, base_col: Color) -> Color:
 	var luma: float = base_col.r * 0.2126 + base_col.g * 0.7152 + base_col.b * 0.0722
 	var desat := Color(luma, luma, luma, 1.0)
 	var sat_col: Color = desat.lerp(base_col, lerpf(0.35, 1.0, e_frac))
-	var val_scale: float = lerpf(0.30, 1.0, sqrt(e_frac))
+	var val_scale: float = lerpf(0.40, 1.18, sqrt(e_frac))
 	return Color(sat_col.r * val_scale, sat_col.g * val_scale, sat_col.b * val_scale, 1.0)
 
 
@@ -181,12 +186,10 @@ func _agent_target_xz(ad: Dictionary) -> Vector2:
 	)
 
 
-func _sample_ground_y(xz: Vector2) -> float:
+func _sample_ground_pos(xz: Vector2) -> Vector3:
 	if _relief != null:
-		return _relief.height_m(xz.x, xz.y, 4)
-	if _field == null:
-		return TerrainField.WATER_SURFACE_M
-	return _field.height_m(xz.x, xz.y, 4)
+		return _relief.sphere_pos(xz.x, xz.y, 4)
+	return Vector3(xz.x, TerrainField.WATER_SURFACE_M, xz.y)
 
 
 func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false) -> void:
@@ -225,7 +228,7 @@ func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false)
 			if snap:
 				rec["cur_xz"] = target_xz
 				rec["last_xz"] = target_xz
-				rec["cur_pos"] = Vector3(target_xz.x, _sample_ground_y(target_xz), target_xz.y)
+				rec["cur_pos"] = _sample_ground_pos(target_xz)
 			var delta_xz: Vector2 = target_xz - prev_xz
 			if delta_xz.length_squared() > 0.04:
 				var new_yaw: float = atan2(delta_xz.x, delta_xz.y)
@@ -236,7 +239,7 @@ func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false)
 			rec["idx"] = int(ad.get("idx", rec.get("idx", 0)))
 			rec["color"] = col
 		else:
-			var y: float = _sample_ground_y(target_xz)
+			var init_pos: Vector3 = _sample_ground_pos(target_xz)
 			var init_yaw: float = float(absi(aid * 97) % 628) * 0.01
 			_agents[aid] = {
 				"id": aid,
@@ -245,7 +248,7 @@ func sync_agents(agents_list: Array, tick_duration_s: float, snap: bool = false)
 				"target_xz": target_xz,
 				"cur_xz": target_xz,
 				"last_xz": target_xz,
-				"cur_pos": Vector3(target_xz.x, y, target_xz.y),
+				"cur_pos": init_pos,
 				"yaw": init_yaw,
 				"cur_yaw": init_yaw,
 				"data": ad,
@@ -293,10 +296,12 @@ func update_visuals(delta: float, cam_pos: Vector3, cam_fov_deg: float = 70.0, e
 		var last_xz: Vector2 = rec.get("last_xz", cur_xz) as Vector2
 		var step_dist: float = cur_xz.distance_to(last_xz)
 		rec["last_xz"] = cur_xz
-		var y: float = _sample_ground_y(cur_xz)
-		var pos := Vector3(cur_xz.x, y, cur_xz.y)
+		var pos: Vector3 = rec.get("cur_pos", Vector3.ZERO) as Vector3
+		if step_dist > 0.05 or pos.length_squared() < 1.0:
+			pos = _sample_ground_pos(cur_xz)
 		rec["cur_xz"] = cur_xz
 		rec["cur_pos"] = pos
+		var up_dir: Vector3 = pos.normalized() if pos.length_squared() > 1.0 else Vector3.UP
 
 		var cur_yaw: float = lerp_angle(float(rec.get("cur_yaw", rec["yaw"])), float(rec["yaw"]), clampf(delta * 10.0, 0.0, 1.0))
 		rec["cur_yaw"] = cur_yaw
@@ -311,7 +316,10 @@ func update_visuals(delta: float, cam_pos: Vector3, cam_fov_deg: float = 70.0, e
 				rec["body_node"] = bn
 			bn.visible = true
 			bn.position = pos
-			bn.rotation.y = cur_yaw
+			var ref_v: Vector3 = Vector3.FORWARD if absf(up_dir.y) > 0.96 else Vector3.UP
+			var east_v: Vector3 = ref_v.cross(up_dir).normalized()
+			var north_v: Vector3 = up_dir.cross(east_v).normalized()
+			bn.basis = Basis(east_v, up_dir, north_v).rotated(up_dir, cur_yaw)
 			_animate_agent_body(rec, bn, delta, step_dist)
 			_update_agent_overlays(rec, bn, int(aid_v), dist)
 			active_3d += 1
@@ -339,7 +347,9 @@ func update_visuals(delta: float, cam_pos: Vector3, cam_fov_deg: float = 70.0, e
 		var m_scale: float = float(bi.get("mass_scale", 1.0))
 		var s: float = maxf(d * base_screen_k, 0.28 if above else 0.65) * m_scale
 		var y_off: float = (float(bi.get("head_y", 1.7)) + 1.45 + s * 0.65) if above else (s * 0.85)
-		var p: Vector3 = (bi["pos"] as Vector3) + Vector3(0.0, y_off, 0.0)
+		var base_p: Vector3 = bi["pos"] as Vector3
+		var r_up: Vector3 = base_p.normalized() if base_p.length_squared() > 1.0 else Vector3.UP
+		var p: Vector3 = base_p + r_up * y_off
 		var xform := Transform3D(Basis.from_scale(Vector3(s, s, s)), p)
 		_badge_mm.set_instance_transform(i, xform)
 		_badge_mm.set_instance_color(i, bi["color"] as Color)

@@ -1,0 +1,32 @@
+{
+ "tag": "smoke_floor",
+ "ok": true,
+ "ticks": 60,
+ "play_args": [],
+ "seeds": [
+  {
+   "seed": 1,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 301,
+   "max_agents": 2400,
+   "ticks": 64,
+   "alive_end": 301,
+   "alive_min": 301,
+   "births": 0,
+   "deaths": 0,
+   "trades": 51,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 32,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 6.19,
+   "wall_s": 10.3
+  }
+ ],
+ "ui": {},
+ "wall_s": 10.7
+}

@@ -40,7 +40,8 @@ func configure_camera(cam: Camera3D) -> void:
 		cam.attributes = attrs
 	attrs.exposure_sensitivity = 100.0
 	attrs.exposure_multiplier = 1.0
-	attrs.auto_exposure_enabled = true
+	if RenderingServer.get_current_rendering_method() != "gl_compatibility":
+		attrs.auto_exposure_enabled = true
 	attrs.auto_exposure_min_sensitivity = AUTO_EXPOSURE_MIN_ISO
 	attrs.auto_exposure_max_sensitivity = AUTO_EXPOSURE_MAX_ISO
 	attrs.auto_exposure_speed = ADAPT_RATE

@@ -33,6 +33,8 @@ from . import matter_effects
 from . import materials
 from . import mechanisms
 from . import optics
+from . import neural_curator
+from .ai_director import AIDirector
 from . import planet_gen
 from .sim import Sim
 from .terrain import BIOME_NAMES, ZONE_NAMES
@@ -939,11 +941,25 @@ def reconstruct_chunk(
 class WorldSession:
     """High-level Godot-facing wrapper around `Sim` with chronicle & local chunk deltas."""
 
-    def __init__(self, sim: Sim, world_seed: int | None = None, flags: str | tuple[str, ...] | list[str] | None = None):
+    def __init__(
+        self,
+        sim: Sim,
+        world_seed: int | None = None,
+        flags: str | tuple[str, ...] | list[str] | None = None,
+        sandbox: bool = False,
+    ):
         self.sim = sim
         self.world_seed = int(world_seed if world_seed is not None else getattr(sim.cfg, "seed", 1))
         self.chem_hash = chem_fingerprint(sim)
         self._flags = flags
+        self.sandbox_mode: bool = bool(sandbox)
+        self.steward_energy: float = 100.0
+        self.steward_energy_max: float = 200.0
+        self._equilibrium_streak: int = 0
+        self._completed_milestones: set[str] = set()
+        self._newly_completed_milestones: list[dict[str, Any]] = []
+        self.ai_director = AIDirector()
+        self._genesis_lore: dict[str, Any] | None = None
         self.lineage: dict[int, int] = {}
         self.lineage_parents: dict[int, list[int]] = {}
         self.founder: dict[int, int] = {}
@@ -982,6 +998,7 @@ class WorldSession:
         with_player: bool = True,
         extra_args: list[str] | None = None,
         flags: str | tuple[str, ...] | list[str] | None = None,
+        sandbox: bool = False,
     ) -> "WorldSession":
         """Create a playable world using the standard `play.py` configuration builder."""
         import play
@@ -1002,7 +1019,7 @@ class WorldSession:
             sim = Sim(cfg, thermodynamics=cfg.thermodynamics)
             if post_tokens:
                 _attach_world_flags(sim, post_tokens)
-            return cls(sim, world_seed=int(seed), flags=flags)
+            return cls(sim, world_seed=int(seed), flags=flags, sandbox=sandbox)
 
         parser = play.build_parser()
         argv = ["--seed", str(seed), "--size", str(size)]
@@ -1021,7 +1038,7 @@ class WorldSession:
             game.sim.player = None
         if post_tokens:
             _attach_world_flags(game.sim, post_tokens)
-        return cls(game.sim, world_seed=int(seed), flags=flags)
+        return cls(game.sim, world_seed=int(seed), flags=flags, sandbox=sandbox)
 
     @classmethod
     def from_sim(cls, sim: Sim) -> "WorldSession":
@@ -1059,6 +1076,13 @@ class WorldSession:
             "bridge_escrow": escrow,
             "bridge_creative_H": float(getattr(self.sim, "_bridge_creative_H", 0.0)),
             "bridge_mineral_H": float(getattr(self.sim, "_bridge_mineral_H", 0.0)),
+            "steward": {
+                "sandbox": bool(self.sandbox_mode),
+                "energy": float(self.steward_energy),
+                "max_energy": float(self.steward_energy_max),
+                "equilibrium_streak": int(self._equilibrium_streak),
+                "completed_milestones": sorted(self._completed_milestones),
+            },
         }
         if c_atoms is not None:
             meta["bridge_creative_atoms"] = [float(x) for x in np.asarray(c_atoms, dtype=np.float64).tolist()]
@@ -1119,6 +1143,13 @@ class WorldSession:
                     sim._bridge_creative_H = c_h
                 if m_h != 0.0:
                     sim._bridge_mineral_H = m_h
+            st_meta = meta.get("steward")
+            if isinstance(st_meta, dict):
+                session.sandbox_mode = bool(st_meta.get("sandbox", False))
+                session.steward_energy = float(st_meta.get("energy", 100.0))
+                session.steward_energy_max = float(st_meta.get("max_energy", 200.0))
+                session._equilibrium_streak = int(st_meta.get("equilibrium_streak", 0))
+                session._completed_milestones = {str(x) for x in st_meta.get("completed_milestones", [])}
         return session
 
     def _replace_with(self, other: "WorldSession") -> dict[str, Any]:
@@ -1143,6 +1174,12 @@ class WorldSession:
         self.tracker = other.tracker
         self._event_cursor = len(self.sim.events)
         self._seen_trade_keys = set()
+        self.sandbox_mode = bool(other.sandbox_mode)
+        self.steward_energy = float(other.steward_energy)
+        self.steward_energy_max = float(other.steward_energy_max)
+        self._equilibrium_streak = int(other._equilibrium_streak)
+        self._completed_milestones = set(other._completed_milestones)
+        self._newly_completed_milestones = list(other._newly_completed_milestones)
         return self.status_summary()
 
     def load_in_place(self, path: str | Path) -> dict[str, Any]:
@@ -1438,7 +1475,123 @@ class WorldSession:
             self.sim.step()
             self._sync_lineage()
             self._collect_tick_telemetry(prev_pid, _queued_act if k == 0 else None)
+            if not self.sandbox_mode:
+                self.steward_energy = min(self.steward_energy_max, self.steward_energy + 1.5)
+            self._evaluate_steward_milestones()
         return self.status_summary()
+
+    def _steward_milestone_specs(self) -> list[tuple[str, int, float]]:
+        return [
+            ("first_spark", 100, 25.0),
+            ("first_barter", 15, 30.0),
+            ("gen_3", 3, 35.0),
+            ("market_pulse", 100, 40.0),
+            ("gen_6", 6, 50.0),
+            ("equilibrium", 30, 75.0),
+        ]
+
+    def _evaluate_steward_milestones(self) -> None:
+        a = self.sim.a
+        alive_idx = np.flatnonzero(a["alive"])
+        alive_n = int(len(alive_idx))
+        if alive_n >= 120:
+            self._equilibrium_streak += 1
+        else:
+            self._equilibrium_streak = 0
+        gens = [self.generation_of(int(a["id"][i])) for i in alive_idx.tolist()]
+        max_gen = max(gens, default=0)
+        trades_n = int(getattr(self.sim, "trades_total", 0))
+        progress_map = {
+            "first_spark": alive_n,
+            "first_barter": trades_n,
+            "gen_3": max_gen,
+            "market_pulse": trades_n,
+            "gen_6": max_gen,
+            "equilibrium": self._equilibrium_streak,
+        }
+        for mid, target, reward in self._steward_milestone_specs():
+            if mid in self._completed_milestones:
+                continue
+            if progress_map.get(mid, 0) >= target:
+                self._completed_milestones.add(mid)
+                if not self.sandbox_mode:
+                    self.steward_energy = min(self.steward_energy_max, self.steward_energy + reward)
+                w = max(1, int(self.sim.cfg.width))
+                h = max(1, int(self.sim.cfg.height))
+                cell_edge = float(getattr(self.sim.eco, "cell_edge_m", 1000.0))
+                if len(alive_idx) > 0:
+                    cx = int(a["x"][alive_idx[0]])
+                    cy = int(a["y"][alive_idx[0]])
+                else:
+                    cx, cy = w // 2, h // 2
+                ev = {
+                    "tick": int(self.sim.tick),
+                    "type": "milestone",
+                    "milestone_id": mid,
+                    "reward": float(reward),
+                    "cx": cx,
+                    "cy": cy,
+                    "x_m": (cx + 0.5) * cell_edge,
+                    "z_m": (cy + 0.5) * cell_edge,
+                }
+                self._newly_completed_milestones.append(ev)
+                self.chronicle.append(ev)
+                if len(self.chronicle) > 4096:
+                    self.chronicle = self.chronicle[-4096:]
+
+    def _dominant_limiting_element(self) -> str:
+        a = self.sim.a
+        alive_idx = np.flatnonzero(a["alive"])
+        if len(alive_idx) == 0 or "body" not in a or "body_birth" not in a:
+            return ""
+        syms = list(self.sim.chem.element_symbols[:int(self.sim.cfg.n_elements)])
+        counts: dict[str, int] = {}
+        for idx in alive_idx.tolist():
+            _, phi, lim = body_status(a["body"][idx], a["body_birth"][idx])
+            if phi < 0.9995 and 0 <= int(lim) < len(syms):
+                sym = syms[int(lim)]
+                counts[sym] = counts.get(sym, 0) + 1
+        if not counts:
+            return ""
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+
+    def _steward_summary(self) -> dict[str, Any]:
+        a = self.sim.a
+        alive_idx = np.flatnonzero(a["alive"])
+        alive_n = int(len(alive_idx))
+        gens = [self.generation_of(int(a["id"][i])) for i in alive_idx.tolist()]
+        max_gen = max(gens, default=0)
+        trades_n = int(getattr(self.sim, "trades_total", 0))
+        progress_map = {
+            "first_spark": alive_n,
+            "first_barter": trades_n,
+            "gen_3": max_gen,
+            "market_pulse": trades_n,
+            "gen_6": max_gen,
+            "equilibrium": self._equilibrium_streak,
+        }
+        ms_list: list[dict[str, Any]] = []
+        for mid, target, reward in self._steward_milestone_specs():
+            done = mid in self._completed_milestones
+            prog = target if done else min(target, int(progress_map.get(mid, 0)))
+            ms_list.append({
+                "id": mid,
+                "done": done,
+                "progress": prog,
+                "target": target,
+                "reward": float(reward),
+            })
+        return {
+            "energy": float(self.steward_energy),
+            "max_energy": float(self.steward_energy_max),
+            "sandbox": bool(self.sandbox_mode),
+            "limiting_element": self._dominant_limiting_element(),
+            "equilibrium_streak": int(self._equilibrium_streak),
+            "milestones": ms_list,
+            "completed_count": len(self._completed_milestones),
+            "total_count": len(ms_list),
+            "just_completed": list(self._newly_completed_milestones[-4:]),
+        }
 
     def _star_T_eff_K(self) -> float:
         geo = self._geo_layer()
@@ -1552,6 +1705,7 @@ class WorldSession:
             },
             "recent_milestones": _json_scalar(self.milestones[-12:]),
             "block_stats": self._block_stats_summary(),
+            "steward": self._steward_summary(),
         }
 
     def overworld_snapshot(self) -> dict[str, Any]:
@@ -2965,6 +3119,295 @@ class WorldSession:
             "deposits": records,
         }
 
+    def ai_lore(self, refresh: bool = False, mode: str = "steward") -> dict[str, Any]:
+        """Return neural world score + AI-generated genesis lore / dynamic chapter."""
+        geo = self._geo_layer()
+        pl = geo.planet if (geo is not None and isinstance(geo.planet, dict)) else {}
+        tr = geo.terrain if (geo is not None and isinstance(geo.terrain, dict)) else {}
+        n_score = neural_curator.score_world(pl, tr)
+        solvent = pl.get("solvent", {}) if isinstance(pl.get("solvent"), dict) else {}
+        life = pl.get("life", {}) if isinstance(pl.get("life"), dict) else {}
+        world_meta = {
+            "seed": int(self.world_seed),
+            "star_T_eff_K": self._star_T_eff_K(),
+            "mean_T_K": float(pl.get("mean_T_K") or 285.0),
+            "solvent": str(solvent.get("formula", solvent.get("name", "H2O"))),
+            "life_element": str(life.get("symbol", life.get("element", "C"))),
+            "limiting_element": self._dominant_limiting_element(),
+        }
+        if self._genesis_lore is None or not refresh:
+            if self._genesis_lore is None:
+                self._genesis_lore = self.ai_director.generate_genesis_lore(world_meta, n_score, mode=mode)
+            return dict(self._genesis_lore)
+        a = self.sim.a
+        alive_idx = np.flatnonzero(a["alive"])
+        gens = [self.generation_of(int(a["id"][i])) for i in alive_idx.tolist()]
+        telemetry = {
+            "alive": int(len(alive_idx)),
+            "trades_total": int(getattr(self.sim, "trades_total", 0)),
+            "deaths": int(getattr(self.sim, "deaths", 0)),
+            "max_generation": max(gens, default=0),
+            "limiting_element": world_meta["limiting_element"],
+            "mean_energy": float(a["energy"][alive_idx].mean()) if len(alive_idx) else 0.0,
+        }
+        chapter = self.ai_director.generate_chapter(
+            world_meta, n_score, telemetry, self.chronicle[-10:], mode=mode
+        )
+        if self._genesis_lore is not None and "planet_name" in self._genesis_lore:
+            chapter["planet_name"] = self._genesis_lore["planet_name"]
+        self._genesis_lore = chapter
+        return dict(chapter)
+
+    def bio_grid(self) -> dict[str, Any]:
+        """Lightweight 2D biomass grid for incremental Observer terrain updates."""
+        s = self.sim
+        w, h = int(s.cfg.width), int(s.cfg.height)
+        pm = float(getattr(s.eco, "parcel_moles", 0.0) or parcel_moles())
+        bio_masses = np.array([float(s.chem.mass(int(cid))) for cid in s.eco.bio_cids], dtype=np.float64)
+        bio_slot_kg = np.asarray(s.eco.bio, dtype=np.float64) * bio_masses[None, :] * (pm / 1000.0)
+        bio_kg_grid = bio_slot_kg.sum(axis=1).reshape(h, w)
+        return {
+            "schema": "thermobox.bio_grid.v1",
+            "tick": int(s.tick),
+            "bio_kg": np.round(bio_kg_grid, 4).tolist(),
+        }
+
+    def _record_steward_boundary(
+        self,
+        delta_mass: float = 0.0,
+        delta_atoms: np.ndarray | None = None,
+        delta_energy: float = 0.0,
+    ) -> None:
+        s = self.sim
+        if delta_mass != 0.0 and hasattr(s, "_mass_initial"):
+            s._mass_initial = float(s._mass_initial) + float(delta_mass)
+        if delta_atoms is not None and hasattr(s, "body_boundary"):
+            n_e = int(s.cfg.n_elements)
+            s.body_boundary = np.asarray(s.body_boundary, dtype=np.float64) + np.asarray(delta_atoms, dtype=np.float64)[:n_e]
+        if delta_energy != 0.0 and hasattr(s, "_energy_boundary"):
+            s._energy_boundary = float(s._energy_boundary) + float(delta_energy)
+
+    def steward_action(
+        self,
+        tool: str,
+        x_m: float,
+        z_m: float,
+        sandbox: bool | None = None,
+    ) -> dict[str, Any]:
+        """Execute a God-Sim Steward intervention at world coordinates (x_m, z_m)."""
+        s = self.sim
+        w, h = int(s.cfg.width), int(s.cfg.height)
+        cell_edge = float(getattr(s.eco, "cell_edge_m", 1000.0))
+        cx = max(0, min(w - 1, int(float(x_m) / max(1.0, cell_edge))))
+        cy = max(0, min(h - 1, int(float(z_m) / max(1.0, cell_edge))))
+        cell = cy * w + cx
+        tool_name = str(tool).strip().lower()
+        is_sandbox = self.sandbox_mode if sandbox is None else bool(sandbox)
+
+        costs = {
+            "seed_nutrients": 25.0,
+            "thermal_pulse": 20.0,
+            "spawn_founder": 40.0,
+            "reclaim": 0.0,
+        }
+        if tool_name not in costs:
+            raise ValueError(f"unknown steward tool: {tool!r}")
+
+        cost = 0.0 if is_sandbox else costs[tool_name]
+        if cost > 0.0 and self.steward_energy + 1e-9 < cost:
+            return {
+                "applied": False,
+                "tool": tool_name,
+                "reason": "insufficient_energy",
+                "cx": cx,
+                "cy": cy,
+                "x_m": float(x_m),
+                "z_m": float(z_m),
+                "steward": self._steward_summary(),
+                "status": self.status_summary(),
+            }
+
+        geo = self._geo_layer()
+        if geo is not None and isinstance(geo.terrain, dict) and "water" in geo.terrain:
+            water_grid = geo.terrain["water"]
+            if bool(water_grid[cy, cx]):
+                return {
+                    "applied": False,
+                    "tool": tool_name,
+                    "reason": "water_cell",
+                    "cx": cx,
+                    "cy": cy,
+                    "x_m": float(x_m),
+                    "z_m": float(z_m),
+                    "steward": self._steward_summary(),
+                    "status": self.status_summary(),
+                }
+
+        n_e = int(s.cfg.n_elements)
+        elem_mass = np.asarray(s.chem.elem_mass, dtype=np.float64)[:n_e]
+        s.eco._ensure_atom_counts()
+        atom_counts = s.eco._atom_counts
+        H_arr = s._formation_array() if hasattr(s, "_formation_array") else None
+
+        reason = "ok"
+        applied = True
+
+        if tool_name == "seed_nutrients":
+            add_stock = np.zeros(n_e, dtype=np.float64)
+            n_bio_e = min(6, n_e)
+            add_stock[:n_bio_e] = 8.0
+            s.eco.stock[cell, :n_e] += add_stock
+            delta_atoms = add_stock.copy()
+            delta_mass = float(add_stock @ elem_mass)
+            delta_H = 0.0
+
+            # Also seed producer biomass in slot 0 so flora & grazers respond immediately
+            bio_add = 4.0
+            s.eco.bio[cell, 0] = float(s.eco.bio[cell, 0]) + bio_add
+            bio_cid = int(s.eco.bio_cids[0])
+            delta_atoms += bio_add * np.asarray(atom_counts[bio_cid], dtype=np.float64)[:n_e]
+            delta_mass += bio_add * float(s.chem.mass(bio_cid))
+            if H_arr is not None and 0 <= bio_cid < len(H_arr):
+                delta_H += bio_add * float(H_arr[bio_cid])
+            self._record_steward_boundary(delta_mass=delta_mass, delta_atoms=delta_atoms, delta_energy=delta_H)
+
+        elif tool_name == "thermal_pulse":
+            ms = getattr(s, "matter_state", None)
+            if ms is not None and hasattr(ms, "cell_temp"):
+                ms.cell_temp[cell] = min(650.0, float(ms.cell_temp[cell]) + 35.0)
+            cs = getattr(s, "climate_state", None)
+            if cs is not None and hasattr(cs, "T_surf"):
+                cs.T_surf[cy, cx] = min(650.0, float(cs.T_surf[cy, cx]) + 35.0)
+            if geo is not None and isinstance(geo.terrain, dict) and "temperature_K" in geo.terrain:
+                geo.terrain["temperature_K"][cy, cx] = min(650.0, float(geo.terrain["temperature_K"][cy, cx]) + 35.0)
+            self.cell_temp_offsets[(cx, cy)] = min(300.0, float(self.cell_temp_offsets.get((cx, cy), 0.0)) + 35.0)
+
+        elif tool_name == "spawn_founder":
+            dead_slots = np.flatnonzero(~s.a["alive"])
+            if len(dead_slots) == 0:
+                return {
+                    "applied": False,
+                    "tool": tool_name,
+                    "reason": "population_cap",
+                    "cx": cx,
+                    "cy": cy,
+                    "x_m": float(x_m),
+                    "z_m": float(z_m),
+                    "steward": self._steward_summary(),
+                    "status": self.status_summary(),
+                }
+            slot = int(dead_slots[0])
+            alive_slots = np.flatnonzero(s.a["alive"])
+            new_id = int(s.a["id"].max()) + 1 if s.a["id"].size > 0 else 1
+            if len(alive_slots) > 0:
+                best_src = int(alive_slots[int(np.argmax(s.a["energy"][alive_slots]))])
+                for key, arr in s.a.items():
+                    arr[slot] = arr[best_src].copy() if isinstance(arr[best_src], np.ndarray) else arr[best_src]
+            else:
+                s.a["health"][slot] = 1.0
+                s.a["energy"][slot] = 10.0
+                if "body_birth" in s.a and "body" in s.a:
+                    s.a["body"][slot] = np.maximum(s.a["body_birth"][slot], 0.1)
+            s.a["alive"][slot] = True
+            s.a["is_player"][slot] = False
+            s.a["id"][slot] = new_id
+            s.a["parent"][slot] = -1
+            s.a["born"][slot] = int(s.tick)
+            s.a["x"][slot] = cx
+            s.a["y"][slot] = cy
+            s.a["age_ticks"][slot] = 0
+            s.a["kills"][slot] = 0
+            s.a["attacked_by"][slot] = -1
+            s.a["inv_cid"][slot] = -1
+            s.a["inv_qty"][slot] = 0.0
+            s.a["inv_age"][slot] = 0
+            if "body_birth" in s.a and "body" in s.a:
+                s.a["body"][slot] = s.a["body_birth"][slot].copy()
+            s.a["energy"][slot] = max(float(s.a["energy"][slot]), 10.0)
+            if hasattr(s, "rng"):
+                s.a["genome"][slot] = np.clip(
+                    s.a["genome"][slot].astype(np.float64) * (1.0 + s.rng.normal(0.0, 0.04, size=s.a["genome"][slot].shape)),
+                    0.1,
+                    10.0,
+                )
+
+            delta_atoms = s.a["body"][slot][:n_e].astype(np.float64) if "body" in s.a else np.zeros(n_e, dtype=np.float64)
+            delta_mass = float(delta_atoms @ elem_mass)
+            delta_energy = float(s.a["energy"][slot])
+            self._record_steward_boundary(delta_mass=delta_mass, delta_atoms=delta_atoms, delta_energy=delta_energy)
+            self._sync_lineage()
+
+        elif tool_name == "reclaim":
+            bio_row = s.eco.bio[cell]
+            waste_row = s.eco.waste_qty[cell]
+            total_avail = float(bio_row.sum() + waste_row.sum())
+            if total_avail <= 0.1:
+                return {
+                    "applied": False,
+                    "tool": tool_name,
+                    "reason": "nothing_to_reclaim",
+                    "cx": cx,
+                    "cy": cy,
+                    "x_m": float(x_m),
+                    "z_m": float(z_m),
+                    "steward": self._steward_summary(),
+                    "status": self.status_summary(),
+                }
+            delta_atoms = np.zeros(n_e, dtype=np.float64)
+            delta_mass = 0.0
+            delta_H = 0.0
+            for k in range(len(bio_row)):
+                take_b = float(bio_row[k]) * 0.25
+                if take_b > 0.0:
+                    s.eco.bio[cell, k] -= take_b
+                    bcid = int(s.eco.bio_cids[k])
+                    delta_atoms -= take_b * np.asarray(atom_counts[bcid], dtype=np.float64)[:n_e]
+                    delta_mass -= take_b * float(s.chem.mass(bcid))
+                    if H_arr is not None and 0 <= bcid < len(H_arr):
+                        delta_H -= take_b * float(H_arr[bcid])
+            for k in range(len(waste_row)):
+                wcid = int(s.eco.waste_cid[cell, k])
+                take_w = float(waste_row[k]) * 0.25
+                if wcid >= 0 and take_w > 0.0:
+                    s.eco.waste_qty[cell, k] -= take_w
+                    delta_atoms -= take_w * np.asarray(atom_counts[wcid], dtype=np.float64)[:n_e]
+                    delta_mass -= take_w * float(s.chem.mass(wcid))
+                    if H_arr is not None and 0 <= wcid < len(H_arr):
+                        delta_H -= take_w * float(H_arr[wcid])
+                    if float(s.eco.waste_qty[cell, k]) <= 1e-9:
+                        s.eco.waste_cid[cell, k] = -1
+                        s.eco.waste_qty[cell, k] = 0.0
+            self._record_steward_boundary(delta_mass=delta_mass, delta_atoms=delta_atoms, delta_energy=delta_H)
+            if not is_sandbox:
+                self.steward_energy = min(self.steward_energy_max, self.steward_energy + 20.0)
+
+        if cost > 0.0 and applied:
+            self.steward_energy = max(0.0, self.steward_energy - cost)
+
+        self.chronicle.append({
+            "tick": int(s.tick),
+            "type": "steward",
+            "tool": tool_name,
+            "cx": cx,
+            "cy": cy,
+            "x_m": float(x_m),
+            "z_m": float(z_m),
+        })
+        if len(self.chronicle) > 4096:
+            self.chronicle = self.chronicle[-4096:]
+
+        return {
+            "applied": applied,
+            "tool": tool_name,
+            "reason": reason,
+            "cx": cx,
+            "cy": cy,
+            "x_m": float(x_m),
+            "z_m": float(z_m),
+            "steward": self._steward_summary(),
+            "status": self.status_summary(),
+        }
+
     def rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         """Handle a single JSON RPC command from Godot."""
         cmd = str(req.get("cmd", "")).strip().lower()
@@ -2976,6 +3419,31 @@ class WorldSession:
             return {"ok": True, "data": self.step(int(req.get("ticks", 1)))}
         if cmd == "overworld":
             return {"ok": True, "data": self.overworld_snapshot()}
+        if cmd == "bio_grid":
+            return {"ok": True, "data": self.bio_grid()}
+        if cmd == "ai_configure":
+            return {"ok": True, "data": self.ai_director.configure(req)}
+        if cmd == "ai_lore":
+            return {"ok": True, "data": self.ai_lore(refresh=bool(req.get("refresh", False)), mode=str(req.get("mode", "steward")))}
+        if cmd == "curate_world":
+            return {
+                "ok": True,
+                "data": neural_curator.curate_best_seed(
+                    base_seed=int(req.get("base_seed", 1)),
+                    n_candidates=int(req.get("n_candidates", 6)),
+                    size=str(req.get("size", "small")),
+                ),
+            }
+        if cmd == "steward_action":
+            return {
+                "ok": True,
+                "data": self.steward_action(
+                    str(req["tool"]),
+                    float(req["x_m"]),
+                    float(req["z_m"]),
+                    sandbox=req.get("sandbox"),
+                ),
+            }
         if cmd == "agents_all":
             return {"ok": True, "data": self.agents_all()}
         if cmd == "events_since":

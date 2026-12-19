@@ -1,0 +1,71 @@
+{
+ "tag": "v_B2",
+ "ok": true,
+ "ticks": 400,
+ "play_args": [],
+ "seeds": [
+  {
+   "seed": 1,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 190,
+   "max_agents": 756,
+   "ticks": 400,
+   "alive_end": 177,
+   "alive_min": 163,
+   "births": 293,
+   "deaths": 306,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 208,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 78.67,
+   "wall_s": 5.1
+  },
+  {
+   "seed": 2,
+   "ok": true,
+   "errors": [],
+   "n_agents_start": 205,
+   "max_agents": 816,
+   "ticks": 400,
+   "alive_end": 203,
+   "alive_min": 173,
+   "births": 295,
+   "deaths": 297,
+   "trades": 0,
+   "player_alive": true,
+   "generation": 1,
+   "save_load": {
+    "tick": 208,
+    "same_tick": true,
+    "same_state": true
+   },
+   "tps": 65.96,
+   "wall_s": 6.1
+  }
+ ],
+ "ui": {
+  "sdl": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Headless UI: 300 frames, tick 300"
+   ]
+  },
+  "tui": {
+   "ok": true,
+   "rc": 0,
+   "tail": [
+    "Z rest, S store, X rules, P autopilot, F1 help, Space pause, 1-5/+/- speed, F5/F9 save/load, Q quit",
+    "Menus: Up/Down or W/S + Enter; Esc cancels. Numbers: Backspace edits default.",
+    "Headless UI: 12 frames, tick 12"
+   ]
+  }
+ },
+ "wall_s": 11.7
+}

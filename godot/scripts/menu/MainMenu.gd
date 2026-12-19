@@ -8,6 +8,7 @@ extends Control
 ## Observer.tscn; the Observer starts the Python server with those parameters.
 
 const OBSERVER_SCENE := "res://scenes/Observer.tscn"
+const RPG_SCENE := "res://scenes/Main.tscn"
 const SETTINGS_SCENE := "res://scenes/SettingsPanel.tscn"
 const PRESETS_PY := "res://../thermobox/presets.py"
 const CREDITS_TXT := "res://assets/CREDITS_CC0.txt"
@@ -20,11 +21,14 @@ const SIZES: Array[String] = ["small", "medium"]
 var _seed_edit: LineEdit
 var _size_opt: OptionButton
 var _agents_opt: OptionButton
+var _mode_opt: OptionButton
 var _ref_btn: Button
 var _load_btn: Button
 var _saves_panel: PanelContainer
 var _saves_list: VBoxContainer
 var _credits_panel: PanelContainer
+var _compass_panel: PanelContainer
+var _compass_list: VBoxContainer
 var _status: Label
 var _busy: bool = false
 var _shot_path: String = ""
@@ -66,6 +70,7 @@ func _start_world_from_args() -> void:
 	var p_size := SIZES[maxi(0, _size_opt.selected)]
 	var p_preset := ""
 	var p_blocks := _agents_opt.selected == 1
+	var p_sandbox := _mode_opt.selected == 1
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--seed=") and arg.substr(7).is_valid_int():
 			p_seed = int(arg.substr(7))
@@ -77,7 +82,9 @@ func _start_world_from_args() -> void:
 			p_preset = arg.substr(8)
 		elif arg == "--blocks":
 			p_blocks = true
-	GameConfig.new_world(p_seed, p_size, p_preset, p_blocks)
+		elif arg == "--sandbox":
+			p_sandbox = true
+	GameConfig.new_world(p_seed, p_size, p_preset, p_blocks, p_sandbox)
 	_go()
 
 
@@ -93,6 +100,8 @@ func _parse_cmdline() -> void:
 					_size_opt.select(i)
 		elif arg == "--blocks":
 			_agents_opt.select(1)
+		elif arg == "--sandbox":
+			_mode_opt.select(1)
 		elif arg.begins_with("--screenshot="):
 			_shot_path = arg.substr(13)
 
@@ -165,9 +174,26 @@ func _build() -> void:
 	agents_box.add_child(_agents_opt)
 	left.add_child(agents_box)
 
+	# Game mode row (Steward vs Sandbox vs RPG)
+	var mode_box := VBoxContainer.new()
+	mode_box.add_theme_constant_override("separation", 4)
+	mode_box.add_child(MenuUI.make_label(MenuStrings.t("game_mode"), 13, Color("#cfe3f0")))
+	_mode_opt = MenuUI.make_option_button(
+		[MenuStrings.t("mode_steward"), MenuStrings.t("mode_sandbox"), MenuStrings.t("mode_rpg")],
+		260.0,
+		MenuStrings.t("game_mode_tip")
+	)
+	mode_box.add_child(_mode_opt)
+	left.add_child(mode_box)
+
 	var new_btn := MenuUI.make_button(MenuStrings.t("new_world"), 260.0, Color("#1d4d4a"))
 	new_btn.pressed.connect(_on_new_world)
 	left.add_child(new_btn)
+
+	var curate_btn := MenuUI.make_button(MenuStrings.t("curate_world"), 260.0, Color("#1e3a5f"))
+	curate_btn.tooltip_text = MenuStrings.t("curate_tip")
+	curate_btn.pressed.connect(_on_curate_world)
+	left.add_child(curate_btn)
 
 	_ref_btn = MenuUI.make_button(MenuStrings.t("reference"), 260.0, Color("#23304a"))
 	_ref_btn.tooltip_text = MenuStrings.t("reference_tip")
@@ -235,6 +261,18 @@ func _build() -> void:
 	credits.text = _credits_text()
 	cv.add_child(credits)
 
+	_compass_panel = MenuUI.make_panel(440.0)
+	_compass_panel.visible = false
+	_compass_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	right.add_child(_compass_panel)
+	var cmv := VBoxContainer.new()
+	cmv.add_theme_constant_override("separation", 8)
+	_compass_panel.add_child(cmv)
+	cmv.add_child(MenuUI.make_label(MenuStrings.t("compass_title"), 15, Color("#63e6be")))
+	_compass_list = VBoxContainer.new()
+	_compass_list.add_theme_constant_override("separation", 6)
+	cmv.add_child(_compass_list)
+
 
 func _credits_text() -> String:
 	var lines: Array[String] = []
@@ -276,31 +314,92 @@ func _read_seed() -> int:
 func _on_new_world() -> void:
 	if _busy:
 		return
-	GameConfig.new_world(_read_seed(), SIZES[maxi(0, _size_opt.selected)], "", _agents_opt.selected == 1)
+	var m_idx := _mode_opt.selected
+	GameConfig.play_mode = "rpg" if m_idx == 2 else ("sandbox" if m_idx == 1 else "steward")
+	GameConfig.new_world(_read_seed(), SIZES[maxi(0, _size_opt.selected)], "", _agents_opt.selected == 1, m_idx == 1)
 	_go()
+
+
+func _on_curate_world() -> void:
+	if _busy:
+		return
+	_status.text = MenuStrings.t("curating")
+	var base_s := _read_seed()
+	var sz := SIZES[maxi(0, _size_opt.selected)]
+	var py := GameConfig.python_exe_path()
+	var repo := ProjectSettings.globalize_path("res://").simplify_path().trim_suffix("/").get_base_dir()
+	var code := "import sys, json; sys.path.insert(0, r'%s'); from thermobox.neural_curator import curate_best_seed; print(json.dumps(curate_best_seed(%d, 4, '%s')))" % [repo, base_s, sz]
+	var out: Array = []
+	var rc := OS.execute(py, ["-c", code], out, true)
+	if rc == 0 and not out.is_empty():
+		var raw_line := String(out[0]).strip_edges().split("\n")[-1].strip_edges()
+		var parsed: Variant = JSON.parse_string(raw_line)
+		if parsed is Dictionary:
+			var cands: Array = (parsed as Dictionary).get("candidates", []) as Array
+			if not cands.is_empty():
+				_show_compass(cands)
+				_status.text = ""
+				return
+	_on_new_world()
+
+
+func _show_compass(cands: Array) -> void:
+	_saves_panel.visible = false
+	_credits_panel.visible = false
+	_compass_panel.visible = true
+	for c: Node in _compass_list.get_children():
+		c.queue_free()
+	for raw: Variant in cands:
+		if not (raw is Dictionary):
+			continue
+		var cd: Dictionary = raw as Dictionary
+		var sc: Dictionary = cd.get("score", {}) as Dictionary
+		var s_id: int = int(cd.get("seed", 1))
+		var b := Button.new()
+		b.text = "Seed %d · Score %.0f/100 (%s)\nStar %d K · T %.1f K · %s · Life: %s" % [
+			s_id,
+			float(sc.get("overall", 0.0)),
+			String(sc.get("verdict", "viable")),
+			int(cd.get("star_T_eff_K", 5772)),
+			float(cd.get("mean_T_K", 285.0)),
+			String(cd.get("solvent", "H2O")),
+			String(cd.get("life_element", "C")),
+		]
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size = Vector2(410, 52)
+		ThemeHelper.style_button(b, Color("#162a3d"))
+		b.pressed.connect(func() -> void:
+			_seed_edit.text = str(s_id)
+			_on_new_world()
+		)
+		_compass_list.add_child(b)
 
 
 func _on_reference_world() -> void:
 	if _busy:
 		return
+	var m_idx := _mode_opt.selected
+	GameConfig.play_mode = "rpg" if m_idx == 2 else ("sandbox" if m_idx == 1 else "steward")
 	# The preset's seed/size/flags live in thermobox/presets.py; the menu cannot
 	# read Python, so it hands the preset NAME to GameConfig and the server
 	# resolves it (`--preset`, which overrides --seed/--size/--flags). The seed
 	# and size below are only the label shown by describe_world(); the server
 	# ignores them for a preset world.
-	GameConfig.new_world(2, "small", "reference")
+	GameConfig.new_world(2, "small", "reference", false, m_idx == 1)
 	_go()
 
 
 func _go() -> void:
 	_busy = true
 	_status.text = MenuStrings.t("starting")
-	get_tree().change_scene_to_file(OBSERVER_SCENE)
+	var target_scene := RPG_SCENE if GameConfig.play_mode == "rpg" else OBSERVER_SCENE
+	get_tree().change_scene_to_file(target_scene)
 
 
 func _toggle_saves() -> void:
 	_saves_panel.visible = not _saves_panel.visible
 	_credits_panel.visible = false
+	_compass_panel.visible = false
 	if _saves_panel.visible:
 		_refresh_saves()
 
@@ -308,6 +407,7 @@ func _toggle_saves() -> void:
 func _toggle_credits() -> void:
 	_credits_panel.visible = not _credits_panel.visible
 	_saves_panel.visible = false
+	_compass_panel.visible = false
 
 
 func _refresh_saves() -> void:

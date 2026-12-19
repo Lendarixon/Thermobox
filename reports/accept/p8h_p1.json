@@ -1,0 +1,28 @@
+{
+  "tag": "p8h_p1",
+  "level": "fast",
+  "ticks": 500,
+  "fast": {
+    "files": [
+      "tests/test_pool_sensing.py",
+      "tests/test_pool_thermodynamics.py",
+      "tests/test_world_pool.py",
+      "tests/test_chem_contact.py",
+      "tests/test_ecology.py",
+      "tests/test_sim.py",
+      "tests/test_world_soil.py",
+      "tests/test_world_matter.py",
+      "tests/test_ledger.py",
+      "tests/test_layers.py"
+    ],
+    "passed": 124,
+    "failed": 0,
+    "seconds": 80.1,
+    "returncode": 0,
+    "tail": "........................................................................ [ 58%]\n....................................................                     [100%]\n124 passed in 79.64s (0:01:19)"
+  },
+  "hash": null,
+  "viability": null,
+  "hash_reference_created": false,
+  "ok": true
+}

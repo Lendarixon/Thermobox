@@ -43,8 +43,17 @@ signal retry_requested
 signal quit_requested
 signal map_toggled(open: bool)
 signal chronicle_toggled(open: bool)
+signal tool_selected(tool_id: String)
+signal emergency_seed_requested
+signal lore_refresh_requested
+signal atlas_refresh_requested
+signal orbit_requested
 
 const SPEED_NAMES: Array[String] = ["||", "1x", "4x", "16x", "64x"]
+const ObserverStewardDockScript := preload("res://scripts/ui/ObserverStewardDock.gd")
+const ObserverGoalsPanelScript := preload("res://scripts/ui/ObserverGoalsPanel.gd")
+const ObserverLoreModalScript := preload("res://scripts/ui/ObserverLoreModal.gd")
+const ObserverAtlasModalScript := preload("res://scripts/ui/ObserverAtlasModal.gd")
 
 var _top_bar: PanelContainer = PanelContainer.new()
 var _top_hbox: HBoxContainer = HBoxContainer.new()
@@ -57,6 +66,9 @@ var _btn_hints: Button = Button.new()
 var _btn_legend: Button = Button.new()
 var _btn_map: Button = Button.new()
 var _btn_chron: Button = Button.new()
+var _btn_lore: Button = Button.new()
+var _btn_atlas: Button = Button.new()
+var _btn_orbit: Button = Button.new()
 var _season_ring: Control = null
 
 var _hover_pill: PanelContainer = PanelContainer.new()
@@ -70,6 +82,12 @@ var _welcome: ObserverWelcome = ObserverWelcome.new()
 var _hints: ObserverHints = ObserverHints.new()
 var _legend: ObserverLegend = ObserverLegend.new()
 var _error: ObserverErrorOverlay = ObserverErrorOverlay.new()
+var _steward_dock: ObserverStewardDockScript = ObserverStewardDockScript.new()
+var _goals_panel: ObserverGoalsPanelScript = ObserverGoalsPanelScript.new()
+var _lore_modal: ObserverLoreModalScript = ObserverLoreModalScript.new()
+var _atlas_modal: ObserverAtlasModalScript = ObserverAtlasModalScript.new()
+var _btn_feed_toggle: Button = Button.new()
+var _feed_collapsed: bool = false
 
 var _last_status: Dictionary = {}
 var _last_ov: Dictionary = {}
@@ -109,16 +127,16 @@ func _layout_right_sidebar() -> void:
 		_card.offset_bottom = card_bottom
 		var feed_top: float = card_bottom + 8.0
 		var avail_h: float = vp_h - feed_top - 10.0
-		if avail_h >= 120.0 and not _events.is_empty():
+		if avail_h >= 120.0 and not _events.is_empty() and not _feed_collapsed:
 			_feed.offset_top = feed_top
-			_feed.offset_bottom = minf(feed_top + 250.0, vp_h - 10.0)
+			_feed.offset_bottom = minf(feed_top + 250.0, vp_h - 80.0)
 			_feed.visible = true
 		else:
 			_feed.visible = false
 	else:
 		_feed.offset_top = 56.0
-		_feed.offset_bottom = minf(330.0, vp_h - 10.0)
-		_feed.visible = not _events.is_empty()
+		_feed.offset_bottom = minf(330.0, vp_h - 80.0)
+		_feed.visible = (not _events.is_empty()) and (not _feed_collapsed)
 
 
 func _tr(en: String, ru: String) -> String:
@@ -134,10 +152,18 @@ func _add_panels() -> void:
 	_hints.name = "ObserverHints"
 	_legend.name = "ObserverLegend"
 	_error.name = "ObserverErrorOverlay"
+	_goals_panel.name = "ObserverGoalsPanel"
+	_steward_dock.name = "ObserverStewardDock"
+	_lore_modal.name = "ObserverLoreModal"
+	_atlas_modal.name = "ObserverAtlasModal"
+	add_child(_goals_panel)
 	add_child(_feed)
 	add_child(_card)
+	add_child(_steward_dock)
 	add_child(_chronicle)
 	add_child(_map)
+	add_child(_lore_modal)
+	add_child(_atlas_modal)
 	add_child(_welcome)
 	add_child(_hints)
 	add_child(_legend)
@@ -179,6 +205,10 @@ func _wire_panels() -> void:
 
 	_error.retry_requested.connect(func() -> void: retry_requested.emit())
 	_error.quit_requested.connect(func() -> void: quit_requested.emit())
+	_steward_dock.tool_selected.connect(func(tid: String) -> void: tool_selected.emit(tid))
+	_goals_panel.emergency_seed_requested.connect(func() -> void: emergency_seed_requested.emit())
+	_lore_modal.refresh_requested.connect(func() -> void: lore_refresh_requested.emit())
+	_atlas_modal.refresh_requested.connect(func() -> void: atlas_refresh_requested.emit())
 
 
 # --- top bar ---------------------------------------------------------------
@@ -195,7 +225,7 @@ func _build_top_bar() -> void:
 	)
 	add_child(_top_bar)
 
-	_top_hbox.add_theme_constant_override("separation", 10)
+	_top_hbox.add_theme_constant_override("separation", 6)
 	_top_bar.add_child(_top_hbox)
 
 	# Season ring: a small clock face drawn from the bridge's season_phase.
@@ -255,6 +285,33 @@ func _build_top_bar() -> void:
 	_btn_chron.tooltip_text = Loc.t("obs_btn_chron_tt")
 	_btn_chron.pressed.connect(func() -> void: toggle_chronicle())
 	_top_hbox.add_child(_btn_chron)
+
+	_btn_lore.text = Loc.t("obs_btn_lore")
+	_btn_lore.add_theme_font_size_override("font_size", 11)
+	_btn_lore.tooltip_text = Loc.t("obs_btn_lore_tt")
+	_btn_lore.pressed.connect(func() -> void: toggle_lore())
+	_top_hbox.add_child(_btn_lore)
+
+	_btn_atlas.text = Loc.t("obs_btn_atlas")
+	_btn_atlas.add_theme_font_size_override("font_size", 11)
+	_btn_atlas.tooltip_text = Loc.t("obs_btn_atlas_tt")
+	_btn_atlas.pressed.connect(func() -> void: toggle_atlas())
+	_top_hbox.add_child(_btn_atlas)
+
+	_btn_orbit.text = Loc.t("obs_btn_orbit")
+	_btn_orbit.add_theme_font_size_override("font_size", 11)
+	_btn_orbit.tooltip_text = Loc.t("obs_btn_orbit_tt")
+	_btn_orbit.pressed.connect(func() -> void: orbit_requested.emit())
+	_top_hbox.add_child(_btn_orbit)
+
+	_btn_feed_toggle.text = Loc.t("obs_feed_collapse")
+	_btn_feed_toggle.add_theme_font_size_override("font_size", 11)
+	_btn_feed_toggle.pressed.connect(func() -> void:
+		_feed_collapsed = not _feed_collapsed
+		_btn_feed_toggle.text = Loc.t("obs_feed_expand") if _feed_collapsed else Loc.t("obs_feed_collapse")
+		_layout_right_sidebar()
+	)
+	_top_hbox.add_child(_btn_feed_toggle)
 
 	_btn_hints.add_theme_font_size_override("font_size", 11)
 	_btn_hints.pressed.connect(func() -> void:
@@ -369,6 +426,10 @@ func update_status(st: Dictionary) -> void:
 	]
 	if _season_ring != null:
 		_season_ring.queue_redraw()
+	_goals_panel.update_status(st)
+	var steward: Dictionary = st.get("steward", {}) as Dictionary
+	if not steward.is_empty():
+		_steward_dock.update_steward(steward)
 	# W24: the first status of a session is the moment the player can act, so
 	# that is when the "click an agent" hint is worth raising.
 	if first_status:
@@ -490,15 +551,48 @@ func toggle_chronicle() -> bool:
 
 
 func is_modal_open() -> bool:
-	return _map.visible or _chronicle.visible or _legend.visible
+	return _map.visible or _chronicle.visible or _legend.visible or _lore_modal.visible or _atlas_modal.visible
 
 
 func close_modals() -> void:
 	_map.close()
 	_chronicle.close()
+	_lore_modal.close()
+	_atlas_modal.close()
 	if _legend.visible:
 		_legend.close()
 		legend_toggled.emit(false)
+
+
+func toggle_lore() -> bool:
+	_map.close()
+	_chronicle.close()
+	_atlas_modal.close()
+	if _legend.visible:
+		_legend.close()
+		legend_toggled.emit(false)
+	return _lore_modal.toggle()
+
+
+func toggle_atlas() -> bool:
+	_map.close()
+	_chronicle.close()
+	_lore_modal.close()
+	if _legend.visible:
+		_legend.close()
+		legend_toggled.emit(false)
+	var opened: bool = _atlas_modal.toggle()
+	if opened:
+		atlas_refresh_requested.emit()
+	return opened
+
+
+func set_atlas_data(ov: Dictionary, st: Dictionary, climate: Dictionary) -> void:
+	_atlas_modal.set_data(ov, st, climate)
+
+
+func set_lore(data: Dictionary) -> void:
+	_lore_modal.set_lore(data)
 
 
 func show_welcome_if_needed() -> void:
@@ -579,6 +673,13 @@ func server_failure_shown() -> bool:
 func refresh_labels() -> void:
 	_btn_map.text = Loc.t("obs_btn_map")
 	_btn_chron.text = Loc.t("obs_btn_chronicle")
+	_btn_lore.text = Loc.t("obs_btn_lore")
+	_btn_lore.tooltip_text = Loc.t("obs_btn_lore_tt")
+	_btn_atlas.text = Loc.t("obs_btn_atlas")
+	_btn_atlas.tooltip_text = Loc.t("obs_btn_atlas_tt")
+	_btn_orbit.text = Loc.t("obs_btn_orbit")
+	_btn_orbit.tooltip_text = Loc.t("obs_btn_orbit_tt")
+	_btn_feed_toggle.text = Loc.t("obs_feed_expand") if _feed_collapsed else Loc.t("obs_feed_collapse")
 	_refresh_hints_btn()
 	_feed.refresh_labels()
 	_card.refresh_labels()
@@ -588,8 +689,20 @@ func refresh_labels() -> void:
 	_hints.refresh_labels()
 	_legend.refresh_labels()
 	_error.refresh_labels()
+	_steward_dock.refresh_labels()
+	_goals_panel.refresh_labels()
+	_lore_modal.refresh_labels()
+	_atlas_modal.refresh_labels()
 	if not _last_status.is_empty():
 		update_status(_last_status)
+
+
+func set_active_tool(tool_id: String) -> void:
+	_steward_dock.set_active_tool(tool_id)
+
+
+func show_steward_feedback(msg: String, is_good: bool = true) -> void:
+	_goals_panel.show_feedback(msg, is_good)
 
 
 func get_top_bar_hbox() -> HBoxContainer:

@@ -1,0 +1,9 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\ninja\AppData\Local\Programs\Python\Python312\Lib\cProfile.py", line 195, in <module>
+    main()
+  File "C:\Users\ninja\AppData\Local\Programs\Python\Python312\Lib\cProfile.py", line 172, in main
+    with io.open_code(progname) as fp:
+         ^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'C:/Users/ninja/Desktop/Thermobox/reports/.b1_run.py'

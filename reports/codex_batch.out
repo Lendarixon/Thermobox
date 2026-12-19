@@ -1,0 +1,50 @@
+ons[reason] = self.body_rejections.get(reason, 0) + 1
+@@ -2477,9 +2491,10 @@
+                     if not committed:
+                         for key in fields:
+                             a[key][[p, j]] = saved[key]
+-                if committed:
+-                    if 'body' in a:
+-                        record = dict(tick=tick, ids=[int(a['id'][p]), int(a['id'][j])],
++                if committed:
++                    if 'body' in a:
++                        ps, js = _snap(p), _snap(j)
++                        record = dict(tick=tick, ids=[int(a['id'][p]), int(a['id'][j])],
+                                       cids=[g, h], quantities=[q, r], surplus=[float(sp), float(sj)],
+                                       limiting=[int(ps.limiting), int(js.limiting)],
+                                       prices=[ps.prices.tolist(), js.prices.tolist()],
+@@ -2649,17 +2664,23 @@
+         # else reuses the snapshot built at decision time. Invest/consume/
+         # seize resolve after the market, rest/store/tell/imitate/mate and
+         # offers never mutate these inputs, so they stay clean.
+-        self._snap_dirty = {i for i, d in actions.items()
+-                            if d.get("act") in (A_MOVE, A_HARVEST, A_REACT, A_EXPLORE)}
+-        for members in occupants.values():
++        self._snap_dirty = {i for i, d in actions.items()
++                            if d.get("act") in (A_MOVE, A_HARVEST, A_REACT, A_EXPLORE)}
++        if 'body' in a and getattr(self, 'body_batch', False):
++            from .body_batch import prepare_market
++            prepare_market(self, [i for members in occupants.values()
++                                  if any(j in self._offers for j in members) for i in members])
++        for members in occupants.values():
+             if not any(i in self._offers for i in members):
+                 continue
+             trades = self._clear_market(members)
+             self.trades_window.extend(trades)
+             self.trades_total += len(trades)
+-            for trade in trades:
+-                self.exchange_audit.trade(trade)
+-        for i, d in actions.items():
++            for trade in trades:
++                self.exchange_audit.trade(trade)
++        if 'body' in a and getattr(self, 'body_batch', False):
++            self._body_market_surplus = {}
++        for i, d in actions.items():
+             if not a["alive"][i] or d["act"] != A_SEIZE:
+                 continue
+             target = d.get("target_id")
+
+tokens used
+478 863
+
+-- ok=True tokens=478863 sec=3755 
